@@ -1,0 +1,10 @@
+{
+  "reports_dir": "HoneyDew/data/reports/phase_6m",
+  "phase_complete": "none",
+  "require_gamma_eligible": false,
+  "gamma_eligible_col": "gamma_eligible_signal",
+  "n_peak_raw": 374,
+  "n_decay_raw": 308,
+  "n_peak_kept": 374,
+  "n_decay_kept": 308
+}

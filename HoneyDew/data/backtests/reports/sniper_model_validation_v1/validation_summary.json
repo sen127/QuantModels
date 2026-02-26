@@ -1,0 +1,13 @@
+{
+  "signals_total": 405,
+  "signals_short": 251,
+  "signals_long": 154,
+  "ret_d10_available_n": 321,
+  "ret_d10_available_dates": 2,
+  "portfolio_best_mean_daily_ret_max": 0.0014619330476270166,
+  "portfolio_best_trades_max": 23,
+  "intraday_total_keys": 2405,
+  "intraday_usable_keys": 50,
+  "intraday_best_trade_count": 46,
+  "intraday_best_win_rate": 0.1956521739130435
+}

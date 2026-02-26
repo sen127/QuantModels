@@ -1,0 +1,30 @@
+                             OLS Regression Results                            
+===============================================================================
+Dep. Variable:     next_day_ret_1d_fav   R-squared:                       0.086
+Model:                             OLS   Adj. R-squared:                  0.049
+Method:                  Least Squares   F-statistic:                     2.315
+Date:                 Tue, 10 Feb 2026   Prob (F-statistic):             0.0364
+Time:                         23:13:37   Log-Likelihood:                 265.23
+No. Observations:                  154   AIC:                            -516.5
+Df Residuals:                      147   BIC:                            -495.2
+Df Model:                            6                                         
+Covariance Type:             nonrobust                                         
+==================================================================================
+                     coef    std err          t      P>|t|      [0.025      0.975]
+----------------------------------------------------------------------------------
+const              0.0128      0.015      0.836      0.404      -0.017       0.043
+pressure_eff       0.0792      0.065      1.211      0.228      -0.050       0.208
+pressure_eff_z     0.0004      0.005      0.086      0.932      -0.009       0.010
+W_atr              0.0013      0.001      1.341      0.182      -0.001       0.003
+align_flag         0.0039      0.010      0.374      0.709      -0.017       0.024
+regime_RANGE       0.0017      0.023      0.073      0.942      -0.045       0.048
+regime_TREND      -0.0262      0.010     -2.667      0.009      -0.046      -0.007
+==============================================================================
+Omnibus:                       50.987   Durbin-Watson:                   1.944
+Prob(Omnibus):                  0.000   Jarque-Bera (JB):              269.451
+Skew:                           1.053   Prob(JB):                     3.09e-59
+Kurtosis:                       9.128   Cond. No.                         133.
+==============================================================================
+
+Notes:
+[1] Standard Errors assume that the covariance matrix of the errors is correctly specified.

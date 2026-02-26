@@ -1,0 +1,16 @@
+{
+  "manifest": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/processed/options_features/coverage/20260217_020432/missing_in_db_manifest.csv",
+  "execute": true,
+  "groups_total": 2,
+  "groups_written": 2,
+  "groups_planned": 0,
+  "groups_failed": 0,
+  "groups_file_missing": 0,
+  "groups_empty_after_filter": 0,
+  "captured_tickers_total": 27,
+  "raw_rows_total": 9272,
+  "contract_rows_total": 9272,
+  "gex_rows_total": 27,
+  "generated_at": "2026-02-17T02:04:58",
+  "audit_csv": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/processed/options_features/coverage_backfill/20260217_020457/backfill_audit.csv"
+}

@@ -1,0 +1,15 @@
+[
+  {
+    "asof_date":"2026-02-04",
+    "hhmm":"1950",
+    "passed":true,
+    "rows_file":17,
+    "rows_db":17,
+    "common_tickers":17,
+    "only_file_count":0,
+    "only_db_count":0,
+    "numeric_mismatch_total":0,
+    "categorical_mismatch_total":0,
+    "error":""
+  }
+]

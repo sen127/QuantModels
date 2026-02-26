@@ -1,0 +1,90 @@
+{
+  "score_formula": {
+    "short": "0.45*(0.6*z(pressure_eff_z)+0.4*z(W_atr)) + 0.20*z(short_pct_float) + 0.15*z(beta) - 0.20*z(log(market_cap))",
+    "long": "0.45*(0.6*z(pressure_eff_z)+0.4*z(W_atr)) - 0.25*z(beta) + 0.20*z(log(market_cap)) - 0.10*z(short_pct_float)"
+  },
+  "toxic_exclusions": [
+    "W_atr < 2.0 (when available)",
+    "pressure_eff_z < 0.5 (when available)",
+    "LONG with market_cap < 2B and beta < 0.8"
+  ],
+  "sizing_overlays": [
+    "Reduce size 50% when gamma_core_valid_days < 2 (when available)"
+  ],
+  "best_portfolio_params": {
+    "short_only": {
+      "mode": "SHORT_ONLY",
+      "max_hold": 10,
+      "min_hold": 1,
+      "trailing_dd": 0.08,
+      "replace_margin": 0.0,
+      "cooldown_days": 5,
+      "trades": 13,
+      "win_rate": 0.6153846153846154,
+      "mean_trade_ret": 0.058105310305680107,
+      "median_trade_ret": 0.0208777777777779,
+      "mean_age_bdays": 5.461538461538462,
+      "mean_trade_ret_per_day": 0.010639000478504808,
+      "total_pnl": 7553.690339738413,
+      "final_equity": 57853.69033973841,
+      "mean_daily_ret": 0.0014619330476270166,
+      "median_daily_ret": 0.0,
+      "max_dd": -0.03396156800127503,
+      "avg_open_positions": 0.7307692307692307,
+      "utilization": 0.14615384615384613
+    },
+    "long_only": {
+      "mode": "LONG_ONLY",
+      "max_hold": 5,
+      "min_hold": 1,
+      "trailing_dd": 0.08,
+      "replace_margin": 0.0,
+      "cooldown_days": 5,
+      "trades": 21,
+      "win_rate": 0.5238095238095238,
+      "mean_trade_ret": 0.01073111362849748,
+      "median_trade_ret": 0.0007508833922262336,
+      "mean_age_bdays": 3.142857142857143,
+      "mean_trade_ret_per_day": 0.0034144452454310165,
+      "total_pnl": 2253.5338619844715,
+      "final_equity": 52378.53386198446,
+      "mean_daily_ret": 0.000511825500435365,
+      "median_daily_ret": 0.0,
+      "max_dd": -0.06751448531366999,
+      "avg_open_positions": 0.6826923076923077,
+      "utilization": 0.13653846153846155
+    },
+    "both": {
+      "mode": "BOTH",
+      "max_hold": 5,
+      "min_hold": 1,
+      "trailing_dd": 0.03,
+      "replace_margin": 0.0,
+      "cooldown_days": 5,
+      "trades": 23,
+      "win_rate": 0.4782608695652174,
+      "mean_trade_ret": 0.023476376315671604,
+      "median_trade_ret": -0.00037573021773745557,
+      "mean_age_bdays": 2.4347826086956523,
+      "mean_trade_ret_per_day": 0.009642083129650836,
+      "total_pnl": 5399.566552604466,
+      "final_equity": 55524.56655260446,
+      "mean_daily_ret": 0.0010536643540598025,
+      "median_daily_ret": 0.0,
+      "max_dd": -0.029922954711799732,
+      "avg_open_positions": 0.5865384615384616,
+      "utilization": 0.11730769230769231
+    }
+  },
+  "intraday_sniper_best_params": {
+    "rev_pct": 0.001,
+    "retrace_pct": 0.003,
+    "min_bars": 1.0,
+    "mean_net_ret_LONG": 0.01084735803069173,
+    "mean_net_ret_SHORT": -0.021256425859908386,
+    "n_LONG": 17.0,
+    "n_SHORT": 29.0,
+    "combo_mean": -0.005204533914608328
+  },
+  "target_2pct_daily_achieved": false
+}

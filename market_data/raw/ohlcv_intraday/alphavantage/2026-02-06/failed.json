@@ -1,0 +1,166 @@
+[
+  {
+    "ticker":"ALT",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"AAP",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"AIRJ",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"AAL",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"BIRK",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"ALTG",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"BB",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"BKR",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"DT",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"DVN",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"EHC",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"FFIC",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"FWONK",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"GDDY",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"GWRE",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"HEPS",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"IEX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"JANX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"IMMX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"INTU",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"LSTR",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"LUXE",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"LYB",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"MGNX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"M",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"MSTR",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"NOW",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"OMER",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"MLI",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"ONTO",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"PCT",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"OXLC",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"PLTM",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"PNC",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"REAX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"RELY",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"SAIL",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"WBS",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"VNDA",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"WDAY",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"WFRD",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  }
+]

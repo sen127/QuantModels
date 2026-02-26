@@ -1,0 +1,13 @@
+{
+  "reports_dir": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/phase_6m/gamma_eligible",
+  "phase_complete": "min_days",
+  "require_gamma_eligible": false,
+  "gamma_eligible_col": "gamma_eligible_signal",
+  "n_peak_raw": 19,
+  "n_decay_raw": 12,
+  "phase_col": "phase_complete_min_days",
+  "phase_col_in_peak": true,
+  "phase_col_in_decay": true,
+  "n_peak_kept": 19,
+  "n_decay_kept": 12
+}

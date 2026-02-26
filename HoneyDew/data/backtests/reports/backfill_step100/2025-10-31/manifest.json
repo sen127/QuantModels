@@ -1,0 +1,37 @@
+{
+  "date": "2025-10-31",
+  "run_started_ts": "2026-02-11T03:25:11+00:00",
+  "steps_requested": [
+    "99"
+  ],
+  "requested_tickers": 2,
+  "ticker_file": "/Users/bhimmishra/code_with_bhim/QuantModels/run_artifacts/temp_tickers_2025-10-31.csv",
+  "step97": {
+    "provider": "alphavantage",
+    "workers": 5,
+    "max_inflight": 1,
+    "requests_per_minute": 60,
+    "max_attempts": 10,
+    "backoff_base_seconds": 2.0,
+    "sleep_cap_seconds": 120.0,
+    "resume": true,
+    "rerun_status": "rate_limited_final,http_error,schema_error",
+    "two_pass": true,
+    "gate_action": "skip",
+    "min_ok_rate": 0.8,
+    "pass_a_exit_code": null,
+    "pass_b_exit_code": null,
+    "status_summary": null
+  },
+  "step98": {
+    "exit_code": null
+  },
+  "step99": {
+    "exit_code": 0
+  },
+  "decision": {
+    "proceed_to_step98_99": true,
+    "reason": "ok"
+  },
+  "completed_ts": "2026-02-11T03:25:12+00:00"
+}

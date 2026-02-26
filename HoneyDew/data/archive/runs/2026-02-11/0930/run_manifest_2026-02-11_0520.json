@@ -1,0 +1,40 @@
+{
+  "run_id": "2026-02-11_052026_31636",
+  "asof_ts": "2026-02-11_05:20:26",
+  "model": "HoneyDew",
+  "step": "all",
+  "git_commit": "",
+  "config_hash": "e5d89d7b92751291fddd23375d585612d5d3c142bdedc656f66064c06dbc3544",
+  "inputs": [
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/config/config.yaml",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/raw/ats/finra"
+  ],
+  "outputs": [
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step02_T2_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step03_T1_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step07_T1_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step99_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step04_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step01_T2_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step05_T2_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step01_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step01_history_T1_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step01_history_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step07_orders_T1_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step03_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step07_orders_T2_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step01_history_T2_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step05_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step05_T1_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step02_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step01_T1_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step07_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step07_T2_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step02_T1_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step03_T2_latest.csv",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/step07_orders_latest.csv"
+  ],
+  "status": "failed",
+  "ended_at": "2026-02-11_05:38:42",
+  "duration_sec": 1096
+}

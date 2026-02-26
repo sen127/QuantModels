@@ -1,0 +1,85 @@
+{
+  "rows_file": 19,
+  "rows_db": 3,
+  "common_tickers": 3,
+  "only_file_count": 16,
+  "only_db_count": 0,
+  "only_file_examples": [
+    "AAL",
+    "AAP",
+    "AIRJ",
+    "ALT",
+    "ALTG",
+    "BB",
+    "BIRK",
+    "BKR",
+    "CE",
+    "SANA"
+  ],
+  "only_db_examples": [],
+  "numeric_diffs": {
+    "spot": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    },
+    "net_gex": {
+      "mismatch_count": 3,
+      "max_abs_diff": 66929.98403960423
+    },
+    "gross_gex": {
+      "mismatch_count": 3,
+      "max_abs_diff": 254766.46285649997
+    },
+    "call_wall": {
+      "mismatch_count": 2,
+      "max_abs_diff": 500.0
+    },
+    "put_wall": {
+      "mismatch_count": 2,
+      "max_abs_diff": 370.0
+    },
+    "call_wall_strength": {
+      "mismatch_count": 2,
+      "max_abs_diff": 0.1547096160820665
+    },
+    "put_wall_strength": {
+      "mismatch_count": 2,
+      "max_abs_diff": 0.15048147988333085
+    },
+    "gamma_strength": {
+      "mismatch_count": 2,
+      "max_abs_diff": 0.33505447969678775
+    },
+    "flow_imbalance": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    },
+    "oi_imbalance": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    },
+    "fresh_flow": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    },
+    "px_last": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    }
+  },
+  "categorical_diffs": {
+    "gamma_regime": {
+      "mismatch_count": 2
+    },
+    "gamma_bias": {
+      "mismatch_count": 1
+    },
+    "market_regime": {
+      "mismatch_count": 0
+    },
+    "gamma_core_valid": {
+      "mismatch_count": 2
+    }
+  },
+  "passed": false
+}

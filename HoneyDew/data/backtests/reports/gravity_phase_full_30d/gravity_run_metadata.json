@@ -1,0 +1,19 @@
+{
+  "signals_input": 3248,
+  "signals_used": 405,
+  "horizon": 30,
+  "panel_rows": 14580,
+  "summary_rows": 405,
+  "gamma_core_valid_signal_rate": 0.25679012345679014,
+  "gamma_core_valid_rows": 1485,
+  "paths": {
+    "panel": "HoneyDew/data/reports/gravity_phase_full_30d/gravity_phase_panel_30d.parquet",
+    "summary": "HoneyDew/data/reports/gravity_phase_full_30d/gravity_signal_summary.csv",
+    "avg_long": "HoneyDew/data/reports/gravity_phase_full_30d/gravity_avg_paths_long.csv",
+    "avg_short": "HoneyDew/data/reports/gravity_phase_full_30d/gravity_avg_paths_short.csv",
+    "regression_daily": "HoneyDew/data/reports/gravity_phase_full_30d/gravity_regression_daily.csv",
+    "regression_event": "HoneyDew/data/reports/gravity_phase_full_30d/gravity_regression_event.csv",
+    "sanity": "HoneyDew/data/reports/gravity_phase_full_30d/gravity_sanity_failures.csv",
+    "event_deltas": "HoneyDew/data/reports/gravity_phase_full_30d/event_day_deltas.csv"
+  }
+}

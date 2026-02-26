@@ -1,0 +1,12 @@
+{
+  "reports_dir": "HoneyDew/data/backtests/maturity/conclusive_full_cycle_20260210/phase_gamma_strict",
+  "phase_complete": "none",
+  "require_gamma_eligible": true,
+  "gamma_eligible_col": "gamma_eligible_signal",
+  "n_peak_raw": 264,
+  "n_decay_raw": 231,
+  "gamma_eligible_col_in_peak": true,
+  "gamma_eligible_col_in_decay": true,
+  "n_peak_kept": 264,
+  "n_decay_kept": 231
+}

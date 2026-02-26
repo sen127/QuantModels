@@ -1,0 +1,22 @@
+[
+  {
+    "ticker":"CNXC",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"CPNG",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"CRWD",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"GDDY",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"REAX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  }
+]

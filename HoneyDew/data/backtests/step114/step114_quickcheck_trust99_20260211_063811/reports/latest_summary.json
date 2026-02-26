@@ -1,0 +1,19 @@
+{
+  "run_id": "step114_20260211063812",
+  "strategy_version": "step114.v1",
+  "asof_date": "2026-02-11",
+  "asof_hhmm": "0538",
+  "asof_ts": "2026-02-11T06:37:00",
+  "snapshot_path": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/gates/step99/latest_snap.parquet",
+  "execution_mode": "BOTH",
+  "candidates_total": 220,
+  "signals_long": 110,
+  "signals_short": 110,
+  "confirmed_total": 84,
+  "confirmed_long": 56,
+  "confirmed_short": 28,
+  "entries": 5,
+  "exits": 0,
+  "active_positions": 5,
+  "day5_kill_exits": 0
+}

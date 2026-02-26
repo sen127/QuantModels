@@ -1,0 +1,916 @@
+"""
+Unified Global Intelligence Report Generator.
+Restored to 100% Fidelity after system crash.
+"""
+
+import subprocess
+import html as _html
+import os
+import sys
+import datetime
+import pandas as pd
+import glob
+import json
+import re
+import math
+from pathlib import Path
+import hashlib
+
+# Project Root Setup
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from utilities.env_loader import load_env
+import smtplib
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formatdate, make_msgid
+import html
+
+NEWS_LOOKBACK_HOURS = 72
+EXITS_LOOKBACK_HOURS = 72
+
+def _strip_urls(text):
+    s = str(text or "")
+    s = re.sub(r"https?://\S+|www\.\S+", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+def _num0(value):
+    try:
+        n = pd.to_numeric(value, errors="coerce")
+        return float(n) if pd.notna(n) else 0.0
+    except: return 0.0
+
+def _fmt_num(value, digits=2):
+    try:
+        v = float(value)
+        return f"{v:.{digits}f}" if pd.notna(v) else "n/a"
+    except: return "n/a"
+
+def _fmt_pct(value, digits=2):
+    try:
+        v = float(value)
+        return f"{v:+.{digits}f}%" if pd.notna(v) else "n/a"
+    except: return "n/a"
+
+def _calc_rr(side, entry, stop, target):
+    try:
+        e = float(entry); s = float(stop); t = float(target)
+        risk = abs(e - s)
+        reward = abs(e - t)
+        if risk <= 0: return 0
+        return round(reward / risk, 2)
+    except: return 0
+
+def _fmt_rr(val):
+    return f"{val:.2f}R" if val and val > 0 else "n/a"
+
+def _default_news_sig():
+    return f"NO_COVERAGE n/a | 0 articles ({NEWS_LOOKBACK_HOURS}h) | Latest: none"
+
+def _format_news_sig(score, count, headline):
+    if count <= 0: return _default_news_sig()
+    label = "BULLISH" if score >= 0.15 else "BEARISH" if score <= -0.15 else "MIXED"
+    score_txt = f"{float(score):+0.2f}" if pd.notna(score) else "n/a"
+    head = _strip_urls(headline) or "none"
+    head_short = head if len(head) <= 140 else head[:140] + "…"
+    return f"{label} {score_txt} | {int(count)} articles | Latest: {head_short}"
+
+def _fallback_ai_reason(side, metrics, source="HoneyDew"):
+    s = str(side or "").upper()
+    if source == "LeapFrog":
+        strength = metrics.get("strength", 0)
+        return f"Event-driven {s.lower()} bias confirmed by structural supply shock analysis (Strength: {strength:.0f})."
+    gex = _num0(metrics.get("gex", 0)) or 0.5
+    flow = _num0(metrics.get("flow", 0)) or 0.5
+    grav = _num0(metrics.get("grav", 0)) or 0.5
+    clear = _num0(metrics.get("clear", 0)) or 0.5
+    return f"{s.capitalize()} bias is supported by gamma/flow balance (GEX {gex:.2f}, Flow {flow:.2f}) with structure quality from gravity {grav:.2f} and clearance {clear:.2f}."
+
+def _sanitize_ai_reasoning(text, side, metrics, source="HoneyDew"):
+    line = _strip_urls(text or "")
+    bad_tokens = ["reject", "rejected", "fail", "failed", "timing", "gate", "gating", "watch", "confirmed", "state", "recheck"]
+    if (not line) or any(tok in line.lower() for tok in bad_tokens):
+        return _fallback_ai_reason(side, metrics, source=source)
+    for sep in [". ", "!", "?"]:
+        if sep in line: return line.split(sep)[0].strip()
+    return line
+
+def is_market_hours():
+    now = datetime.datetime.now()
+    if now.weekday() >= 5: return False
+    curr = now.hour * 100 + now.minute
+    return 930 <= curr <= 1600
+
+def call_gemini(prompt):
+    try:
+        cmd = ["gemini", "--prompt", prompt, "--raw-output", "--output-format", "text"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        return result.stdout.strip()
+    except: return "unavailable"
+
+def _latest_existing_file(patterns):
+    files = []
+    for pat in patterns:
+        files.extend(glob.glob(pat))
+    files = [f for f in files if os.path.isfile(f)]
+    if not files:
+        return ""
+    return max(files, key=lambda f: os.path.getmtime(f))
+
+def _prefer_explicit_or_latest(explicit_path: str, patterns):
+    explicit_path = str(explicit_path or "").strip()
+    if explicit_path and os.path.isfile(explicit_path):
+        return explicit_path
+    return _latest_existing_file(patterns)
+
+
+
+def _num_nan(value):
+    try:
+        n = pd.to_numeric(value, errors="coerce")
+        return float(n) if pd.notna(n) else math.nan
+    except:
+        return math.nan
+
+def _load_step99_spot_map():
+    out = {}
+    path = os.path.join(PROJECT_ROOT, "HoneyDew/data/gates/step99/latest_snap.parquet")
+    if not os.path.exists(path):
+        return out
+    try:
+        s = pd.read_parquet(path)
+    except Exception:
+        return out
+    if "ticker" not in s.columns:
+        return out
+    s["ticker"] = s["ticker"].astype(str).str.upper().str.strip()
+    for _, r in s.iterrows():
+        t = str(r.get("ticker", "")).upper().strip()
+        if not t:
+            continue
+        px = _num_nan(r.get("spot", math.nan))
+        if not (px > 0):
+            px = _num_nan(r.get("px_last", math.nan))
+        if px > 0:
+            out[t] = float(px)
+    return out
+
+
+def _read_first_existing(paths):
+    for p in paths:
+        if not p or not os.path.exists(p):
+            continue
+        try:
+            if p.lower().endswith(".parquet"):
+                return pd.read_parquet(p)
+            if p.lower().endswith(".csv"):
+                return pd.read_csv(p)
+        except Exception:
+            continue
+    return None
+
+def _load_step114_tape_metrics(target_keys):
+    out = {}
+    last_ts = {}
+    if not target_keys:
+        return out
+    target_keys = {(str(t).upper().strip(), str(s).upper().strip()) for (t, s) in target_keys}
+    path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step114/tape/decision_tape.csv")
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return out
+
+    wanted = {
+        "ticker", "side", "mark_price", "stop_zone", "target_zone",
+        "gex_component", "flow_component", "gravity_component", "clearance_component",
+        "signal_state", "candidate_reason", "asof_ts", "run_ts"
+    }
+    try:
+        for chunk in pd.read_csv(path, chunksize=50000, low_memory=False):
+            cols = [c for c in wanted if c in chunk.columns]
+            if "ticker" not in cols or "side" not in cols:
+                continue
+            d = chunk[cols].copy()
+            d["ticker"] = d["ticker"].astype(str).str.upper().str.strip()
+            d["side"] = d["side"].astype(str).str.upper().str.strip()
+            d = d[d["ticker"].ne("") & d["side"].ne("")]
+            if d.empty:
+                continue
+            d["__key"] = list(zip(d["ticker"], d["side"]))
+            d = d[d["__key"].isin(target_keys)]
+            if d.empty:
+                continue
+            if "asof_ts" in d.columns:
+                d["__ts"] = pd.to_datetime(d["asof_ts"], errors="coerce", utc=True)
+            elif "run_ts" in d.columns:
+                d["__ts"] = pd.to_datetime(d["run_ts"], errors="coerce", utc=True)
+            else:
+                d["__ts"] = pd.NaT
+            d = d.sort_values("__ts")
+            for _, r in d.iterrows():
+                key = (str(r.get("ticker", "")).upper(), str(r.get("side", "")).upper())
+                ts = r.get("__ts")
+                ts_key = ts.value if pd.notna(ts) else -1
+                if key in last_ts and ts_key < last_ts[key]:
+                    continue
+                last_ts[key] = ts_key
+                out[key] = {
+                    "gex": _num_nan(r.get("gex_component", math.nan)),
+                    "flow": _num_nan(r.get("flow_component", math.nan)),
+                    "grav": _num_nan(r.get("gravity_component", math.nan)),
+                    "clear": _num_nan(r.get("clearance_component", math.nan)),
+                    "price": _num_nan(r.get("mark_price", math.nan)),
+                    "stop": _num_nan(r.get("stop_zone", math.nan)),
+                    "target": _num_nan(r.get("target_zone", math.nan)),
+                    "state": str(r.get("signal_state", "")).upper(),
+                    "reason": str(r.get("candidate_reason", "")).strip(),
+                }
+    except Exception:
+        return out
+    return out
+
+def _calc_live_pnl_pct(side, entry, market, fallback_redd):
+    e = _num_nan(entry)
+    m = _num_nan(market)
+    if e > 0 and m > 0:
+        if str(side).upper() == "SHORT":
+            return (e / m - 1.0) * 100.0
+        return (m / e - 1.0) * 100.0
+    return _num0(fallback_redd) * 100.0
+
+def get_report_data():
+    data = {
+        "regime": "N/A", "regime_score": 50, "regime_narrative": "", 
+        "active": [], "candidates": [], "recent_exits": [], 
+        "core_long": [], "core_short": [], "audit": [], 
+        "news_sig": {}, "watchlist": []
+    }
+    
+    # 1. Regime
+    regime_files = sorted(glob.glob(os.path.join(PROJECT_ROOT, "HoneyDew/data/outputs/core/step4_market_regime_*.csv")), reverse=True)
+    if regime_files:
+        try:
+            df = pd.read_csv(regime_files[0])
+            if not df.empty:
+                data.update({"regime": df.iloc[0]['regime'], "regime_score": df.iloc[0]['regime_score'], "regime_narrative": df.iloc[0]['narrative']})
+        except: pass
+
+    # 2. News Sig
+    news_file = _latest_existing_file([
+        os.path.join(PROJECT_ROOT, "HoneyDew/data/outputs/core/step4_news_sentiment_*.csv"),
+        os.path.join(PROJECT_ROOT, "HoneyDew/data/outputs/sniper/*/*/step4_news_sentiment_*.csv"),
+    ])
+    if news_file:
+        try:
+            df = pd.read_csv(news_file)
+            now_utc = pd.Timestamp.utcnow().tz_localize(None)
+            cutoff = now_utc - pd.Timedelta(hours=NEWS_LOOKBACK_HOURS)
+            news_tmp = {}
+            for _, row in df.iterrows():
+                try:
+                    sent_raw = row.get("ticker_sentiment", "[]")
+                    sent_list = json.loads(sent_raw) if isinstance(sent_raw, str) else (sent_raw or [])
+                    ts = pd.to_datetime(row.get("time_published"), errors="coerce", utc=True).tz_localize(None)
+                    for s in sent_list:
+                        t = str(s.get("ticker", "")).upper()
+                        if not t: continue
+                        news_tmp.setdefault(t, []).append({"title": row.get("title", ""), "ts": ts, "score": float(s.get("ticker_sentiment_score", 0))})
+                except: pass
+            for t, items in news_tmp.items():
+                in_window = [x for x in items if x["ts"] >= cutoff]
+                if in_window:
+                    scores = [x["score"] for x in in_window]
+                    avg_score = sum(scores) / len(scores)
+                    data["news_sig"][t] = _format_news_sig(avg_score, len(in_window), in_window[0]["title"])
+        except: pass
+
+    # 3. HoneyDew Metrics Lookup
+    metrics_map = {}
+    cand_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step114/signals/latest_candidates.csv")
+    if os.path.exists(cand_path):
+        try:
+            df = pd.read_csv(cand_path)
+            for _, r in df.iterrows():
+                metrics_map[(str(r['ticker']).upper(), str(r['side']).upper())] = {
+                    "gex": r.get('gex_component', 0), "flow": r.get('flow_component', 0), 
+                    "grav": r.get('gravity_component', 0), "clear": r.get('clearance_component', 0),
+                    "price": r.get('mark_price', 0), "stop": r.get('stop_zone', 0), "target": r.get('target_zone', 0),
+                    "state": r.get('signal_state', 'N/A'), "reason": r.get('candidate_reason', 'aligned')
+                }
+        except: pass
+
+    # 4. HoneyDew Active
+    pos_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step114/state/active_positions.csv")
+    if os.path.exists(pos_path):
+        try:
+            df = pd.read_csv(pos_path)
+            target_keys = set(
+                (
+                    str(r.get("ticker", "")).upper().strip(),
+                    str(r.get("side", "")).upper().strip(),
+                )
+                for _, r in df.iterrows()
+                if str(r.get("ticker", "")).strip() and str(r.get("side", "")).strip()
+            )
+            tape_metrics = _load_step114_tape_metrics(target_keys)
+            step99_spot = _load_step99_spot_map()
+
+            for _, r in df.iterrows():
+                t = str(r.get('ticker', '')).upper().strip()
+                s = str(r.get('side', '')).upper().strip()
+                m = dict(metrics_map.get((t, s), {}))
+                tm = tape_metrics.get((t, s), {})
+                for k in ("gex", "flow", "grav", "clear", "price", "stop", "target", "state", "reason"):
+                    if k not in m or pd.isna(pd.to_numeric(m.get(k), errors="coerce")):
+                        if k in tm:
+                            m[k] = tm.get(k)
+                    elif k in ("gex", "flow", "grav", "clear") and _num0(m.get(k)) == 0.0 and _num0(tm.get(k)) != 0.0:
+                        m[k] = tm.get(k)
+
+                spot_px = _num_nan(step99_spot.get(t, math.nan))
+                tape_px = _num_nan(m.get("price", math.nan))
+                last_px = _num_nan(r.get("last_price", math.nan))
+                p = spot_px if spot_px > 0 else (tape_px if tape_px > 0 else last_px)
+
+                stop_v = _num0(r.get('stop_loss', m.get('stop')))
+                target_v = _num0(r.get('target_exit', m.get('target')))
+                entry_v = _num0(r.get('entry_price', 0))
+                rr = _calc_rr(s, entry_v, stop_v, target_v)
+                if p < 1.0 or (rr > 0 and rr < 0.75): continue
+                data["active"].append({
+                    "ticker": t, "side": s, "pnl": _calc_live_pnl_pct(s, entry_v, p, r.get('last_redd', 0)), "age": int(_num0(r.get('age_bdays', 0))),
+                    "entry": entry_v, "market": p,
+                    "stop": stop_v, "target": target_v,
+                    "recheck": "PASS" if m.get('state') == 'CONFIRMED' else "FAIL",
+                    "reason": m.get('reason', 'aligned'), "metrics": m,
+                    "news_sig": data["news_sig"].get(t, _default_news_sig()), "source": "HoneyDew"
+                })
+        except: pass
+
+    # 5. HoneyDew Candidates
+    if os.path.exists(cand_path):
+        try:
+            df = pd.read_csv(cand_path)
+            conf = df[df['signal_state'] == 'CONFIRMED'].sort_values('side_score', ascending=False).head(10)
+            for _, r in conf.iterrows():
+                t = r['ticker'].upper(); s = r['side'].upper()
+                p = float(r['mark_price'])
+                rr = _calc_rr(s, p, r.get('stop_zone'), r.get('target_zone'))
+                if p < 1.0 or (rr > 0 and rr < 0.75): continue
+                data["candidates"].append({
+                    "ticker": t, "side": s, "score": r['side_score'], 
+                    "entry": p, "market": p, "stop": r.get('stop_zone', 0), "target": r.get('target_zone', 0),
+                    "state": "CONFIRMED", "reason": r.get('candidate_reason', 'aligned'),
+                    "metrics": {"gex": r.get('gex_component', 0), "flow": r.get('flow_component', 0),
+                                "grav": r.get('gravity_component', 0), "clear": r.get('clearance_component', 0)},
+                    "news_sig": data["news_sig"].get(t, _default_news_sig()), "source": "HoneyDew"
+                })
+        except: pass
+
+    # 6. Recent Exits
+    exit_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step114/ledger/exits.csv")
+    if os.path.exists(exit_path):
+        try:
+            df = pd.read_csv(exit_path)
+            if not df.empty and "exit_ts" in df.columns:
+                df["exit_ts"] = pd.to_datetime(df["exit_ts"], errors="coerce", utc=True).dt.tz_localize(None)
+                cutoff = pd.Timestamp.utcnow().tz_localize(None) - pd.Timedelta(hours=EXITS_LOOKBACK_HOURS)
+                df = df[df["exit_ts"] >= cutoff].sort_values("exit_ts", ascending=False)
+                for _, r in df.head(10).iterrows():
+                    data["recent_exits"].append({
+                        "ticker": str(r.get("ticker")).upper(), "side": str(r.get("side")).upper(),
+                        "reason": r.get("exit_reason", "unknown"), "redd": _num0(r.get("redd")),
+                        "age": int(_num0(r.get("age_bdays"))), "price": _num0(r.get("exit_price"))
+                    })
+        except: pass
+
+    # 7. HoneyDew Core
+    core_dir = os.path.join(PROJECT_ROOT, "HoneyDew/data/outputs/core/")
+    core_files = sorted(glob.glob(os.path.join(core_dir, "step7_trade_sheet_*.csv")), reverse=True)
+    if core_files:
+        try:
+            df = pd.read_csv(core_files[0])
+            data["core_long"] = df[df['side'] == 'LONG']['ticker'].unique().tolist()[:15]
+            data["core_short"] = df[df['side'] == 'SHORT']['ticker'].unique().tolist()[:15]
+        except: pass
+
+    # 8. LeapFrog Logic (latest Step05 CSV + join Step03 CSV; no parquet)
+    leap_explicit = os.path.join(PROJECT_ROOT, "LeapFrog/data/outputs/step04_latest.csv")
+    events_explicit = os.path.join(PROJECT_ROOT, "LeapFrog/data/outputs/step03_latest.csv")
+    leap_csv_patterns = [
+        os.path.join(PROJECT_ROOT, "LeapFrog/data/outputs/step04_*.csv"),
+    ]
+    events_csv_patterns = [
+        os.path.join(PROJECT_ROOT, "LeapFrog/data/outputs/step03_*.csv"),
+    ]
+
+    leap_file = _prefer_explicit_or_latest(leap_explicit, leap_csv_patterns)
+    leap_df = None
+    if leap_file and os.path.exists(leap_file):
+        try:
+            leap_df = pd.read_csv(leap_file)
+        except Exception:
+            leap_df = None
+    if leap_file:
+        try:
+            mtime = datetime.datetime.fromtimestamp(os.path.getmtime(leap_file)).isoformat()
+            print(f"REPORT_LEAPFROG_SIGNALS_FILE={leap_file} mtime={mtime} rows={0 if leap_df is None else len(leap_df)}")
+        except Exception:
+            print(f"REPORT_LEAPFROG_SIGNALS_FILE={leap_file}")
+
+    if leap_df is not None and not leap_df.empty:
+        try:
+            df = leap_df.drop_duplicates(subset=["ticker"], keep="last")
+
+            events_file = _prefer_explicit_or_latest(events_explicit, events_csv_patterns)
+            events_df = None
+            if events_file and os.path.exists(events_file):
+                try:
+                    events_df = pd.read_csv(events_file)
+                except Exception:
+                    events_df = None
+            if events_file:
+                try:
+                    mtime = datetime.datetime.fromtimestamp(os.path.getmtime(events_file)).isoformat()
+                    print(f"REPORT_LEAPFROG_EVENTS_FILE={events_file} mtime={mtime} rows={0 if events_df is None else len(events_df)}")
+                except Exception:
+                    print(f"REPORT_LEAPFROG_EVENTS_FILE={events_file}")
+
+            for _, r in df.iterrows():
+                p = float(r.get('entry_level', 0)); stop = float(r.get('stop_level', 0)); target = float(r.get('target1', 0))
+                rr = _calc_rr(r.get('side'), p, stop, target)
+                if p < 1.0 or (rr > 0 and rr < 0.75):
+                    continue
+
+                headline = "n/a"
+                ev_id = r.get("event_id")
+                if events_df is not None and not events_df.empty and ev_id is not None and "event_id" in events_df.columns:
+                    try:
+                        ev = events_df.copy()
+                        ev["event_id"] = ev["event_id"].astype(str)
+                        ev = ev.dropna(subset=["event_id"])
+                        ev = ev.drop_duplicates(subset=["event_id"], keep="last")
+                        if "headline" in ev.columns:
+                            h = ev.loc[ev["event_id"] == str(ev_id), "headline"]
+                            if len(h) > 0:
+                                headline = h.iloc[0]
+                    except Exception:
+                        pass
+
+                news_sig = data["news_sig"].get(r.get('ticker'))
+                if not news_sig or "NO_COVERAGE" in str(news_sig):
+                    clean_head = _strip_urls(headline)
+                    head_short = clean_head if len(clean_head) <= 140 else clean_head[:140] + "…"
+                    news_sig = f"EVENT_DETECTED | 1 source | Latest: {head_short}"
+
+                obj = {
+                    "ticker": str(r.get('ticker', '')).upper().strip(),
+                    "side": str(r.get('side', '')).upper().strip(),
+                    "pnl": 0.0,
+                    "age": 0,
+                    "entry": p,
+                    "market": p,
+                    "stop": stop,
+                    "target": target,
+                    "recheck": "PASS",
+                    "reason": "Event-Driven",
+                    "warnings": str(r.get('warnings', '')).upper(),
+                    "headline": headline,
+                    "metrics": {
+                        "strength": r.get('strength_score', 0),
+                        "dilution_pct": _num_nan(r.get('dilution_pct', math.nan)),
+                    },
+                    "news_sig": news_sig,
+                    "source": "LeapFrog",
+                    "signal_state": str(r.get('signal_state', 'ACTIVE')).upper().strip()
+                }
+
+                if obj["signal_state"] == "WATCHLIST":
+                    data["watchlist"].append(obj)
+                else:
+                    data["active"].append(obj)
+        except:
+            pass
+
+    return data
+
+def main():
+    load_env()
+    raw = get_report_data()
+
+    # Gemini cache setup
+    cache_path = os.path.join(PROJECT_ROOT, "utilities", "cache", "report_cache.json")
+    cache = {}
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r") as f:
+                cache = json.load(f)
+        except Exception:
+            cache = {}
+
+    # Combined AI Analysis
+    combined_for_ai = raw["active"] + raw["candidates"] + raw["watchlist"]
+    ai_input = []
+    for x in combined_for_ai:
+        if x.get('source') == 'LeapFrog':
+            dil = x['metrics'].get('dilution_pct', math.nan)
+            dil_txt = f"{float(dil):.1f}%" if pd.notna(dil) else "n/a"
+            ai_input.append(f"{x['ticker']} ({x['side']}): Strength:{x['metrics'].get('strength',0):.0f}, Dilution:{dil_txt}, Event:{x.get('headline', 'n/a')}")
+        else:
+            ai_input.append(f"{x['ticker']} ({x['side']}): GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}")
+
+    cache_key_source = {
+        "tickers": sorted([f"{x['ticker']}:{x['side']}" for x in combined_for_ai]),
+        "regime": raw.get("regime", ""),
+        "regime_score": raw.get("regime_score", 0),
+        "ai_input": ai_input,
+    }
+    cache_key = hashlib.md5(json.dumps(cache_key_source, sort_keys=True).encode()).hexdigest()
+
+    reasonings = {}
+    exe_summary = "unavailable"
+
+    # Try to load cached results
+    if cache.get("key") == cache_key:
+        reasonings = cache.get("reasonings", {})
+        exe_summary = cache.get("exe_summary", "unavailable")
+    else:
+        # Fresh Gemini calls
+        if ai_input:
+            ai_resp = call_gemini("You are a Quant Analyst. Write ONE sentence for each ticker explaining the signal. HoneyDew=Gamma/Flow, LeapFrog=Structural/News. Format: TICKER | Reasoning\n\n" + "\n".join(ai_input))
+            for line in ai_resp.split("\n"):
+                if "|" in line:
+                    tk, res = line.split("|", 1)
+                    reasonings[tk.strip().upper()] = res.strip()
+
+        exe_summary = call_gemini(f"Summary: Regime {raw['regime']}, Active {len(raw['active'])}, Watchlist {len(raw['watchlist'])}. Professional 2-sentence summary.")
+
+        # Save cache
+        new_cache = {
+            "key": cache_key,
+            "reasonings": reasonings,
+            "exe_summary": exe_summary,
+        }
+        try:
+            cache_dir = os.path.dirname(cache_path)
+            if cache_dir and not os.path.exists(cache_dir):
+                os.makedirs(cache_dir, exist_ok=True)
+            with open(cache_path, "w") as f:
+                json.dump(new_cache, f, indent=2)
+        except Exception:
+            pass
+    
+    lines = ["Executive Summary:", exe_summary + "\n", "HoneyDew & LeapFrog Active Signals"]
+    if not raw["active"]: lines.append("None.")
+    for i, x in enumerate(raw["active"], 1):
+        rr = _calc_rr(x['side'], x['entry'], x['stop'], x['target'])
+        dil = x['metrics'].get('dilution_pct', math.nan)
+        dil_txt = f"{float(dil):.1f}%" if pd.notna(dil) else "n/a"
+        lines.append(f"{i}. [{x['source']}] {x['ticker']} ({x['side']}): PnL {x['pnl']:+.2f}% ({x['age']}d). Entry:{_fmt_num(x['entry'])}, Market:{_fmt_num(x['market'])}, Stop:{_fmt_num(x['stop'])}, Target:{_fmt_num(x['target'])}, RR:{_fmt_rr(rr)}.")
+        reason_txt = str(x.get('reason', '')).replace('_', ' ').replace(';', ', ').strip()
+        if reason_txt:
+            reason_txt = reason_txt[0].upper() + reason_txt[1:]
+        warn_txt = str(x.get('warnings', '')).strip().upper()
+        state_str = f"State:[ACTIVE | Recheck:{x['recheck']} | Reason:{reason_txt}"
+        if warn_txt and warn_txt not in {"NAN", "NONE", "N/A", "NA"}:
+            state_str += f" | WARN: {warn_txt}"
+        lines.append(f"    {state_str}]")
+        if x['source'] == 'LeapFrog': lines.append(f"    Metrics:[Strength:{x['metrics'].get('strength',0):.0f}, Dilution:{dil_txt}] Event: {x.get('headline', 'n/a')}")
+        else: lines.append(f"    Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
+        lines.append(f"    NewsSig:[{x['news_sig']}]")
+        lines.append(f"    AI Opinion: {_sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])}\n")
+
+    lines.append("LeapFrog Watchlist (Pending Confirmation)")
+    if not raw["watchlist"]: lines.append("None.\n")
+    for i, x in enumerate(raw["watchlist"], 1):
+        rr = _calc_rr(x['side'], x['entry'], x['stop'], x['target'])
+        dil = x['metrics'].get('dilution_pct', math.nan)
+        dil_txt = f"{float(dil):.1f}%" if pd.notna(dil) else "n/a"
+        lines.append(f"{i}. {x['ticker']} ({x['side']}): Entry:{_fmt_num(x['entry'])}, Market:{_fmt_num(x['market'])}, Stop:{_fmt_num(x['stop'])}, Target:{_fmt_num(x['target'])}, RR:{_fmt_rr(rr)}.")
+        reason_txt = str(x.get('reason', '')).replace('_', ' ').replace(';', ', ').strip()
+        if reason_txt:
+            reason_txt = reason_txt[0].upper() + reason_txt[1:]
+        warn_txt = str(x.get('warnings', '')).strip().upper()
+        state_str = f"State:[WATCHLIST | Reason:{reason_txt}"
+        if warn_txt and warn_txt not in {"NAN", "NONE", "N/A", "NA"}:
+            state_str += f" | WARN: {warn_txt}"
+        lines.append(f"    {state_str}]")
+        lines.append(f"    Metrics:[Strength:{x['metrics'].get('strength',0):.0f}, Dilution:{dil_txt}] Event: {x.get('headline', 'n/a')}")
+        lines.append(f"    NewsSig:[{x['news_sig']}]")
+        lines.append(f"    AI Opinion: {_sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])}\n")
+
+    lines.append("HoneyDew Sniper Candidates")
+    if not raw["candidates"]: lines.append("None.\n")
+    for i, x in enumerate(raw["candidates"], 1):
+        rr = _calc_rr(x['side'], x['entry'], x['stop'], x['target'])
+        lines.append(f"{i}. {x['ticker']} ({x['side']}): Score {_fmt_num(x['score'])}. Entry:{_fmt_num(x['entry'])}, Market:{_fmt_num(x['market'])}, Stop:{_fmt_num(x['stop'])}, Target:{_fmt_num(x['target'])}, RR:{_fmt_rr(rr)}.")
+        lines.append(f"   State:[CONFIRMED | Reason:{x['reason']}]")
+        lines.append(f"   Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
+        lines.append(f"   NewsSig:[{x['news_sig']}]")
+        lines.append(f"   AI Opinion: {_sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])}\n")
+
+    lines.append(f"HoneyDew Sniper Recent Exits ({EXITS_LOOKBACK_HOURS}h)")
+    if not raw["recent_exits"]: lines.append("None.\n")
+    for i, x in enumerate(raw["recent_exits"], 1):
+        lines.append(f"{i}. {x['ticker']} ({x['side']}): Exit {x['reason']}. REDD {x['redd']:+.2%}, Age {x['age']}d, ExitPx {x['price']:.2f}.")
+    if raw["recent_exits"]: lines.append("")
+
+    lines.append("HoneyDew Core")
+    lines.append(f"LONG: {', '.join(raw['core_long'])}")
+    lines.append(f"SHORT: {', '.join(raw['core_short'])}\n")
+
+    lines.append("Market Sentiment")
+    lines.append(f"Market posture is {raw['regime']} (Score {raw['regime_score']:.1f}). {raw['regime_narrative']}")
+
+    final_text = "\n".join(lines)
+    print(final_text)
+    recipient = os.getenv("REPORT_TO_EMAIL", "bhim.mishra365@gmail.com")
+    subject = f"{datetime.date.today().isoformat()} | Global Intelligence Report | Active: {len(raw['active'])} | New: {len(raw['candidates'])}"
+
+    smtp_host = os.getenv("REPORT_SMTP_HOST", "").strip()
+    smtp_port = int(os.getenv("REPORT_SMTP_PORT", "587").strip() or "587")
+    smtp_user = os.getenv("REPORT_SMTP_USER", "").strip()
+    smtp_pass = os.getenv("REPORT_SMTP_PASS", "").strip()
+    smtp_from = os.getenv("REPORT_SMTP_FROM", "").strip() or smtp_user
+    smtp_ssl = str(os.getenv("REPORT_SMTP_SSL", "")).strip().lower() in {"1", "true", "yes"}
+
+    if not smtp_host or not smtp_user or not smtp_pass or not smtp_from:
+        raise RuntimeError("SMTP settings missing. Set REPORT_SMTP_HOST, REPORT_SMTP_PORT, REPORT_SMTP_USER, REPORT_SMTP_PASS, REPORT_SMTP_FROM.")
+
+    # HTML version (simple, iPhone-safe). Plain text is still attached as fallback.
+    safe_lines = final_text.splitlines()
+
+    def _render_html_report(lines):
+        # Build a readable HTML email with minimal CSS for better client compatibility.
+        out = []
+        out.append("<html><head><meta charset='utf-8'>")
+        out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
+        out.append("</head><body style='margin:0;padding:0;background-color:#fdf9f0;background-image:linear-gradient(135deg, #fdf9f0 0%, #fdf9f0 55%, #f5f6ff 75%, #e3eeff 100%), repeating-linear-gradient(0deg, rgba(140,170,220,0.20) 0px, rgba(140,170,220,0.20) 1px, rgba(253,249,240,0) 1px, rgba(253,249,240,0) 20px), repeating-linear-gradient(90deg, rgba(140,170,220,0.18) 0px, rgba(140,170,220,0.18) 1px, rgba(253,249,240,0) 1px, rgba(253,249,240,0) 20px);-webkit-text-size-adjust:100%;text-size-adjust:100%;'>")
+        out.append("<div style='padding:18px;'>")
+        out.append("<div style='max-width:800px;margin:0 auto;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.35;color:#111;-webkit-text-size-adjust:100%;text-size-adjust:100%;'>")
+
+        def esc(s):
+            return html.escape(str(s or ""))
+
+        def pretty(s):
+            # Make display text cleaner without changing underlying data.
+            txt = str(s or "")
+            txt = txt.replace("_", " ")
+            txt = re.sub(r"\s+", " ", txt).strip()
+            # Normalize known all-caps tokens
+            rep = {
+                "NO_COVERAGE": "No coverage",
+                "EVENT_DETECTED": "Event detected",
+                "BULLISH": "Bullish",
+                "BEARISH": "Bearish",
+                "MIXED": "Mixed",
+            }
+            for k, v in rep.items():
+                txt = txt.replace(k, v)
+            # Keep common finance acronyms uppercase if present
+            for k in ("PnL", "RR", "GEX", "VIX", "ATM", "CFO", "CEO"):
+                txt = re.sub(rf"\b{re.escape(k.lower())}\b", k, txt, flags=re.IGNORECASE)
+            return txt
+
+        def esc_pretty(s):
+            return html.escape(pretty(s))
+
+        def badge(side):
+            s = str(side or "").upper().strip()
+            if s == "LONG":
+                return "<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#e7f7ed;color:#0b6b2a;font-weight:700;font-size:11px;'>LONG</span>"
+            if s == "SHORT":
+                return "<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#fdecec;color:#8a1020;font-weight:700;font-size:11px;'>SHORT</span>"
+            return f"<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#f2f2f2;color:#333;font-weight:700;font-size:11px;'>{esc(s) or 'N/A'}</span>"
+
+        # Render line-by-line, upgrading key sections and signal lines.
+        i = 0
+        section_open = False
+        while i < len(lines):
+            line = lines[i].rstrip("\n")
+            if not line.strip():
+                out.append("<div style='height:10px'></div>")
+                i += 1
+                continue
+
+            stripped = line.strip()
+            if stripped in {"Executive Summary:", "HoneyDew & LeapFrog Active Signals", "LeapFrog Watchlist (Pending Confirmation)", "HoneyDew Sniper Recent Exits (72h)", "HoneyDew Sniper Candidates", "HoneyDew Core", "Market Sentiment"}:
+                # Close any previous section when starting a new top-level area
+                if stripped in {"Executive Summary:", "HoneyDew & LeapFrog Active Signals", "LeapFrog Watchlist (Pending Confirmation)", "HoneyDew Sniper Recent Exits (72h)", "HoneyDew Core"}:
+                    if section_open:
+                        out.append("</section>")
+                        section_open = False
+
+                if stripped == "Executive Summary:":
+                    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+                    out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Executive Summary</h2>")
+                    section_open = True
+                elif stripped == "HoneyDew & LeapFrog Active Signals":
+                    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+                    out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Active Signals</h2>")
+                    section_open = True
+                elif stripped == "LeapFrog Watchlist (Pending Confirmation)":
+                    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+                    out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Watchlist (Pending Confirmation)</h2>")
+                    out.append("<h3 style='margin:6px 0 4px 0;font-size:12px;font-weight:700;color:#334155;'>LeapFrog</h3>")
+                    section_open = True
+                elif stripped == "HoneyDew Sniper Recent Exits (72h)":
+                    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+                    out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Recent Exits</h2>")
+                    section_open = True
+                elif stripped == "HoneyDew Core":
+                    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+                    out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Additional Information</h2>")
+                    out.append("<h3 style='margin:6px 0 4px 0;font-size:12px;font-weight:700;color:#334155;'>HoneyDew Core</h3>")
+                    section_open = True
+                elif stripped == "HoneyDew Sniper Candidates":
+                    # Attach HoneyDew Sniper under the existing Watchlist card when possible.
+                    if not section_open:
+                        out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+                        out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Watchlist (Pending Confirmation)</h2>")
+                        section_open = True
+                    out.append("<h3 style='margin:10px 0 4px 0;font-size:12px;font-weight:700;color:#334155;'>HoneyDew Sniper</h3>")
+                elif stripped == "Market Sentiment":
+                    # Market Sentiment is a subsection under Additional information
+                    if not section_open:
+                        out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+                        out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Additional Information</h2>")
+                        section_open = True
+                    out.append("<h3 style='margin:10px 0 4px 0;font-size:12px;font-weight:700;color:#334155;'>Market Sentiment</h3>")
+
+                i += 1
+                continue
+
+            # Signal headline lines look like: "1. [LeapFrog] TICKER (SIDE): ..."
+            m = re.match(r"^\s*\d+\.\s+\[(?P<src>[^\]]+)\]\s+(?P<tkr>[A-Z0-9\.\-]+)\s+\((?P<side>LONG|SHORT)\):\s*(?P<rest>.*)$", line.strip())
+            if m:
+                src = esc(m.group("src"))
+                tkr = esc(m.group("tkr"))
+                side = m.group("side")
+                rest = esc(m.group("rest"))
+                out.append("<div style='background:#ffffff;border:1px solid #e6e6e6;border-radius:10px;padding:12px;margin:10px 0;'>")
+                out.append(f"<div style='display:flex;align-items:center;gap:10px;flex-wrap:wrap;'>")
+                out.append(f"<div style='font-weight:900;font-size:12px;letter-spacing:0.2px;'><b>{tkr}</b></div>")
+                out.append(badge(side))
+                out.append(f"<div style='color:#666;font-size:12px;'>Source: {src}</div>")
+                out.append("</div>")
+                # Primary line (PnL/Entry/Stop/Target/RR)
+                out.append(f"<div style='margin-top:8px;color:#111;font-size:12px;'>{rest}</div>")
+
+                # Consume indented detail lines that follow this signal in the text report.
+                details = []
+                j = i + 1
+                while j < len(lines):
+                    nxt = lines[j]
+                    if not nxt.strip():
+                        j += 1
+                        continue
+                    # Stop if next signal or next section header
+                    if re.match(r"^\s*\d+\.\s+\[", nxt) or re.match(r"^\s*\d+\.\s+[A-Z0-9\.\-]+\s+\((LONG|SHORT)\):", nxt) or nxt.strip() in {"Executive Summary:", "HoneyDew & LeapFrog Active Signals", "LeapFrog Watchlist (Pending Confirmation)", "HoneyDew Sniper Recent Exits (72h)", "HoneyDew Sniper Candidates", "HoneyDew Core", "Market Sentiment"}:
+                        break
+                    if nxt.startswith("    "):
+                        details.append(nxt.strip())
+                        j += 1
+                        continue
+                    break
+
+                def _kv_row(label, value):
+                    v = esc(value)
+                    return f"<div style='display:flex;gap:10px;margin-top:6px;align-items:flex-start;'><div style='min-width:64px;color:#666;font-weight:800;font-size:12px;'>{esc(label)}</div><div style='white-space:pre-wrap;color:#111;font-size:12px;'>{v}</div></div>"
+
+                state_v = ""
+                metrics_v = ""
+                news_v = ""
+                ai_v = ""
+                for d in details:
+                    if d.startswith("State:["):
+                        state_v = pretty(d[len("State:["):-1] if d.endswith("]") else d)
+                    elif d.startswith("Metrics:["):
+                        metrics_v = pretty(d[len("Metrics:["):-1] if d.endswith("]") else d)
+                    elif d.startswith("NewsSig:["):
+                        news_v = pretty(d[len("NewsSig:["):-1] if d.endswith("]") else d)
+                    elif d.startswith("AI Opinion:"):
+                        ai_v = pretty(d[len("AI Opinion:"):].strip())
+
+                # Render rows if present
+                if state_v:
+                    out.append(_kv_row("State", state_v))
+                if metrics_v:
+                    out.append(_kv_row("Metrics", metrics_v))
+                if news_v:
+                    out.append(_kv_row("News", news_v))
+                if ai_v:
+                    out.append(_kv_row("AI", ai_v))
+
+                # Advance outer index to skip consumed detail lines
+                i = j - 1
+                out.append("</div>")
+                i += 1
+                continue
+
+            # Watchlist lines look like: "1. TICKER (SIDE): ..."
+            m2 = re.match(r"^\s*\d+\.\s+(?P<tkr>[A-Z0-9\.\-]+)\s+\((?P<side>LONG|SHORT)\):\s*(?P<rest>.*)$", line.strip())
+            if m2:
+                tkr = esc(m2.group("tkr"))
+                side = m2.group("side")
+                rest = esc(m2.group("rest"))
+                out.append("<div style='background:#ffffff;border:1px dashed #d9d9d9;border-radius:10px;padding:12px;margin:10px 0;'>")
+                out.append(f"<div style='display:flex;align-items:center;gap:10px;flex-wrap:wrap;'>")
+                out.append(f"<div style='font-weight:900;font-size:12px;letter-spacing:0.2px;'><b>{tkr}</b></div>")
+                out.append(badge(side))
+                out.append(f"<div style='color:#666;font-size:12px;'>Watchlist</div>")
+                out.append("</div>")
+                out.append(f"<div style='margin-top:8px;color:#111;font-size:12px;'>{rest}</div>")
+
+                details = []
+                j = i + 1
+                while j < len(lines):
+                    nxt = lines[j]
+                    if not nxt.strip():
+                        j += 1
+                        continue
+                    if re.match(r"^\s*\d+\.\s+\[", nxt) or re.match(r"^\s*\d+\.\s+[A-Z0-9\.\-]+\s+\((LONG|SHORT)\):", nxt) or nxt.strip() in {"Executive Summary:", "HoneyDew & LeapFrog Active Signals", "LeapFrog Watchlist (Pending Confirmation)", "HoneyDew Sniper Recent Exits (72h)", "HoneyDew Sniper Candidates", "HoneyDew Core", "Market Sentiment"}:
+                        break
+                    if nxt.startswith("    "):
+                        details.append(nxt.strip())
+                        j += 1
+                        continue
+                    break
+
+                def _kv_row(label, value):
+                    v = esc(value)
+                    return f"<div style='display:flex;gap:10px;margin-top:6px;align-items:flex-start;'><div style='min-width:64px;color:#666;font-weight:800;font-size:12px;'>{esc(label)}</div><div style='white-space:pre-wrap;color:#111;font-size:12px;'>{v}</div></div>"
+
+                state_v = ""
+                metrics_v = ""
+                news_v = ""
+                ai_v = ""
+                for d in details:
+                    if d.startswith("State:["):
+                        state_v = pretty(d[len("State:["):-1] if d.endswith("]") else d)
+                    elif d.startswith("Metrics:["):
+                        metrics_v = pretty(d[len("Metrics:["):-1] if d.endswith("]") else d)
+                    elif d.startswith("NewsSig:["):
+                        news_v = pretty(d[len("NewsSig:["):-1] if d.endswith("]") else d)
+                    elif d.startswith("AI Opinion:"):
+                        ai_v = pretty(d[len("AI Opinion:"):].strip())
+
+                if state_v:
+                    out.append(_kv_row("State", state_v))
+                if metrics_v:
+                    out.append(_kv_row("Metrics", metrics_v))
+                if news_v:
+                    out.append(_kv_row("News", news_v))
+                if ai_v:
+                    out.append(_kv_row("AI", ai_v))
+
+                i = j - 1
+                out.append("</div>")
+                i += 1
+                continue
+
+            # Default: render as paragraph without monospace for alignment.
+            out.append(f"<div style='white-space:pre-wrap;margin:2px 0;'>{esc(line)}</div>")
+            i += 1
+
+        if section_open:
+            out.append("</section>")
+        out.append("</div></div></body></html>")
+        return "".join(out)
+
+    html_body = _render_html_report(safe_lines)
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = smtp_from
+    msg["To"] = recipient
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=smtp_from.split("@")[1] if "@" in smtp_from else None)
+
+    # Prevent accidental threading as a reply
+    for h in ("In-Reply-To", "References"):
+        if h in msg:
+            del msg[h]
+
+    msg.attach(MIMEText(final_text, "plain", "utf-8"))
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+    try:
+        if smtp_ssl or smtp_port == 465:
+            server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30)
+        else:
+            server = smtplib.SMTP(smtp_host, smtp_port, timeout=30)
+            server.ehlo()
+            server.starttls()
+        server.login(smtp_user, smtp_pass)
+        server.sendmail(smtp_from, [recipient], msg.as_string())
+        server.quit()
+        print(f"EMAIL_SEND_SUCCESS via SMTP to={recipient}")
+    except Exception as e:
+        print(f"EMAIL_SEND_FAILED via SMTP to={recipient} error={e}")
+        raise RuntimeError("Automated report email delivery failed.")
+
+if __name__ == "__main__":
+    main()

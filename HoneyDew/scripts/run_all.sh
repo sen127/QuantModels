@@ -1,0 +1,811 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# HoneyDew orchestrator (core + sniper)
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MARKET_DATA_DIR="$(cd "$ROOT_DIR/.." && pwd)/market_data"
+ATS_DIR="$MARKET_DATA_DIR/raw/ats/finra"
+PY="${PYTHON_BIN:-/usr/local/bin/python3}"
+
+# Load project env file automatically (can be overridden with ENV_FILE).
+ENV_FILE="${ENV_FILE:-$ROOT_DIR/../.env}"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+
+: "${QM_WORKERS:?QM_WORKERS must be set in .env}"
+
+NON_DAILY_SOURCE="${NON_DAILY_SOURCE:-alphavantage}"
+NON_DAILY_SOURCE_LC="$(printf '%s' "$NON_DAILY_SOURCE" | tr '[:upper:]' '[:lower:]')"
+if [ "$NON_DAILY_SOURCE_LC" != "alphavantage" ]; then
+  echo "[run_all] forcing NON_DAILY_SOURCE=alphavantage (requested: $NON_DAILY_SOURCE)"
+  NON_DAILY_SOURCE="alphavantage"
+fi
+
+RUN_DATE="$(date +%Y-%m-%d)"
+RUN_HHMM="$(date +%H%M)"
+
+# Paths
+OUTPUTS_DIR="$ROOT_DIR/data/outputs"
+CORE_OUT_DIR="$OUTPUTS_DIR/core"
+SNIPER_OUT_DIR="$OUTPUTS_DIR/sniper/$RUN_HHMM"
+STEP5B_HISTORY_PATH="$ROOT_DIR/data/signals/step5b_enriched_history.parquet"
+STEP5B_ACTIVE_PATH="$ROOT_DIR/data/signals/step5b_enriched_recent30d.parquet"
+STEP5B_ARCHIVE_PATH="$ROOT_DIR/data/signals/step5b_enriched_archive.parquet"
+STEP5_UNIVERSE_LOG_PATH="$ROOT_DIR/data/signals/step5_universe_history.parquet"
+TAPE_DIR="$ROOT_DIR/data/tape"
+TAPE_RECORDER="$ROOT_DIR/../utilities/record_step_artifacts.py"
+
+# Minimal runtime switches (override in .env when needed)
+RUN_CORE_BLOCK="${RUN_CORE_BLOCK:-1}"
+RUN_SNIPER_BLOCK="${RUN_SNIPER_BLOCK:-1}"
+RUN_STEP6="${RUN_STEP6:-0}"
+RUN_STEP7="${RUN_STEP7:-1}"
+RUN_STEP5B="${RUN_STEP5B:-1}"
+RUN_STEP_TI="${RUN_STEP_TI:-0}"
+ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"
+STEP97_WRITE_RAW="${STEP97_WRITE_RAW:-0}"  # 0=disable market_data/raw/options writes
+RUN_ARCHIVE="${RUN_ARCHIVE:-0}"   # 1=archive outputs -> parquet after run
+STEP97_USE_TI_FILTER="${STEP97_USE_TI_FILTER:-0}"  # 1=enable SMA/RSI filter for Step97 ticker build
+STEP5_DIRECTION_MODEL="${STEP5_DIRECTION_MODEL:-factor_v3_long_v2mid_short}"
+STEP5_FACTOR_V2_LONG_DRIFT_MIN="${STEP5_FACTOR_V2_LONG_DRIFT_MIN:-0.30}"
+STEP5_FACTOR_V2_LONG_DRIFT_MAX="${STEP5_FACTOR_V2_LONG_DRIFT_MAX:-1.20}"
+STEP5_FACTOR_V2_LONG_BIAS_MIN="${STEP5_FACTOR_V2_LONG_BIAS_MIN:-0.10}"
+STEP5_FACTOR_V2_LONG_BIAS_MAX="${STEP5_FACTOR_V2_LONG_BIAS_MAX:-0.40}"
+STEP5_FACTOR_V2_LONG_RET20_MIN="${STEP5_FACTOR_V2_LONG_RET20_MIN:-0.01}"
+STEP5_FACTOR_V2_LONG_RET20_MAX="${STEP5_FACTOR_V2_LONG_RET20_MAX:-0.25}"
+STEP5_FACTOR_V2_SHORT_DRIFT_MIN="${STEP5_FACTOR_V2_SHORT_DRIFT_MIN:--1.20}"
+STEP5_FACTOR_V2_SHORT_DRIFT_MAX="${STEP5_FACTOR_V2_SHORT_DRIFT_MAX:--0.30}"
+STEP5_FACTOR_V2_SHORT_BIAS_MIN="${STEP5_FACTOR_V2_SHORT_BIAS_MIN:--0.40}"
+STEP5_FACTOR_V2_SHORT_BIAS_MAX="${STEP5_FACTOR_V2_SHORT_BIAS_MAX:--0.10}"
+STEP5_FACTOR_V2_SHORT_RET20_MIN="${STEP5_FACTOR_V2_SHORT_RET20_MIN:--0.25}"
+STEP5_FACTOR_V2_SHORT_RET20_MAX="${STEP5_FACTOR_V2_SHORT_RET20_MAX:--0.01}"
+STEP5_FACTOR_V2_ATR_HARD_MAX_PCT="${STEP5_FACTOR_V2_ATR_HARD_MAX_PCT:-0.07}"
+STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT="${STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT:-0.14}"
+STEP114_CONFIG_FILE="${STEP114_CONFIG_FILE:-$ROOT_DIR/config/step114_strategy_v1.json}"
+
+# Ensure basic structure
+mkdir -p "$CORE_OUT_DIR" "$TAPE_DIR"
+
+fail_run() {
+  echo "[run_all] ERROR: $*" >&2
+  exit 1
+}
+
+require_file() {
+  local path="$1"
+  local label="$2"
+  [ -f "$path" ] || fail_run "$label not found: $path"
+}
+
+latest_file() {
+  local dir="$1"
+  local pattern="$2"
+  ls -1t "$dir"/$pattern 2>/dev/null | head -n 1 || true
+}
+
+record_tape() {
+  local step="$1"
+  local csv_path="${2:-}"
+  local asof_date="${3:-$RUN_DATE}"
+  if [ -z "$csv_path" ] || [ ! -f "$csv_path" ]; then
+    return 0
+  fi
+  if [ ! -f "$TAPE_RECORDER" ]; then
+    echo "[run_all] WARN: tape recorder missing: $TAPE_RECORDER"
+    return 0
+  fi
+  "$PY" "$TAPE_RECORDER" \
+    --step "$step" \
+    --csv "$csv_path" \
+    --tape-root "$TAPE_DIR" \
+    --asof-date "$asof_date" >/dev/null 2>&1 || echo "[run_all] WARN: tape record failed for $step"
+}
+
+finalize_archive() {
+  if [ ! -d "${ARCHIVE_DIR:-}" ]; then
+    echo "[run_all] ERROR: Archive directory missing: ${ARCHIVE_DIR:-<unset>}" >&2
+    exit 1
+  fi
+  if [ ! -x "$PY" ]; then
+    echo "[run_all] ERROR: Python not executable: $PY" >&2
+    exit 1
+  fi
+  CONVERTER="$ROOT_DIR/../utilities/csv_to_parquet_converter.py"
+  if [ ! -f "$CONVERTER" ]; then
+    echo "[run_all] ERROR: Converter not found: $CONVERTER" >&2
+    exit 1
+  fi
+
+  local attempt=1
+  local max_attempts=3
+  local rc=0
+  while [ "$attempt" -le "$max_attempts" ]; do
+    echo "[run_all] Converting CSV to Parquet (attempt ${attempt}/${max_attempts})..."
+    "$PY" "$CONVERTER" "$ARCHIVE_DIR" --recursive --delete-csv
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      break
+    fi
+    attempt=$((attempt + 1))
+  done
+
+  if [ "$rc" -ne 0 ]; then
+    echo "[run_all] ERROR: Parquet conversion failed after ${max_attempts} attempts. Leaving CSV files in place." >&2
+    exit "$rc"
+  fi
+}
+
+resolve_step97_hhmm_from_db() {
+  local session_date="$1"
+  local target_hhmm="${2:-auto}"
+  "$PY" - "$session_date" "$target_hhmm" <<'PY'
+import sys
+import re
+import os
+
+try:
+    import psycopg2
+except Exception:
+    print("")
+    raise SystemExit(0)
+
+session_date = str(sys.argv[1]).strip()
+target_hhmm = str(sys.argv[2] if len(sys.argv) > 2 else "auto").strip().lower()
+
+def _norm_hhmm(v: str) -> str:
+    txt = re.sub(r"[^0-9]", "", str(v or ""))
+    if len(txt) == 4:
+        return txt
+    return ""
+
+cutoff = _norm_hhmm(target_hhmm) if target_hhmm not in {"", "auto"} else ""
+
+host = str(os.getenv("PGHOST", "")).strip()
+port = str(os.getenv("PGPORT", "5432")).strip()
+db = str(os.getenv("PGDATABASE", "")).strip()
+user = str(os.getenv("PGUSER", "")).strip()
+pw = str(os.getenv("PGPASSWORD", "")).strip()
+if not host or not db or not user:
+    print("")
+    raise SystemExit(0)
+
+try:
+    con = psycopg2.connect(
+        host=host,
+        port=int(port),
+        dbname=db,
+        user=user,
+        password=pw,
+    )
+except Exception:
+    print("")
+    raise SystemExit(0)
+
+with con:
+    with con.cursor() as cur:
+        if cutoff:
+            cur.execute(
+                """
+                SELECT TO_CHAR(snapshot_ts, 'HH24MI') AS hhmm
+                FROM av_options_chain_snapshot
+                WHERE asof_date = %s
+                  AND TO_CHAR(snapshot_ts, 'HH24MI') <= %s
+                ORDER BY snapshot_ts DESC
+                LIMIT 1
+                """,
+                [session_date, cutoff],
+            )
+        else:
+            cur.execute(
+                """
+                SELECT TO_CHAR(snapshot_ts, 'HH24MI') AS hhmm
+                FROM av_options_chain_snapshot
+                WHERE asof_date = %s
+                ORDER BY snapshot_ts DESC
+                LIMIT 1
+                """,
+                [session_date],
+            )
+        row = cur.fetchone()
+con.close()
+
+print(str(row[0]).zfill(4) if row and row[0] else "")
+PY
+}
+
+# --- CORE BLOCK (Evening Run) ---
+if [ "$RUN_CORE_BLOCK" = "1" ]; then
+    echo "[run_all] Starting Core Evening Run..."
+    CORE_START_TS="$(date +%s)"
+    # Optional: archive current outputs BEFORE clearing/overwriting
+    if [ "$RUN_ARCHIVE" = "1" ]; then
+      ARCHIVE_DIR="$ROOT_DIR/data/archive/runs/${RUN_DATE}"
+      mkdir -p "$ARCHIVE_DIR/core" "$ARCHIVE_DIR/sniper"
+      if [ -d "$ROOT_DIR/data/outputs/core" ]; then
+        cp -a "$ROOT_DIR/data/outputs/core/." "$ARCHIVE_DIR/core/"
+      fi
+      if [ -d "$ROOT_DIR/data/outputs/sniper" ]; then
+        cp -a "$ROOT_DIR/data/outputs/sniper/." "$ARCHIVE_DIR/sniper/"
+      fi
+      finalize_archive
+      echo "[run_all] Archive complete: $ARCHIVE_DIR"
+    fi
+
+    # Clear core and sniper directories for the NEW day
+    rm -rf "$CORE_OUT_DIR"/*
+    rm -rf "$OUTPUTS_DIR/sniper"/*
+
+    # Step 0 ATS file download/sync removed from core path.
+    # ATS is now ingested by market_data orchestrator at 21:00 into Postgres.
+    echo "[run_all] ATS sync is external (21:00 job). Step1 will read ATS from Postgres."
+
+    # Step 1: ATS Anomaly (T1)
+    "$PY" "$ROOT_DIR/scripts/step1_ats_anomaly.py" \
+      --ats-dir "$ATS_DIR" \
+      --out-dir "$CORE_OUT_DIR" \
+      --tier-mode T1 \
+      --lookback 12 \
+      --min-history 8 \
+      --input-weeks 26 \
+      --z-threshold 2.3 \
+      --percentile-threshold 0.94 \
+      --min-venues 4 \
+      --min-weekly-shares 250000 \
+      --std-floor-abs 1000 \
+      --std-floor-frac 0.15 \
+      --venue-alpha 0.35 \
+      --pct-anomaly-min-z 0.0 \
+      --min-insti-score 2.5 \
+      --verbose
+    STEP1_T1="$(latest_file "$CORE_OUT_DIR" "step1_candidates_*_T1.csv")"
+    record_tape "step01_candidates_T1" "$STEP1_T1" "$RUN_DATE"
+    record_tape "step01_history_T1" "$CORE_OUT_DIR/step1_weekly_agg_history_T1.csv" "$RUN_DATE"
+
+    # Step 1: ATS Anomaly (T2)
+    "$PY" "$ROOT_DIR/scripts/step1_ats_anomaly.py" \
+      --ats-dir "$ATS_DIR" \
+      --out-dir "$CORE_OUT_DIR" \
+      --tier-mode T2 \
+      --exclude-etf \
+      --exclude-name-keywords "ETF,ETN,TRUST,FUND,WARRANT,RIGHT,UNIT,DEPOSITARY" \
+      --lookback 12 \
+      --min-history 8 \
+      --input-weeks 26 \
+      --z-threshold 2.7 \
+      --percentile-threshold 0.96 \
+      --min-venues 4 \
+      --min-weekly-shares 150000 \
+      --std-floor-abs 2000 \
+      --std-floor-frac 0.20 \
+      --venue-alpha 0.35 \
+      --pct-anomaly-min-z 0.0 \
+      --min-insti-score 2.0 \
+      --verbose
+    STEP1_T2="$(latest_file "$CORE_OUT_DIR" "step1_candidates_*_T2.csv")"
+    record_tape "step01_candidates_T2" "$STEP1_T2" "$RUN_DATE"
+    record_tape "step01_history_T2" "$CORE_OUT_DIR/step1_weekly_agg_history_T2.csv" "$RUN_DATE"
+
+    # Step 2: Liquidity (serial by design; API fetch inside each script remains parallel via --workers)
+    if [ -f "${STEP1_T1:-}" ]; then
+      "$PY" "$ROOT_DIR/scripts/step2_liquidity_vol.py" \
+        --in-csv "$STEP1_T1" \
+        --out-dir "$CORE_OUT_DIR" \
+        --source alphavantage \
+        --lookback-days 260 \
+        --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
+        --max-cache-age-days 1 \
+        --refresh-buffer-bdays 3 \
+        --pause-sec 0.1 \
+        --workers 5 \
+        --min-adv-usd 3000000 \
+        --min-atr-pct 0.012 \
+        --max-atr-pct 0.07 \
+        --min-vol-persist 0.50 \
+        --min-capability 0.25 \
+        --verbose
+      STEP2_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T1.csv")"
+      record_tape "step02_T1" "$STEP2_T1_LATEST" "$RUN_DATE"
+    fi
+    if [ -f "${STEP1_T2:-}" ]; then
+      "$PY" "$ROOT_DIR/scripts/step2_liquidity_vol.py" \
+        --in-csv "$STEP1_T2" \
+        --out-dir "$CORE_OUT_DIR" \
+        --source alphavantage \
+        --lookback-days 260 \
+        --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
+        --max-cache-age-days 1 \
+        --refresh-buffer-bdays 3 \
+        --pause-sec 0.1 \
+        --workers 5 \
+        --min-adv-usd 1500000 \
+        --min-atr-pct 0.015 \
+        --max-atr-pct 0.085 \
+        --min-vol-persist 0.55 \
+        --min-capability 0.25 \
+        --verbose
+      STEP2_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T2.csv")"
+      record_tape "step02_T2" "$STEP2_T2_LATEST" "$RUN_DATE"
+    fi
+
+    # Step 3: VWAP
+    STEP2_T1="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T1.csv")"
+    STEP2_T2="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T2.csv")"
+    if [ -n "$STEP2_T1" ]; then
+      "$PY" "$ROOT_DIR/scripts/step3_vwap_behavior.py" \
+        --in-csv "$STEP2_T1" \
+        --out-dir "$CORE_OUT_DIR" \
+        --source alphavantage \
+        --lookback-days 260 \
+        --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
+        --cache-fresh-days 1 \
+        --refresh-buffer-bdays 3 \
+        --rank-mode lanes \
+        --min-travel-60d 0.18 \
+        --min-vol-persist 0.40 \
+        --pause-sec 0.1 \
+        --workers 5 \
+        --anchor latest \
+        --show-top 25 \
+        --verbose
+      STEP3_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T1.csv")"
+      record_tape "step03_T1" "$STEP3_T1_LATEST" "$RUN_DATE"
+    fi
+    if [ -n "$STEP2_T2" ]; then
+      "$PY" "$ROOT_DIR/scripts/step3_vwap_behavior.py" \
+        --in-csv "$STEP2_T2" \
+        --out-dir "$CORE_OUT_DIR" \
+        --source alphavantage \
+        --lookback-days 260 \
+        --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
+        --cache-fresh-days 1 \
+        --refresh-buffer-bdays 3 \
+        --rank-mode lanes \
+        --min-travel-60d 0.16 \
+        --min-vol-persist 0.35 \
+        --pause-sec 0.1 \
+        --workers 5 \
+        --anchor latest \
+        --show-top 25 \
+        --verbose
+      STEP3_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T2.csv")"
+      record_tape "step03_T2" "$STEP3_T2_LATEST" "$RUN_DATE"
+    fi
+
+    # Step 4: Regime
+    "$PY" "$ROOT_DIR/scripts/step4_market_regime.py" \
+      --out-dir "$CORE_OUT_DIR" \
+      --source alphavantage \
+      --cache-dir "$ROOT_DIR/data/raw/market_raw" \
+      --cache-fresh-bdays 0 \
+      --verbose
+    STEP4_LATEST="$(latest_file "$CORE_OUT_DIR" "step4_market_regime_*.csv")"
+    record_tape "step04" "$STEP4_LATEST" "$RUN_DATE"
+
+    # Step 5: Entry
+    STEP3_T1="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T1.csv")"
+    STEP3_T2="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T2.csv")"
+    STEP5_RAN=0
+    if [ -n "$STEP3_T1" ]; then
+      "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
+        --in-csv "$STEP3_T1" \
+        --out-dir "$CORE_OUT_DIR" \
+        --source alphavantage \
+        --scan-days 1 \
+        --lookback-days 365 \
+        --cons-bars 10 \
+        --buffer-pct 0.001 \
+        --buffer-atr-mult 0.5 \
+        --buffer-cap-pct 0.02 \
+        --breakout-range-max-pct 0.18 \
+        --accept-closes 2 \
+        --vol-ma 20 \
+        --vol-mult 1.20 \
+        --vwap-pin-pct 0.003 \
+        --range-max-pct 0.12 \
+        --edge-pct 0.02 \
+        --vol-build-mult 1.05 \
+        --latent-vwap-min 0.01 \
+        --latent-compression-min 20 \
+        --latent-volpersist-min 0.60 \
+        --latent-absorption-min 0 \
+        --latent-trigger-bps 25 \
+        --direction-model "$STEP5_DIRECTION_MODEL" \
+        --factor-bias-avwap-min 0.03 \
+        --factor-ret20-min 0.02 \
+        --factor-volpersist-min 0.35 \
+        --factor-range-hard-max-pct 0.25 \
+        --factor-v2-long-drift-min "$STEP5_FACTOR_V2_LONG_DRIFT_MIN" \
+        --factor-v2-long-drift-max "$STEP5_FACTOR_V2_LONG_DRIFT_MAX" \
+        --factor-v2-long-bias-min "$STEP5_FACTOR_V2_LONG_BIAS_MIN" \
+        --factor-v2-long-bias-max "$STEP5_FACTOR_V2_LONG_BIAS_MAX" \
+        --factor-v2-long-ret20-min "$STEP5_FACTOR_V2_LONG_RET20_MIN" \
+        --factor-v2-long-ret20-max "$STEP5_FACTOR_V2_LONG_RET20_MAX" \
+        --factor-v2-short-drift-min "$STEP5_FACTOR_V2_SHORT_DRIFT_MIN" \
+        --factor-v2-short-drift-max "$STEP5_FACTOR_V2_SHORT_DRIFT_MAX" \
+        --factor-v2-short-bias-min "$STEP5_FACTOR_V2_SHORT_BIAS_MIN" \
+        --factor-v2-short-bias-max "$STEP5_FACTOR_V2_SHORT_BIAS_MAX" \
+        --factor-v2-short-ret20-min "$STEP5_FACTOR_V2_SHORT_RET20_MIN" \
+        --factor-v2-short-ret20-max "$STEP5_FACTOR_V2_SHORT_RET20_MAX" \
+        --factor-v2-atr-hard-max-pct "$STEP5_FACTOR_V2_ATR_HARD_MAX_PCT" \
+        --factor-v2-range-hard-max-pct "$STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT" \
+        --max-anomaly-age-bdays 25 \
+        --anomaly-anchor-pre-bdays 5 \
+        --anomaly-anchor-post-bdays 25 \
+        --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
+        --pause-sec 0.0 \
+        --workers "${QM_WORKERS}" \
+        --skip-5b \
+        --show-top 50 \
+        --verbose
+      STEP5_RAN=1
+      STEP5_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
+      record_tape "step05_T1" "$STEP5_T1_LATEST" "$RUN_DATE"
+    fi
+    if [ -n "$STEP3_T2" ]; then
+      "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
+        --in-csv "$STEP3_T2" \
+        --out-dir "$CORE_OUT_DIR" \
+        --source alphavantage \
+        --scan-days 1 \
+        --lookback-days 365 \
+        --cons-bars 10 \
+        --buffer-pct 0.001 \
+        --buffer-atr-mult 0.5 \
+        --buffer-cap-pct 0.02 \
+        --breakout-range-max-pct 0.18 \
+        --accept-closes 2 \
+        --vol-ma 20 \
+        --vol-mult 1.30 \
+        --vwap-pin-pct 0.0035 \
+        --range-max-pct 0.12 \
+        --edge-pct 0.02 \
+        --vol-build-mult 1.05 \
+        --latent-vwap-min 0.01 \
+        --latent-compression-min 24 \
+        --latent-volpersist-min 0.65 \
+        --latent-absorption-min 0 \
+        --latent-trigger-bps 30 \
+        --direction-model "$STEP5_DIRECTION_MODEL" \
+        --factor-bias-avwap-min 0.03 \
+        --factor-ret20-min 0.02 \
+        --factor-volpersist-min 0.35 \
+        --factor-range-hard-max-pct 0.25 \
+        --factor-v2-long-drift-min "$STEP5_FACTOR_V2_LONG_DRIFT_MIN" \
+        --factor-v2-long-drift-max "$STEP5_FACTOR_V2_LONG_DRIFT_MAX" \
+        --factor-v2-long-bias-min "$STEP5_FACTOR_V2_LONG_BIAS_MIN" \
+        --factor-v2-long-bias-max "$STEP5_FACTOR_V2_LONG_BIAS_MAX" \
+        --factor-v2-long-ret20-min "$STEP5_FACTOR_V2_LONG_RET20_MIN" \
+        --factor-v2-long-ret20-max "$STEP5_FACTOR_V2_LONG_RET20_MAX" \
+        --factor-v2-short-drift-min "$STEP5_FACTOR_V2_SHORT_DRIFT_MIN" \
+        --factor-v2-short-drift-max "$STEP5_FACTOR_V2_SHORT_DRIFT_MAX" \
+        --factor-v2-short-bias-min "$STEP5_FACTOR_V2_SHORT_BIAS_MIN" \
+        --factor-v2-short-bias-max "$STEP5_FACTOR_V2_SHORT_BIAS_MAX" \
+        --factor-v2-short-ret20-min "$STEP5_FACTOR_V2_SHORT_RET20_MIN" \
+        --factor-v2-short-ret20-max "$STEP5_FACTOR_V2_SHORT_RET20_MAX" \
+        --factor-v2-atr-hard-max-pct "$STEP5_FACTOR_V2_ATR_HARD_MAX_PCT" \
+        --factor-v2-range-hard-max-pct "$STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT" \
+        --max-anomaly-age-bdays 20 \
+        --anomaly-anchor-pre-bdays 5 \
+        --anomaly-anchor-post-bdays 20 \
+        --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
+        --pause-sec 0.0 \
+        --workers "${QM_WORKERS}" \
+        --skip-5b \
+        --show-top 50 \
+        --verbose
+      STEP5_RAN=1
+      STEP5_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
+      record_tape "step05_T2" "$STEP5_T2_LATEST" "$RUN_DATE"
+    fi
+
+    # Step 5b: Enrichment (single orchestrator-managed run).
+    # Keep --skip-5b on Step5 calls above to prevent duplicate Step5b executions.
+    if [ "$RUN_STEP5B" = "1" ]; then
+      if [ "$STEP5_RAN" = "1" ]; then
+        if [ -f "$STEP5_UNIVERSE_LOG_PATH" ]; then
+          "$PY" "$ROOT_DIR/scripts/step5b_enrich_universe.py" \
+            --in-parquet "$STEP5_UNIVERSE_LOG_PATH" \
+            --out-parquet "$STEP5B_HISTORY_PATH" \
+            --asof-date "$RUN_DATE" \
+            --workers "${QM_WORKERS}" \
+            --verbose
+        else
+          echo "[run_all] WARN: Step5b skipped; missing Step5 universe log: $STEP5_UNIVERSE_LOG_PATH"
+        fi
+      else
+        echo "[run_all] Step5b skipped; Step5 did not run."
+      fi
+    else
+      echo "[run_all] Step5b disabled via RUN_STEP5B=0"
+    fi
+
+    # Technical Indicators (SMA20/50/200 + RSI14)
+    if [ "$RUN_STEP_TI" = "1" ]; then
+      TI_SCRIPT="$ROOT_DIR/../market_data/scripts/postgres/av_technical_indicators_daily.py"
+      if [ -f "$TI_SCRIPT" ]; then
+        if ! "$PY" "$TI_SCRIPT" \
+          --from-status-ok \
+          --status-table av_ohlcv_ticker_status \
+          --indicator-status-table av_technical_indicators_ticker_status \
+          --table av_technical_indicators_daily \
+          --interval daily \
+          --series-type close \
+          --workers "${QM_WORKERS}" \
+          --rpm "${AV_RPM:-550}" \
+          --batch-size 100 \
+          --asof-date "$RUN_DATE"; then
+          echo "[run_all] WARN: technical indicators step failed; continuing."
+        fi
+      else
+        echo "[run_all] WARN: technical indicators script missing: $TI_SCRIPT"
+      fi
+    else
+      echo "[run_all] Technical indicators disabled via RUN_STEP_TI=0"
+    fi
+
+    # Step 6: Risk Invalidation
+    if [ "$RUN_STEP6" = "1" ]; then
+      STEP5_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
+      STEP5_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
+      if [ -n "$STEP5_T1" ]; then
+        "$PY" "$ROOT_DIR/scripts/step6_risk_invalidation.py" \
+          --in-csv "$STEP5_T1" \
+          --out-dir "$CORE_OUT_DIR" \
+          --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
+          --account-size 10000 \
+          --risk-pct 0.005 \
+          --max-hold-days 20 \
+          --vwap-accept-bars 2 \
+          --vwap-buffer-atr 0.10 \
+          --range-fail-days 3 \
+          --range-fail-buffer-atr 0.25 \
+          --atr-stop-mult 2.0 \
+          --dead-bars 5 \
+          --dead-vol-mult 0.7 \
+          --trail-start-r 1.5 \
+          --trail-lock-r 0.75 \
+          --tag LIVE_MIXED \
+          --allow-long 1 \
+          --allow-short 1 \
+          --allow-latent 1 \
+          --allow-breakout 1 \
+          --verbose
+      fi
+      if [ -n "$STEP5_T2" ]; then
+        "$PY" "$ROOT_DIR/scripts/step6_risk_invalidation.py" \
+          --in-csv "$STEP5_T2" \
+          --out-dir "$CORE_OUT_DIR" \
+          --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
+          --account-size 10000 \
+          --risk-pct 0.005 \
+          --max-hold-days 20 \
+          --vwap-accept-bars 2 \
+          --vwap-buffer-atr 0.10 \
+          --range-fail-days 3 \
+          --range-fail-buffer-atr 0.25 \
+          --atr-stop-mult 2.0 \
+          --dead-bars 5 \
+          --dead-vol-mult 0.7 \
+          --trail-start-r 1.5 \
+          --trail-lock-r 0.75 \
+          --tag LIVE_MIXED \
+          --allow-long 1 \
+          --allow-short 1 \
+          --allow-latent 1 \
+          --allow-breakout 1 \
+          --verbose
+      fi
+    fi
+
+    # Step 7: Allocator
+    if [ "$RUN_STEP7" = "1" ]; then
+      STEP5_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
+      STEP5_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
+      if [ -n "$STEP5_T1" ]; then
+        "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
+          --in-csv "$STEP5_T1" \
+          --out-dir "$CORE_OUT_DIR" \
+          --equity 52854 \
+          --side BOTH \
+          --risk-pct 0.01 \
+          --min-trades 3 \
+          --fill-min-trades-from WATCH \
+          --fill-risk-mult 0.25 \
+          --no-step7b \
+          --include-tier0 \
+          --regime-csv "$STEP4_LATEST" \
+          --verbose
+      fi
+      if [ -n "$STEP5_T2" ]; then
+        "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
+          --in-csv "$STEP5_T2" \
+          --out-dir "$CORE_OUT_DIR" \
+          --equity 52854 \
+          --side BOTH \
+          --risk-pct 0.01 \
+          --min-trades 3 \
+          --fill-min-trades-from WATCH \
+          --fill-risk-mult 0.25 \
+          --no-step7b \
+          --include-tier0 \
+          --regime-csv "$STEP4_LATEST" \
+          --verbose
+      fi
+    fi
+
+    CORE_END_TS="$(date +%s)"
+    echo "[run_all] Core duration: $((CORE_END_TS - CORE_START_TS))s"
+fi
+
+# --- SNIPER BLOCK (Intraday) ---
+if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
+  SNIPER_START_TS="$(date +%s)"
+  mkdir -p "$SNIPER_OUT_DIR"
+  echo "[run_all] Starting Sniper Run @ $RUN_HHMM..."
+  STEP5B_SNIPER_INPUT="$STEP5B_HISTORY_PATH"
+  [ -f "$STEP5B_ACTIVE_PATH" ] && STEP5B_SNIPER_INPUT="$STEP5B_ACTIVE_PATH"
+  STEP97_DAY_TICKERS="$ROOT_DIR/data/signals/step97_intraday_tickers_${RUN_DATE}.parquet"
+  STEP97_TI_TABLE="${STEP97_TI_TABLE:-av_technical_indicators_daily}"
+
+  # Build/freeze intraday ticker list once per day (rolling + optional TI filter).
+  if [ ! -f "$STEP97_DAY_TICKERS" ]; then
+    echo "[run_all] Building daily intraday ticker list: $STEP97_DAY_TICKERS"
+    BUILD_TICKERS_CMD=(
+      "$PY" "$ROOT_DIR/scripts/step97_hd_download_options.py"
+      --source alphavantage
+      --build-rolling
+      --build-rolling-only
+      --rolling-bdays 10
+      --top-n 200
+      --step5b-history "$STEP5B_SNIPER_INPUT"
+      --rolling-out "$STEP97_DAY_TICKERS"
+      --date "$RUN_DATE"
+    )
+    if [ "${STEP97_USE_TI_FILTER}" = "1" ]; then
+      BUILD_TICKERS_CMD+=(--use-ti-filter --ti-table "$STEP97_TI_TABLE")
+    else
+      echo "[run_all] Step97 TI filter disabled; using plain rolling 10d ticker list."
+    fi
+    "${BUILD_TICKERS_CMD[@]}" || fail_run "Failed to build daily intraday ticker list ($STEP97_DAY_TICKERS)"
+  else
+    echo "[run_all] Reusing frozen intraday ticker list: $STEP97_DAY_TICKERS"
+  fi
+  require_file "$STEP97_DAY_TICKERS" "step97_intraday_tickers_daily"
+
+  if [ "${SNIPER_ORCH_MODE:-legacy}" = "unified" ]; then
+    UNIFIED_CMD=(
+      "$PY" "$ROOT_DIR/scripts/sniper_unified_runner.py"
+      --date "$RUN_DATE"
+      --top-n 200
+      --tickers-file "$STEP97_DAY_TICKERS"
+      --step5b-history "$STEP5B_SNIPER_INPUT"
+      --intraday-provider "$NON_DAILY_SOURCE"
+      --intraday-source "${STEP99_INTRADAY_SOURCE:-db}"
+      --step97-max-inflight "${STEP97_MAX_INFLIGHT:-4}"
+      --step97-max-attempts "${STEP97_MAX_ATTEMPTS:-3}"
+      --step97-backoff-base-seconds "${STEP97_BACKOFF_BASE_SECONDS:-1.0}"
+      --step97-sleep-cap-seconds "${STEP97_SLEEP_CAP_SECONDS:-20.0}"
+    )
+    if [ "${RUN_SNIPER_INTRADAY_RAW_PULL:-0}" != "1" ]; then
+      UNIFIED_CMD+=(--skip-intraday-pull)
+    fi
+    UNIFIED_CMD+=(--step97-workers "${STEP97_WORKERS:-${QM_WORKERS}}")
+    if [ "${STEP97_REQUESTS_PER_MINUTE:-0}" -gt 0 ]; then
+      UNIFIED_CMD+=(--step97-requests-per-minute "${STEP97_REQUESTS_PER_MINUTE:-0}")
+    fi
+    "${UNIFIED_CMD[@]}"
+
+    SNAP_HHMM="$(resolve_step97_hhmm_from_db "$RUN_DATE" "$RUN_HHMM")"
+    [ -n "$SNAP_HHMM" ] || fail_run "Unified runner found no Step97 snapshot HHMM in Postgres for $RUN_DATE"
+    echo "[run_all] Resolved Step97 snapshot HHMM from Postgres: $SNAP_HHMM"
+
+    STEP98_FEATURES="$ROOT_DIR/data/processed/options_features/alphavantage/$RUN_DATE/features_${RUN_DATE}_${SNAP_HHMM}.parquet"
+    [ -f "$STEP98_FEATURES" ] || STEP98_FEATURES="$(latest_file "$ROOT_DIR/data/processed/options_features/alphavantage/$RUN_DATE" "features_${RUN_DATE}_*.parquet")"
+    [ -n "$STEP98_FEATURES" ] || fail_run "Unified runner produced no Step98 features for $RUN_DATE"
+    require_file "$STEP98_FEATURES" "step98_features"
+
+    STEP99_SNAP="$ROOT_DIR/data/gates/step99/latest_snap.parquet"
+    require_file "$STEP99_SNAP" "step99_latest_snap"
+    require_file "$ROOT_DIR/data/live/step114/signals/latest_candidates.csv" "step114_latest_candidates"
+    require_file "$ROOT_DIR/data/live/step114/signals/latest_actions.csv" "step114_latest_actions"
+    require_file "$ROOT_DIR/data/live/step114/state/active_positions.csv" "step114_active_positions"
+  else
+    # Step 97: Options
+    STEP97_CMD=(
+      "$PY" "$ROOT_DIR/scripts/step97_hd_download_options.py"
+      --source alphavantage --top-n 200
+      --tickers-file "$STEP97_DAY_TICKERS"
+      --max-inflight "${STEP97_MAX_INFLIGHT:-4}"
+      --max-attempts "${STEP97_MAX_ATTEMPTS:-3}"
+      --backoff-base-seconds "${STEP97_BACKOFF_BASE_SECONDS:-1.0}"
+      --sleep-cap-seconds "${STEP97_SLEEP_CAP_SECONDS:-20.0}"
+    )
+    STEP97_CMD+=(--workers "${STEP97_WORKERS:-${QM_WORKERS}}")
+    if [ "${STEP97_WRITE_RAW:-0}" != "1" ]; then
+      STEP97_CMD+=(--no-raw)
+    fi
+    if [ "${STEP97_REQUESTS_PER_MINUTE:-0}" -gt 0 ]; then
+      STEP97_CMD+=(--requests-per-minute "${STEP97_REQUESTS_PER_MINUTE:-0}")
+    fi
+    "${STEP97_CMD[@]}"
+
+    STEP97_ROLLING="$STEP97_DAY_TICKERS"
+    require_file "$STEP97_ROLLING" "step97_rolling_tickers"
+
+    SNAP_HHMM="$(resolve_step97_hhmm_from_db "$RUN_DATE" "$RUN_HHMM")"
+    [ -n "$SNAP_HHMM" ] || fail_run "Step97 found no snapshot HHMM in Postgres for $RUN_DATE"
+    echo "[run_all] Resolved Step97 snapshot HHMM from Postgres: $SNAP_HHMM"
+
+    if [ "${RUN_SNIPER_INTRADAY_RAW_PULL:-0}" = "1" ]; then
+      echo "[run_all] WARN: RUN_SNIPER_INTRADAY_RAW_PULL=1 requested, but raw intraday pull has been removed. Using Postgres intraday data."
+    fi
+
+    # Step 98: Scan
+    "$PY" "$ROOT_DIR/scripts/step98_hd_options_scan.py" --asof-date "$RUN_DATE" --asof-hhmm "$SNAP_HHMM" --snapshot-source auto --intraday-provider "$NON_DAILY_SOURCE"
+    EXPECTED_STEP98_FEATURES="$ROOT_DIR/data/processed/options_features/alphavantage/$RUN_DATE/features_${RUN_DATE}_${SNAP_HHMM}.parquet"
+    STEP98_FEATURES="$EXPECTED_STEP98_FEATURES"
+    [ -f "$STEP98_FEATURES" ] || STEP98_FEATURES="$(latest_file "$ROOT_DIR/data/processed/options_features/alphavantage/$RUN_DATE" "features_${RUN_DATE}_*.parquet")"
+    [ -n "$STEP98_FEATURES" ] || fail_run "Step98 produced no features for $RUN_DATE"
+    if [ "$STEP98_FEATURES" != "$EXPECTED_STEP98_FEATURES" ]; then
+      echo "[run_all] WARN: expected Step98 features $EXPECTED_STEP98_FEATURES not found; using latest available $(basename "$STEP98_FEATURES")"
+    fi
+    require_file "$STEP98_FEATURES" "step98_features"
+
+    # Step 99: Gate
+    "$PY" "$ROOT_DIR/scripts/step99_gamma_gate.py" --intraday-provider "$NON_DAILY_SOURCE" --intraday-source "${STEP99_INTRADAY_SOURCE:-db}"
+    STEP99_SNAP="$ROOT_DIR/data/gates/step99/latest_snap.parquet"
+    require_file "$STEP99_SNAP" "step99_latest_snap"
+
+    # Step 114: Engine (Writes to live/ AND outputs/sniper/HHMM)
+    require_file "$STEP114_CONFIG_FILE" "step114_config_file"
+    "$PY" "$ROOT_DIR/scripts/step114_dual_sniper_engine.py" \
+      --mode live \
+      --config-file "$STEP114_CONFIG_FILE" \
+      --snapshot-file "$STEP99_SNAP" \
+      --execution-mode BOTH
+    require_file "$ROOT_DIR/data/live/step114/signals/latest_candidates.csv" "step114_latest_candidates"
+    require_file "$ROOT_DIR/data/live/step114/signals/latest_actions.csv" "step114_latest_actions"
+    require_file "$ROOT_DIR/data/live/step114/state/active_positions.csv" "step114_active_positions"
+  fi
+  
+  # Step 4 (Intraday): Update Market Regime & Fetch News Sentiment for candidates
+  # Only run at specific times (match LeapFrog) OR if a new entry signal just triggered
+  SHOULD_RUN_STEP4=0
+  if [[ "$RUN_HHMM" == "0930" || "$RUN_HHMM" == "1200" || "$RUN_HHMM" == "1530" ]]; then
+      SHOULD_RUN_STEP4=1
+  fi
+
+  TICKER_RAW=$("$PY" "$ROOT_DIR/scripts/tools/extract_active_tickers.py")
+  
+  if [[ "$TICKER_RAW" == *"NEW_SIGNAL_DETECTED"* ]]; then
+      SHOULD_RUN_STEP4=1
+      TICKERS=$(echo "$TICKER_RAW" | cut -d'|' -f2)
+  else
+      TICKERS="$TICKER_RAW"
+  fi
+
+  if [ "$SHOULD_RUN_STEP4" = "1" ]; then
+      echo "[run_all] Running Scheduled/Signal-Triggered Intraday Market Regime & News for: ${TICKERS:-None}"
+      "$PY" "$ROOT_DIR/scripts/step4_market_regime.py" \
+        --out-dir "$SNIPER_OUT_DIR" --source "$NON_DAILY_SOURCE" --tickers "$TICKERS" \
+        --verbose
+      # Also copy to core for the report generator to find the absolute latest easily
+      cp -f "$SNIPER_OUT_DIR"/step4_market_regime_*.csv "$CORE_OUT_DIR/" 2>/dev/null || true
+      cp -f "$SNIPER_OUT_DIR"/step4_news_sentiment_*.csv "$CORE_OUT_DIR/" 2>/dev/null || true
+  else
+      echo "[run_all] Skipping Intraday Step 4 (Next scheduled run: 1200 or 1530, no new signals detected)"
+  fi
+
+  # Copy latest results to the sniper timestamp folder for history
+  cp -f "$ROOT_DIR/data/live/step114/signals/latest_actions.csv" "$SNIPER_OUT_DIR/step114_actions.csv" 2>/dev/null || true
+  cp -f "$ROOT_DIR/data/live/step114/signals/latest_candidates.csv" "$SNIPER_OUT_DIR/step114_candidates.csv" 2>/dev/null || true
+  SNIPER_END_TS="$(date +%s)"
+  echo "[run_all] Sniper duration: $((SNIPER_END_TS - SNIPER_START_TS))s"
+fi
+
+echo "[run_all] Run Complete."

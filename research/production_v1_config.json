@@ -1,0 +1,27 @@
+{
+    "strategy_id": "PHOENIX_V1_BREADTH_REV",
+    "universe_constraints": {
+        "min_adv_20d": 20000000,
+        "max_adv_20d": 50000000,
+        "asset_class": "EQUITY",
+        "region": "US"
+    },
+    "portfolio_construction": {
+        "selection_mode": "BREADTH_PERCENTILE",
+        "top_pct": 0.25,
+        "bottom_pct": 0.25,
+        "weighting": "BETA_NEUTRAL",
+        "rebalance_frequency": "DAILY"
+    },
+    "execution_guardrails": {
+        "assumed_cost_bps_per_side": 5.0,
+        "max_daily_turnover_target": 0.35,
+        "rank_buffer_pct": 0.10,
+        "min_adv_participation_cap": 0.05
+    },
+    "features": [
+        "ret_1d", "ret_5d", "ret_20d", "ret_63d", "vol_20d",
+        "wrds_skew", "wrds_term_slope", "wrds_gamma_conc", 
+        "wrds_oi_conc", "wrds_iv_atm_mean"
+    ]
+}

@@ -1,0 +1,27 @@
+# Backtest Matrix Config v3
+# Controls step100_eval_matrix_v3.py
+
+run_id: "research_run_v3_ablation"
+
+universe:
+  mode: "all_signals"
+  source_parquet: "HoneyDew/data/signals/step5b_enriched_history.parquet"
+
+horizons:
+  intraday: [120] 
+  overnight: ["next_open"]
+  daily: [1, 2, 3, 5, 10]
+
+fee_model:
+  bps_per_trade: 10
+
+filters:
+  # Not used for initial panel generation, but for reference
+  tiers: ["ALL", "T1", "T2"]
+  lanes: ["ALL", "B_LATENT", "A_EXPANDED"]
+  mcap_buckets: ["ALL", ">10B", "300M-2B"]
+
+paths:
+  daily_ohlcv_root: "market_data/raw/ohlcv_daily/tiingo/by_ticker"
+  intraday_ohlcv_root: "market_data/raw/ohlcv_intraday/alphavantage"
+  output_root: "HoneyDew/data/backtests/step100"

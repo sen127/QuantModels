@@ -1,0 +1,42 @@
+{
+  "date": "2026-02-17",
+  "hhmm": "0156",
+  "asof_ts": "2026-02-17T01:56:00",
+  "source": "alphavantage",
+  "append": false,
+  "dedupe_key": [
+    "asof_date",
+    "ticker",
+    "contractID",
+    "expiry",
+    "cp",
+    "strike"
+  ],
+  "tickers_source": "tickers_file:/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/signals/step97_rolling_tickers_20d.parquet",
+  "tickers_requested": [
+    "ICHR"
+  ],
+  "rows_written": 232,
+  "output_file": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/2026-02-17/options_2026-02-17_0156.parquet",
+  "gex_file": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/2026-02-17/gex_2026-02-17_0156.parquet",
+  "failed": [],
+  "db_write_enabled": true,
+  "db_persist_stats": null,
+  "db_persist_error": "IO Error: Could not set lock on file \"/Users/bhimmishra/code_with_bhim/QuantModels/market_data/warehouse/QuantModels.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python (PID 75770) by user bhimmishra. See also https://duckdb.org/docs/stable/connect/concurrency",
+  "note": "Intraday snapshot (one file per HHMM).",
+  "status_file": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/status_2026-02-17.parquet",
+  "status_counts": {
+    "ok": 1
+  },
+  "non_ok_count": 0,
+  "resume_skipped_count": 0,
+  "resume": true,
+  "rerun_status": [],
+  "requests_per_minute": 0,
+  "max_inflight": 1,
+  "max_attempts": 10,
+  "non_ok_snapshot_csv": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/non_ok_2026-02-17_0156.csv",
+  "non_ok_daily_parquet": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/non_ok_daily_2026-02-17.parquet",
+  "resume_skipped_snapshot_csv": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/resume_skipped_2026-02-17_0156.csv",
+  "resume_skipped_daily_parquet": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/resume_skipped_daily_2026-02-17.parquet"
+}

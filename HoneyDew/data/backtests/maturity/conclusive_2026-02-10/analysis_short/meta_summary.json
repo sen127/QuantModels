@@ -1,0 +1,8 @@
+{
+  "panel_rows": 1182,
+  "long_only_mode": false,
+  "date_min": "2025-09-15 00:00:00",
+  "date_max": "2026-02-04 00:00:00",
+  "hold_max_used": 15,
+  "fee_assumption": 0.002
+}

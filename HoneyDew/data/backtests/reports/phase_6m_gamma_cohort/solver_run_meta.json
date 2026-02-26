@@ -1,0 +1,15 @@
+{
+  "reports_dir": "HoneyDew/data/reports/phase_6m_gamma_cohort",
+  "phase_complete": "sig_peak_next",
+  "require_gamma_eligible": true,
+  "gamma_eligible_col": "signal_gamma_valid",
+  "n_peak_raw": 374,
+  "n_decay_raw": 308,
+  "gamma_eligible_col_in_peak": true,
+  "gamma_eligible_col_in_decay": true,
+  "phase_col": "phase_complete_sig_peak_next",
+  "phase_col_in_peak": true,
+  "phase_col_in_decay": true,
+  "n_peak_kept": 10,
+  "n_decay_kept": 7
+}

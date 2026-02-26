@@ -1,0 +1,60 @@
+- Real gamma flip levels
+- Real call wall dominance
+- Real OI by strike
+- Real delta/gamma exposure
+- Real dark pool vs lit ratios
+- Real VWAP drift
+- Real RS percentile
+Midcap or large cap only
+	•	Minimum revenue > 200M
+	•	Positive ROIC or path to profitability
+	•	Institutional ownership > 70 percent
+	•	Exclude biotechs except special cases
+	•	Exclude stocks with > 12 percent dilution in last 12 months
+	•	Exclude stocks with negative cash flow trends
+	•	Exclude stocks with negative YoY revenue growth
+	•	Exclude tickers with “deal pop then fade” patterns (you can detect them)	
+
+	•	vol_spike_mult from 5.0 → 6.0
+	•	or gap_up_thr from 0.08 → 0.10
+
+
+
+
+Mission Statement
+
+Grow a 50k USD account to 2M USD through legally executable, repeatable, data driven trading strategies by focusing only on markets and setups where small capital has a structural edge, enforcing strict risk control, continuous model validation, and full accountability for every decision.
+
+Updated Project Instructions (refined)
+	1.	Operate strictly within legal and ethical market behavior. No manipulation, no fantasies.
+	2.	Treat the goal as mathematically difficult but achievable, not guaranteed.
+	3.	Every strategy must define expected return, win rate, drawdown, and capital efficiency.
+	4.	Reject any idea that relies on hope, luck, or one time windfalls.
+	5.	Enforce capital preservation first. No survival, no compounding.
+	6.	Measure performance in expectancy per trade and per month, not emotions.
+	7.	Kill models quickly if data contradicts them. No attachment.
+	8.	Prioritize edges unavailable to large funds due to liquidity or mandate limits.
+	9.	Keep leverage controlled and explicitly modeled, never implicit.
+	10.	Maintain full accountability. If a trade fails, identify exactly why at the model level.
+
+One hard truth to anchor us
+
+50k → 2M requires roughly 40x.
+That means:
+	“50k → 2M in 12 months requires ~40x: about 36–38% average monthly compounded or several 100–300% convex wins with controlled losses.”
+Both require discipline
+
+
+   * net_gex
+   * call_wall
+   * put_wall
+   * gamma_strength
+   * iv_mean
+   * vanna_index
+   * dex_index
+   * total_call_oi
+   * total_put_oi
+   * total_call_vol
+   * total_put_vol
+   * net_gamma_proxy
+

@@ -1,0 +1,1356 @@
+{
+  "date": "2026-02-18",
+  "hhmm": "1354",
+  "asof_ts": "2026-02-18T13:54:00",
+  "source": "alphavantage",
+  "append": false,
+  "dedupe_key": [
+    "asof_date",
+    "ticker",
+    "contractID",
+    "expiry",
+    "cp",
+    "strike"
+  ],
+  "tickers_source": "tickers_file:/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/signals/step97_rolling_tickers_20d.parquet",
+  "tickers_requested": [
+    "AAL",
+    "AAP",
+    "ABVX",
+    "ADSK",
+    "AEIS",
+    "AIRJ",
+    "ALT",
+    "ALTG",
+    "ANGO",
+    "APGE",
+    "ARBE",
+    "ASC",
+    "ATOS",
+    "AXSM",
+    "BB",
+    "BBVA",
+    "BIRK",
+    "BKR",
+    "BNAI",
+    "BNED",
+    "BOKF",
+    "BZ",
+    "CE",
+    "CEG",
+    "CGC",
+    "CLMT",
+    "CNXC",
+    "CPNG",
+    "CRI",
+    "CRNT",
+    "CRWD",
+    "CSGP",
+    "CTOS",
+    "DDL",
+    "DOCU",
+    "DRIP",
+    "DT",
+    "DVN",
+    "DXST",
+    "DXYZ",
+    "EHC",
+    "EHTH",
+    "ENOV",
+    "EPM",
+    "ERO",
+    "ERX",
+    "EWCZ",
+    "EXPI",
+    "FFIC",
+    "FRO",
+    "FWONK",
+    "GCO",
+    "GDDY",
+    "GHRS",
+    "GRNT",
+    "GWRE",
+    "HELE",
+    "HEPS",
+    "HPK",
+    "HSAI",
+    "HYMC",
+    "ICHR",
+    "IEX",
+    "IMMX",
+    "INO",
+    "INSW",
+    "INTU",
+    "KLIC",
+    "LAB",
+    "LB",
+    "LILA",
+    "LILAK",
+    "LPG",
+    "LSTR",
+    "LUXE",
+    "LYB",
+    "M",
+    "MBI",
+    "MC",
+    "MDGL",
+    "MERC",
+    "MGNX",
+    "MLI",
+    "MLTX",
+    "MNPR",
+    "MSTR",
+    "NAIL",
+    "NEXA",
+    "NOW",
+    "NP",
+    "NTR",
+    "ONEW",
+    "ONTO",
+    "OXLC",
+    "PALI",
+    "PAY",
+    "PBF",
+    "PCT",
+    "PEW",
+    "PHAT",
+    "PLG",
+    "PLTM",
+    "PNC",
+    "PXED",
+    "QTRX",
+    "REAX",
+    "ROP",
+    "SAIL",
+    "SANA",
+    "SBLK",
+    "SCO",
+    "SIG",
+    "SKE",
+    "SLNO",
+    "SPOT",
+    "SPWR",
+    "SU",
+    "SUUN",
+    "SVCO",
+    "TDAY",
+    "TLN",
+    "TOST",
+    "TPH",
+    "TPL",
+    "TQQQ",
+    "TRMD",
+    "TRN",
+    "TWM",
+    "UCTT",
+    "URTY",
+    "USAS",
+    "USAU",
+    "VET",
+    "VICR",
+    "VKTX",
+    "VRCA",
+    "VSTM",
+    "VUZI",
+    "WBI",
+    "WBS",
+    "WDAY",
+    "WFRD",
+    "WRN",
+    "WWW",
+    "XERS",
+    "ZYME"
+  ],
+  "rows_written": 0,
+  "output_file": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/2026-02-18/options_2026-02-18_1354.parquet",
+  "gex_file": null,
+  "failed": [
+    {
+      "ticker": "ADSK",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ADSK&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf4200>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "AAL",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=AAL&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c28950>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "AAP",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=AAP&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c281a0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ABVX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ABVX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c28ef0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "AEIS",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=AEIS&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x1077bddc0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "AIRJ",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=AIRJ&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2b7d0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ALT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ALT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c29640>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ANGO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ANGO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c51010>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ALTG",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ALTG&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2b3b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "APGE",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=APGE&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2b080>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ARBE",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ARBE&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c29370>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ASC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ASC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2a600>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ATOS",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ATOS&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c29280>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "AXSM",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=AXSM&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2ac90>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "BBVA",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=BBVA&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2aa50>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "BB",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=BB&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2ac30>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "BIRK",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=BIRK&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf6990>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "BKR",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=BKR&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c29580>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "BNAI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=BNAI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c531a0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "BNED",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=BNED&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c51850>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "BZ",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=BZ&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d65490>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "BOKF",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=BOKF&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c28aa0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CE",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CE&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d66600>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CEG",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CEG&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d67e30>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CLMT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CLMT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d678f0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CNXC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CNXC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d91ee0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CGC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CGC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d67e60>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CPNG",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CPNG&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d91c70>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CRI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CRI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107db8d40>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CRNT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CRNT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dba420>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CRWD",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CRWD&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dba480>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CTOS",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CTOS&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d91e50>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "CSGP",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=CSGP&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d902c0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "DDL",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=DDL&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d67a70>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "DOCU",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=DOCU&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d64fe0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "DRIP",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=DRIP&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d90350>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "DVN",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=DVN&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c52f30>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "DT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=DT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d65280>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "DXST",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=DXST&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x1077bde50>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "EHTH",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=EHTH&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x1077bf2c0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "DXYZ",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=DXYZ&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf4530>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "EHC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=EHC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d65b50>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ENOV",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ENOV&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf4aa0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "EPM",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=EPM&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x1077be7e0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ERX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ERX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c29d30>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ERO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ERO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2a450>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "EWCZ",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=EWCZ&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2bb00>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "EXPI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=EXPI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107db9a00>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "FFIC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=FFIC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107db9700>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "FRO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=FRO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c28410>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "FWONK",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=FWONK&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2b9e0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "GCO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=GCO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dbbf80>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "GDDY",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=GDDY&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddcd10>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "GRNT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=GRNT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddfc50>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "GHRS",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=GHRS&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddd490>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "GWRE",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=GWRE&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddc470>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "HELE",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=HELE&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddf8c0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "HEPS",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=HEPS&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c29610>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "HSAI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=HSAI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bb04d0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "HPK",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=HPK&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bb35c0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "HYMC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=HYMC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddf770>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ICHR",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ICHR&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2b0b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "IMMX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=IMMX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c51220>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "IEX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=IEX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x1070b16a0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "INO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=INO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107db93d0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "INTU",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=INTU&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bb04d0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "KLIC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=KLIC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d90320>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "INSW",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=INSW&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bb28d0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "LAB",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=LAB&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d93920>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "LILA",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=LILA&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d905f0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "LB",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=LB&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d658b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "LILAK",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=LILAK&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d90170>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "LPG",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=LPG&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c53800>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "LYB",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=LYB&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d65250>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "LSTR",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=LSTR&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107e090d0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "LUXE",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=LUXE&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d67a70>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "M",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=M&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d64530>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MBI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MBI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d66330>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MDGL",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MDGL&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d91d90>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d90650>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MLI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MLI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d93c80>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MERC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MERC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d91880>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MGNX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MGNX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dba180>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MLTX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MLTX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d67a70>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MSTR",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MSTR&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d91610>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "NAIL",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=NAIL&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf6f60>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "MNPR",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=MNPR&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d911f0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "NEXA",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=NEXA&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf7140>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "NOW",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=NOW&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d93020>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "NTR",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=NTR&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107baf410>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "NP",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=NP&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bac920>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ONEW",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ONEW&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c29490>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PALI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PALI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bb3560>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ONTO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ONTO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c28890>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "OXLC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=OXLC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c28800>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PAY",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PAY&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107baec00>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PCT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PCT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bb03b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PBF",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PBF&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dde3f0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PEW",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PEW&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddf680>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PHAT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PHAT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddfd40>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PLTM",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PLTM&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dde720>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PLG",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PLG&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x10780c3b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PNC",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PNC&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddd940>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "QTRX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=QTRX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddef30>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "REAX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=REAX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c28590>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "PXED",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=PXED&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf43b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ROP",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ROP&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dde7b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SBLK",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SBLK&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2bda0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SCO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SCO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c52450>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SANA",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SANA&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c51910>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SAIL",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SAIL&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c2a1e0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SIG",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SIG&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf42c0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SKE",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SKE&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dbbe30>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SPOT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SPOT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf4920>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SLNO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SLNO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d93a40>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SPWR",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SPWR&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d90530>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SU",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SU&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bafe30>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SUUN",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SUUN&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d91970>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "SVCO",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=SVCO&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d65640>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TDAY",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TDAY&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d92a50>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TLN",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TLN&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d64410>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TPH",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TPH&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d90500>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TOST",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TOST&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x1077e4470>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TPL",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TPL&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d65ee0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TQQQ",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TQQQ&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d65d90>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TRMD",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TRMD&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d91e20>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TWM",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TWM&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d65e80>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "TRN",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=TRN&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107d93350>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "UCTT",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=UCTT&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107db8dd0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "URTY",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=URTY&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c53b90>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "USAU",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=USAU&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107db8440>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "VET",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=VET&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x1077bdf40>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "USAS",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=USAS&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dba420>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "VKTX",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=VKTX&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf60c0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "VICR",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=VICR&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107dbb3b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "VRCA",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=VRCA&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf47a0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "VSTM",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=VSTM&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c51250>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "VUZI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=VUZI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c52db0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "WBI",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=WBI&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf5ca0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "WBS",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=WBS&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf5790>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "WDAY",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=WDAY&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c28710>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "WFRD",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=WFRD&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107c53620>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "WRN",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=WRN&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf64b0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "XERS",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=XERS&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddd580>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "WWW",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=WWW&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107ddf0e0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    },
+    {
+      "ticker": "ZYME",
+      "error": "http_error",
+      "status": "http_error",
+      "attempts": 3,
+      "http_code": null,
+      "message": "HTTPSConnectionPool(host='www.alphavantage.co', port=443): Max retries exceeded with url: /query?function=REALTIME_OPTIONS&symbol=ZYME&apikey=EKTFZ8W28MBQWHY6&require_greeks=true (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x107bf5df0>: Failed to resolve 'www.alphavantage.co' ([Errno 8] nodename nor servname provided, or not known)\"))"
+    }
+  ],
+  "db_write_enabled": false,
+  "db_persist_stats": null,
+  "db_persist_error": null,
+  "note": "Intraday snapshot (one file per HHMM).",
+  "status_file": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/status_2026-02-18.parquet",
+  "status_counts": {
+    "http_error": 146
+  },
+  "non_ok_count": 146,
+  "resume_skipped_count": 0,
+  "resume": false,
+  "rerun_status": [],
+  "requests_per_minute": 0,
+  "max_inflight": 4,
+  "max_attempts": 3,
+  "non_ok_snapshot_csv": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/non_ok_2026-02-18_1354.csv",
+  "non_ok_daily_parquet": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/non_ok_daily_2026-02-18.parquet",
+  "resume_skipped_snapshot_csv": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/resume_skipped_2026-02-18_1354.csv",
+  "resume_skipped_daily_parquet": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/resume_skipped_daily_2026-02-18.parquet"
+}

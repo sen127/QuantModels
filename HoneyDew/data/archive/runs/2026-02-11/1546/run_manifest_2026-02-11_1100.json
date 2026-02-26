@@ -1,0 +1,16 @@
+{
+  "run_id": "2026-02-11_110021_15422",
+  "asof_ts": "2026-02-11_11:00:21",
+  "model": "HoneyDew",
+  "step": "all",
+  "git_commit": "",
+  "config_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "inputs": [
+    "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/config/config.yaml",
+    "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/raw/ats/finra"
+  ],
+  "outputs": [],
+  "status": "failed",
+  "ended_at": "2026-02-11_11:52:01",
+  "duration_sec": 3100
+}

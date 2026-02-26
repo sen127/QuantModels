@@ -1,0 +1,29 @@
+What a real Dark Pool GEX Shift is
+
+GEX shift = dark pool volume + off exchange positioning + market maker gamma changes interacting.
+
+The real predictive power comes from:
+
+• direction of dark pool prints
+(buy–side prints vs sell–side prints inferred from price and mid)
+• density of dark pool prints near specific price nodes
+• gamma exposure changes of dealers at the same time
+• relationship between DP prints and lit market imbalance
+• DP prints soon followed by increase in OI on one side of the options chain
+• concentration of prints in institutional ATS venues (UBSA, JPMX, MLIX, SGMT)
+not retail venues like IEX.
+
+A. Venue level classification
+UBSA, JPMX, MLIX signals matter
+PURE, BIDS, IEX often do not matter
+
+B. Direction inference
+If DP prints are above mid, they are buys
+If DP prints are below mid, they are sells
+This is how pros infer true intent
+
+C. Gamma exposure estimation
+Dark pool activity combined with options dealer flow tells you direction
+
+D. Volume node clustering
+Institutions accumulate at specific price nodes, not random

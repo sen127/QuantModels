@@ -1,0 +1,170 @@
+[
+  {
+    "ticker":"AAL",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"AAP",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"AIRJ",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"ALT",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"CSGP",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"DAWN",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"DDL",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"DOCU",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"DRIP",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"DT",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"EHC",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"DVN",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"FFIC",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"FWONK",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"GDDY",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"GWRE",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"HEPS",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"IMMX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"IEX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"INTU",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"JANX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"LSTR",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"M",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"LYB",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"LUXE",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"REAX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"RELY",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"SAIL",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"SANA",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"SAN",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"SPOT",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"SVCO",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"TQQQ",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"TOST",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"TLN",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"UA",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"VNDA",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"VUZI",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"VKTX",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"WFRD",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"WBS",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  },
+  {
+    "ticker":"WDAY",
+    "error":"alphavantage_missing_series: keys=['Information']"
+  }
+]

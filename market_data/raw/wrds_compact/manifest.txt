@@ -1,0 +1,17 @@
+WRDS Data Manifest
+Generated on: 2026-02-15
+
+Compact Data Location: market_data/wrds_compact/
+
+Source Files Processed:
+- market_data/wrds/options/wrds_ivydb_options.csv (Aug 2024 - Aug 2025)
+- market_data/wrds/options/wrds_ivydb_security_prices.csv (Aug 2024 - Aug 2025)
+- market_data/wrds/equity/wrds_short_interest_monthly.csv
+
+Summary Stats:
+- Underlying Prices: 1,394,122 rows, 5,717 distinct secids
+- Options Features: 1,321,852 rows, 5,556 distinct secids
+- Join Integrity: 99.996% match between options and prices
+- Key Uniqueness: 100% (0 duplicates)
+
+Note: TRACE (credit) data was NOT compacted and remains in raw format if not deleted.

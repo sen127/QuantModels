@@ -1,0 +1,49 @@
+{
+  "ticker": "AAOI",
+  "start_date": "2026-02-03",
+  "end_date": "2026-02-17",
+  "file_dates": [
+    "2026-02-04",
+    "2026-02-05",
+    "2026-02-06",
+    "2026-02-09",
+    "2026-02-10",
+    "2026-02-11",
+    "2026-02-12",
+    "2026-02-13"
+  ],
+  "db_dates": [
+    "2026-02-04",
+    "2026-02-05",
+    "2026-02-06",
+    "2026-02-09",
+    "2026-02-10",
+    "2026-02-11",
+    "2026-02-12",
+    "2026-02-13"
+  ],
+  "only_file_date_examples": [],
+  "only_db_date_examples": [],
+  "numeric_diffs": {
+    "open": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    },
+    "high": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    },
+    "low": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    },
+    "close": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    },
+    "volume": {
+      "mismatch_count": 0,
+      "max_abs_diff": 0.0
+    }
+  }
+}

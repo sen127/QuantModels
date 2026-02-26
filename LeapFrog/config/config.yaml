@@ -1,0 +1,27 @@
+# LeapFrog config (v1)
+
+master_db_root: "/Users/bhimmishra/code_with_bhim/QuantModels/market_data"
+
+ohlcv:
+  by_ticker_root: "{master_db_root}/raw/ohlcv_daily/tiingo/by_ticker"
+
+fundamentals:
+  market_cap_path: "{master_db_root}/processed/statistics/md_market_cap_daily.parquet"  # TODO: update to actual file
+
+sec:
+  cik_map_path: "{master_db_root}/processed/mappings/md_cik_ticker_map.parquet"  # TODO: update to actual file
+
+# Filters
+filters:
+  min_price: 5
+  max_price: 200
+  min_adv_usd: 5000000
+  max_spread_bps: 20
+
+# Risk
+risk:
+  risk_per_trade_min: 0.005
+  risk_per_trade_max: 0.01
+  max_positions: 6
+  max_sector_exposure: 0.015
+  min_entry_rr: 0.75

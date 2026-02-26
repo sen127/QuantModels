@@ -1,0 +1,5 @@
+CNXC	alphavantage_missing_series: keys=['Information']
+CPNG	alphavantage_missing_series: keys=['Information']
+CRWD	alphavantage_missing_series: keys=['Information']
+GDDY	alphavantage_missing_series: keys=['Information']
+REAX	alphavantage_missing_series: keys=['Information']

@@ -1,0 +1,27 @@
+# Backtest Matrix Config
+# Controls step100_eval_matrix_v2.py
+
+run_id: "research_run_001"
+
+universe:
+  mode: "all_signals"  # all_signals, rolling_10d, live_like_topn
+  source_parquet: "HoneyDew/data/signals/step5b_enriched_history.parquet"
+
+horizons:
+  intraday: [15, 30, 60, 120]  # minutes
+  overnight: ["next_open", "next_close"]
+  daily: [1, 2, 3, 5, 10]
+
+fee_model:
+  bps_per_trade: 10  # 0.10% per side -> 0.20% round trip
+
+filters:
+  tiers: ["ALL", "T1", "T2"]
+  lanes: ["ALL", "A_EXPANDED", "B_LATENT", "MID"]
+  mcap_buckets: ["ALL", "<300M", "300M-2B", "2B-10B", ">10B"]
+  gate_buckets: ["ALL", "OPEN", "CLOSED"]
+
+paths:
+  daily_ohlcv_root: "market_data/raw/ohlcv_daily/tiingo/by_ticker"
+  intraday_ohlcv_root: "market_data/raw/ohlcv_intraday/alphavantage"  # Using AV intraday from check
+  output_root: "HoneyDew/data/backtests/step100"

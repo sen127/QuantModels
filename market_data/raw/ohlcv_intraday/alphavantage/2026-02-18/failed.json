@@ -1,0 +1,6 @@
+[
+  {
+    "ticker":"NEXA",
+    "error":"alphavantage_missing_series: expected Time Series key, found keys=[]"
+  }
+]

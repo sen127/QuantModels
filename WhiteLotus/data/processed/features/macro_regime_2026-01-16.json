@@ -1,0 +1,36 @@
+{
+  "date": "2026-01-16",
+  "regime": "CHOP",
+  "confidence": 0.4,
+  "sizer_multiplier": 0.3,
+  "reason": "Mixed signals.",
+  "flags": {
+    "vix_spike": false,
+    "breadth_weak": false,
+    "is_bearish_divergence": false,
+    "is_bullish_divergence": false,
+    "tnx_up_5d": false
+  },
+  "metrics": {
+    "spy_price": 691.6599731445312,
+    "vix_level": 15.859999656677246,
+    "credit_ratio": 0.7333815371411857,
+    "breadth_ratio": 0.3842350578093826
+  },
+  "components": {
+    "spy_trend": true,
+    "credit_trend": true,
+    "vix_trend_good": false,
+    "breadth_trend": true,
+    "credit_z": -0.014897942448402236,
+    "vix_z": 0.6949494773035476,
+    "breadth_z": 1.280733049950631,
+    "spy_r5": -0.0034783639577342412,
+    "credit_r5": 0.0017433291686396804,
+    "breadth_r5": 0.024506148992436593,
+    "vix_r5": 0.09034145402287458,
+    "tnx_r5": 0.014282542986054522
+  },
+  "requested_date": "2026-01-18",
+  "effective_date": "2026-01-16"
+}

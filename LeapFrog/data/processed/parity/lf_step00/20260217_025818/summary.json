@@ -1,0 +1,28 @@
+{
+  "file_path": "/private/tmp/lf_step00_file_isolated.parquet",
+  "db_path": "/private/tmp/lf_step00_db_isolated.parquet",
+  "days": 10,
+  "compare_key_mode": "composite",
+  "rows_file": 13437,
+  "rows_db": 12418,
+  "unique_tickers_file": 8209,
+  "unique_tickers_db": 8209,
+  "headline_overlap_top20_count": 10,
+  "headline_overlap_top20": [
+    "benef owner horizon kinetics asset management llc buys 1 of texas pacific land corp (tpl)",
+    "streetaccount macro headlines:",
+    "streetaccount sector summary - banking pre market",
+    "streetaccount sector summary - healthcare pre-market",
+    "streetaccount sector summary - insurance pre market",
+    "streetaccount sector summary - metals & mining pre market",
+    "streetaccount summary - banking midday trading",
+    "streetaccount summary - technology midday trading",
+    "streetaccount summary - trading higher/lower: australia & new zealand midday",
+    "streetaccount summary - trading higher/lower: u.s. afternoon"
+  ],
+  "missing_keys_in_db_count": 0,
+  "missing_keys_in_file_count": 0,
+  "missing_keys_in_db_examples": [],
+  "missing_keys_in_file_examples": [],
+  "pass": true
+}

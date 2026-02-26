@@ -1,0 +1,50 @@
+{
+  "LONG": {
+    "entry": {
+      "side": "LONG",
+      "rule": "cw_str>=q25(0.3570)",
+      "n": 33,
+      "win_rate": 0.8484848484848485,
+      "ci_low": 0.6907978686153953,
+      "mean_peak_ret": 0.11672875730330405,
+      "median_peak_ret": 0.0393980318968443,
+      "win_rate_delta": 0.08899117759877251,
+      "ci_low_delta": 0.0035982590528921277
+    },
+    "exit": {
+      "side": "LONG",
+      "rule": "gamma_slope_post_1d<0",
+      "n": 13,
+      "precision_bad_dd": 1.0,
+      "mean_post_dd": -0.09156360132915949,
+      "median_post_dd": -0.0562706877528503,
+      "bad_dd_rate": 1.0,
+      "precision_delta": 0.06711409395973156,
+      "mean_post_dd_delta": 0.01170743139025289
+    }
+  },
+  "SHORT": {
+    "entry": {
+      "side": "SHORT",
+      "rule": "BASE",
+      "n": 106,
+      "win_rate": 0.7075471698113207,
+      "ci_low": 0.614908937128726,
+      "mean_peak_ret": 0.05826207871933173,
+      "median_peak_ret": 0.04810988141330015,
+      "win_rate_delta": 0.0,
+      "ci_low_delta": 0.0
+    },
+    "exit": {
+      "side": "SHORT",
+      "rule": "BASE",
+      "n": 82,
+      "precision_bad_dd": 0.8780487804878049,
+      "mean_post_dd": -0.08360582587918146,
+      "median_post_dd": -0.055165399048174205,
+      "bad_dd_rate": 0.8780487804878049,
+      "precision_delta": 0.0,
+      "mean_post_dd_delta": 0.0
+    }
+  }
+}

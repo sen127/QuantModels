@@ -1,0 +1,19 @@
+{
+  "run_id": "step114_replay_SHORT_ONLY_00044",
+  "strategy_version": "step114.v1",
+  "asof_date": "2026-02-09",
+  "asof_hhmm": "1933",
+  "asof_ts": "2026-02-10T06:50:00",
+  "snapshot_path": "HoneyDew/data/reports/step99_2026-02-09_1933.csv",
+  "execution_mode": "SHORT_ONLY",
+  "candidates_total": 162,
+  "signals_long": 81,
+  "signals_short": 81,
+  "confirmed_total": 0,
+  "confirmed_long": 0,
+  "confirmed_short": 0,
+  "entries": 0,
+  "exits": 0,
+  "active_positions": 0,
+  "day5_kill_exits": 0
+}

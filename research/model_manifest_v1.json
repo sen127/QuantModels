@@ -1,0 +1,21 @@
+{
+    "model_id": "PHOENIX_ALPHA_1D_REV_V1",
+    "description": "1-Day Mean Reversion Ranker using WRDS Surface Features",
+    "target_horizon": "1-Day Close-to-Close",
+    "features": [
+        "ret_1d", "ret_5d", "ret_20d", "ret_63d", "vol_20d",
+        "wrds_skew", "wrds_term_slope", "wrds_gamma_conc", 
+        "wrds_oi_conc", "wrds_iv_atm_mean"
+    ],
+    "model_params": {
+        "type": "RandomForestRegressor",
+        "n_estimators": 100,
+        "max_depth": 4,
+        "random_state": 42
+    },
+    "convention": {
+        "raw_prediction": "score",
+        "signal": "alpha_1d = -score",
+        "logic": "Predicts next-day return, flips for mean-reversion capture"
+    }
+}

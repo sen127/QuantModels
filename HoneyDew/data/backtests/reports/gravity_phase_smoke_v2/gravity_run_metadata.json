@@ -1,0 +1,19 @@
+{
+  "signals_input": 3248,
+  "signals_used": 30,
+  "horizon": 20,
+  "panel_rows": 630,
+  "summary_rows": 30,
+  "gamma_core_valid_signal_rate": 0.5333333333333333,
+  "gamma_core_valid_rows": 180,
+  "paths": {
+    "panel": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/gravity_phase_smoke_v2/gravity_phase_panel_20d.parquet",
+    "summary": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/gravity_phase_smoke_v2/gravity_signal_summary.csv",
+    "avg_long": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/gravity_phase_smoke_v2/gravity_avg_paths_long.csv",
+    "avg_short": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/gravity_phase_smoke_v2/gravity_avg_paths_short.csv",
+    "regression_daily": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/gravity_phase_smoke_v2/gravity_regression_daily.csv",
+    "regression_event": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/gravity_phase_smoke_v2/gravity_regression_event.csv",
+    "sanity": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/gravity_phase_smoke_v2/gravity_sanity_failures.csv",
+    "event_deltas": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/reports/gravity_phase_smoke_v2/event_day_deltas.csv"
+  }
+}

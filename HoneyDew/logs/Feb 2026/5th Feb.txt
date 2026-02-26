@@ -1,0 +1,55 @@
+Upcoming earnings
+IRWD on 2026-02-12.
+DVN on 2026-02-17.
+PEN on 2026-02-24.
+
+No near-term earnings listed or already reported
+ONTO no earnings date listed in your data.
+ALTG next report 2026-03-26.
+IEX last reported 2026-02-04.
+SGHT next report 2026-03-05.
+HTBK next report 2026-04-23.
+WFRD last reported 2026-02-03.
+PNC next report 2026-04-15.
+FITB next report 2026-04-17.
+
+Short
+    T1
+        ONTO - definitely have to go for it; its a great short, With institutions net-selling and gamma pinning Onto Innovation between 185 and 190, the setup favors limited upside and higher downside risk if 185 breaks.
+        
+	TLN - TLN shows heavy hedge-fund selling and strongly negative gamma stacked below 320, so with price at 317 the setup favors **elevated downside risk and wider volatility if it breaks under 315
+
+        CNXC
+    T2
+        DRIP
+        TEF
+        BNED
+        CTEV
+        OTLK
+        SVCO
+
+Long
+    T1
+        IEX - IEX shows mild institutional net outflows with value and advisers offsetting growth selling, and neutral gamma around current pricing keeps the stock steady near 212 with limited directional pressure
+
+        PNC - PNC Financial Services Group shows clear net institutional accumulation paired with supportive gamma positioning, so at 237 the stock leans more toward steady upside than downside
+
+        LYB - LYB shows broad institutional net-selling and a heavy positive-gamma wall centered at 55 to 60, so with price at 57 the stock is pinned in a stable band with limited upside and downside capped unless it breaks below 55.
+
+        DVN - DVN shows heavy long-only buying but even heavier index and hedge-fund selling combined with a dominant positive-gamma wall at 40, so at 43.39 the stock is supported but capped with a neutral to slightly bearish skew into earnings
+
+        WFRD - WFRD shows strong institutional accumulation alongside a massive positive-gamma wall centered at 100, so near 100 the stock is tightly supported with limited downside and an upward bias
+
+        PEN - PEN shows strong growth-fund accumulation paired with a concentrated positive-gamma band from 340 to 360, so at 339.92 the stock is tightly supported with an upward skew driven by both flows and dealer positioning
+
+        FITB - FITB shows broad institutional accumulation with strong growth-fund buying and a dominant positive-gamma wall at 50, so at 54.09 the stock sits in a well-supported range with a steady upward bias
+
+    T2
+        ALTG - ALTG shows broad institutional net-selling and a heavy positive-gamma band from 5 to 7, so with price at 6.82 the stock is pinned near the upper end of its gamma range with limited upside and clear downside risk if it slips under 6.5.
+        
+	IRWD - With Ironwood Pharmaceuticals showing broad institutional net-selling while gamma stacks a massive positive wall at 5, price at 4.49 sits in a low-volatility zone but carries clear downside risk if 4 breaks
+
+        HTBK - HTBK shows moderate institutional rotation with growth and value buyers offsetting hedge-fund and mutual-fund selling, and strong positive gamma across strikes keeps the stock well supported at 13.44 with limited downside pressure.
+       
+	 SGHT - BUY - SGHT shows modest net institutional inflows with very strong positive gamma across all traded strikes, so at 6.12 the stock is pinned in a low-volatility range with a slight upward bias
+KCK Ltd. and Nael Kassar locking in a fresh 7 percent ownership stake confirms a stable long-term anchor holder, so combined with SGHT’s net inflows and strong positive gamma the setup at 6.12 leans toward steady support rather than downside pressure

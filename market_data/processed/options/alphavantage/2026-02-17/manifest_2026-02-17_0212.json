@@ -1,0 +1,47 @@
+{
+  "date": "2026-02-17",
+  "hhmm": "0212",
+  "asof_ts": "2026-02-17T02:12:00",
+  "source": "alphavantage",
+  "append": false,
+  "dedupe_key": [
+    "asof_date",
+    "ticker",
+    "contractID",
+    "expiry",
+    "cp",
+    "strike"
+  ],
+  "tickers_source": "tickers_file:/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/signals/step97_rolling_tickers_20d.parquet",
+  "tickers_requested": [
+    "ICHR"
+  ],
+  "rows_written": 0,
+  "output_file": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/2026-02-17/options_2026-02-17_0212.parquet",
+  "gex_file": null,
+  "failed": [],
+  "db_write_enabled": true,
+  "db_persist_stats": {
+    "raw_rows": 0,
+    "contract_rows": 0,
+    "gex_rows": 0,
+    "captured_tickers": 0
+  },
+  "db_persist_error": null,
+  "note": "Intraday snapshot (one file per HHMM).",
+  "status_file": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/status_2026-02-17.parquet",
+  "status_counts": {
+    "ok": 1
+  },
+  "non_ok_count": 0,
+  "resume_skipped_count": 1,
+  "resume": true,
+  "rerun_status": [],
+  "requests_per_minute": 0,
+  "max_inflight": 1,
+  "max_attempts": 10,
+  "non_ok_snapshot_csv": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/non_ok_2026-02-17_0212.csv",
+  "non_ok_daily_parquet": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/non_ok_daily_2026-02-17.parquet",
+  "resume_skipped_snapshot_csv": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/resume_skipped_2026-02-17_0212.csv",
+  "resume_skipped_daily_parquet": "/Users/bhimmishra/code_with_bhim/QuantModels/market_data/processed/options/alphavantage/_fetch_status/monitor/resume_skipped_daily_2026-02-17.parquet"
+}
