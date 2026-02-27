@@ -7,15 +7,19 @@ Runs HoneyDew Steps 1-5 for a historical date range to populate signal history.
 import argparse
 import subprocess
 import pandas as pd
+from pandas.tseries.offsets import BDay
 import sys
 import re
 import os
+from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 # Ensure repo root is in path
 ROOT_DIR = Path(__file__).resolve().parents[3]
 HONEYDEW_SCRIPTS = ROOT_DIR / "HoneyDew/scripts"
+RESEARCH_HONEYDEW_DIR = ROOT_DIR / "research" / "models" / "HoneyDew"
+LATEST_BACKFILL_RUN_PTR = RESEARCH_HONEYDEW_DIR / "latest_run.txt"
 ATS_FILE_RE = re.compile(r"^ATS_(T1|T2)_(\d{4}-\d{2}-\d{2})\.(csv|parquet)$")
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -122,11 +126,97 @@ def _list_ats_weeks_db(tier_mode: str) -> List[pd.Timestamp]:
     weeks = pd.to_datetime(df["week"], errors="coerce").dropna().dt.normalize().tolist()
     return sorted(set(weeks))
 
-def _resolve_week_for_date(target_date: pd.Timestamp, available_weeks: List[pd.Timestamp]) -> Optional[pd.Timestamp]:
+
+def _list_ats_week_availability_db(tier_mode: str) -> List[Tuple[pd.Timestamp, pd.Timestamp]]:
+    """
+    Return ATS week labels and their earliest known availability date proxy in DB:
+    (week, available_on).
+
+    available_on is derived from max(lastupdatedate) with fallback to max(pulled_at::date).
+    """
+    if postgres_available is None or query_postgres_df is None:
+        raise RuntimeError("Postgres helper unavailable for ATS db source.")
+    if not postgres_available():
+        raise RuntimeError("Postgres env is not configured (PGHOST/PGDATABASE/PGUSER/PGPASSWORD).")
+    tmode = str(tier_mode).upper().strip()
+    clauses = []
+    params: list[object] = []
+    if tmode in {"T1", "T2"}:
+        clauses.append("tier = %s")
+        params.append(tmode)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    q = f"""
+        WITH w AS (
+            SELECT
+                week::date AS week,
+                COALESCE(MAX(lastupdatedate)::date, MAX(pulled_at)::date, week::date) AS available_on
+            FROM public.ats_weekly
+            {where}
+            GROUP BY week::date
+        )
+        SELECT week, available_on
+        FROM w
+        ORDER BY week
+    """
+    df = query_postgres_df(q, params=params)
+    if df is None or df.empty or "week" not in df.columns:
+        return []
+    wk = pd.to_datetime(df["week"], errors="coerce").dt.normalize()
+    av = pd.to_datetime(df["available_on"], errors="coerce").dt.normalize()
+    out: list[tuple[pd.Timestamp, pd.Timestamp]] = []
+    for w, a in zip(wk, av):
+        if pd.isna(w):
+            continue
+        a_eff = a if not pd.isna(a) else w
+        out.append((w, a_eff))
+    # Keep one row per week (last wins, though query should already be unique).
+    dedup: dict[pd.Timestamp, pd.Timestamp] = {}
+    for w, a in out:
+        dedup[w] = a
+    return sorted(dedup.items(), key=lambda x: x[0])
+
+def _compute_ats_anchor_date(
+    target_date: pd.Timestamp,
+    lag_bdays: int = 0,
+    ats_asof: Optional[str] = None,
+) -> pd.Timestamp:
+    anchor = pd.to_datetime(target_date).normalize()
+    lag = max(0, int(lag_bdays))
+    if lag > 0:
+        anchor = (anchor - BDay(lag)).normalize()
+
+    if ats_asof:
+        asof_dt = pd.to_datetime(ats_asof, errors="coerce")
+        if not pd.isna(asof_dt):
+            asof_dt = asof_dt.normalize()
+            if asof_dt < anchor:
+                anchor = asof_dt
+    return anchor
+
+
+def _resolve_week_for_date(
+    target_date: pd.Timestamp,
+    available_weeks: List[pd.Timestamp],
+    lag_bdays: int = 0,
+    ats_asof: Optional[str] = None,
+) -> Optional[pd.Timestamp]:
     if not available_weeks:
         return None
-    t = pd.to_datetime(target_date).normalize()
-    prior = [w for w in available_weeks if w <= t]
+    anchor = _compute_ats_anchor_date(target_date, lag_bdays=lag_bdays, ats_asof=ats_asof)
+    prior = [w for w in available_weeks if w <= anchor]
+    return prior[-1] if prior else None
+
+
+def _resolve_week_for_date_with_availability(
+    target_date: pd.Timestamp,
+    week_availability: List[Tuple[pd.Timestamp, pd.Timestamp]],
+    lag_bdays: int = 0,
+    ats_asof: Optional[str] = None,
+) -> Optional[pd.Timestamp]:
+    if not week_availability:
+        return None
+    anchor = _compute_ats_anchor_date(target_date, lag_bdays=lag_bdays, ats_asof=ats_asof)
+    prior = [w for (w, available_on) in week_availability if w <= anchor and available_on <= anchor]
     return prior[-1] if prior else None
 
 
@@ -139,12 +229,35 @@ def _expected_step3_ranked_path(step2_tradable_path) -> Path:
     p = Path(step2_tradable_path)
     return p.parent / f"step3_ranked_{p.stem}.csv"
 
+
+def _default_run_root() -> Path:
+    # Hour bucket so related T1/T2 runs share one folder by default.
+    ts = datetime.now().strftime("%Y%m%d_%H")
+    return RESEARCH_HONEYDEW_DIR / ts
+
+
+def _write_latest_run_pointer(run_root: Path) -> None:
+    try:
+        RESEARCH_HONEYDEW_DIR.mkdir(parents=True, exist_ok=True)
+        LATEST_BACKFILL_RUN_PTR.write_text(str(run_root) + "\n", encoding="utf-8")
+    except Exception as exc:
+        print(f"[backfill] WARN: failed to update latest run pointer: {exc}")
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--start-date", required=True)
     parser.add_argument("--end-date", required=True)
     parser.add_argument("--tier-mode", default="T2", choices=["T1", "T2"])
     parser.add_argument("--source", default="tiingo", choices=["tiingo", "alphavantage", "yahoo"])
+    parser.add_argument(
+        "--run-root",
+        default="",
+        help=(
+            "Optional isolated root for backfill artifacts. "
+            "If omitted, auto-uses research/models/HoneyDew/<timestamp>. "
+            "Writes outputs/tape/signals under this folder."
+        ),
+    )
     parser.add_argument(
         "--ats-source",
         default="db",
@@ -155,6 +268,34 @@ def main():
         "--ats-dir",
         default="",
         help="Path to ATS weekly files (finra). Defaults to market_data/raw/ats/finra.",
+    )
+    parser.add_argument(
+        "--ats-lag-bdays",
+        type=int,
+        default=0,
+        help="Business-day lag for ATS week availability mapping (backfill only).",
+    )
+    parser.add_argument(
+        "--ats-asof",
+        default="",
+        help="Optional ATS as-of date (YYYY-MM-DD). ATS weeks newer than this are ignored in mapping.",
+    )
+    parser.add_argument(
+        "--ats-fixed-week",
+        default="",
+        help=(
+            "Optional fixed ATS week label (YYYY-MM-DD). "
+            "When set, the same ATS week is used for every backfill date in this run."
+        ),
+    )
+    parser.add_argument(
+        "--ats-map-mode",
+        default="auto",
+        choices=["auto", "week_only", "availability"],
+        help=(
+            "ATS week mapping mode. auto=availability for db and week_only for file. "
+            "availability uses per-week available-on date from DB (lastupdatedate/pulled_at)."
+        ),
     )
     parser.add_argument(
         "--max-cache-age-days",
@@ -209,7 +350,7 @@ def main():
     parser.add_argument(
         "--step5-direction-model",
         default="factor_v1",
-        choices=["legacy", "factor_v1", "factor_v2", "factor_v2_p0", "factor_v3", "factor_v3_long_v2mid_short", "hybrid", "hybrid_v2", "long_v1_short_v2"],
+        choices=["legacy", "factor_v1", "factor_v2", "factor_v2_p0", "factor_v3", "factor_v3_long_v2mid_short", "factor_v4_tight", "hybrid", "hybrid_v2", "long_v1_short_v2"],
         help="Step5 final direction model resolver.",
     )
     parser.add_argument(
@@ -333,17 +474,58 @@ def main():
     
     # Common Paths
     ATS_DIR = str(Path(args.ats_dir).expanduser().resolve()) if str(args.ats_dir).strip() else str(ROOT_DIR / "market_data/raw/ats/finra")
-    OUT_DIR = str(ROOT_DIR / "HoneyDew/data/outputs")
+    run_root = Path(args.run_root).expanduser().resolve() if str(args.run_root).strip() else _default_run_root()
+    OUT_DIR = str(run_root / "outputs")
+    TAPE_DIR = run_root / "tape"
+    STEP5_SIGNALS_LOG = run_root / "signals" / "step5_universe_history.parquet"
+    STEP5B_OUT = run_root / "signals" / "step5b_enriched_history.parquet"
+
     OHLCV_DIR = str(ROOT_DIR / "HoneyDew/data/cache/ohlcv")
     CONFIG = str(ROOT_DIR / "HoneyDew/config/config.yaml")
     INDICES_DIR = str(ROOT_DIR / "HoneyDew/data/raw/market_raw")
-    TAPE_DIR = Path(ROOT_DIR / "HoneyDew/data/tape")
     tier_mode = str(args.tier_mode).upper()
     source = str(args.source).lower()
     qm_workers = int(args.workers)
     ats_source = str(args.ats_source).strip().lower()
+    ats_asof = str(args.ats_asof).strip() or None
+    ats_lag_bdays = max(0, int(args.ats_lag_bdays))
+    ats_fixed_week_raw = str(args.ats_fixed_week).strip()
+    ats_fixed_week: Optional[pd.Timestamp] = None
+    if ats_fixed_week_raw:
+        parsed_fixed = pd.to_datetime(ats_fixed_week_raw, errors="coerce")
+        if pd.isna(parsed_fixed):
+            print(f"Invalid --ats-fixed-week value: {ats_fixed_week_raw}")
+            sys.exit(2)
+        ats_fixed_week = parsed_fixed.normalize()
+    ats_map_mode_raw = str(args.ats_map_mode).strip().lower()
+    if ats_map_mode_raw == "auto":
+        ats_map_mode = "availability" if ats_source == "db" else "week_only"
+    else:
+        ats_map_mode = ats_map_mode_raw
+    if ats_map_mode == "availability" and ats_source != "db":
+        print("[backfill] WARN: ats-map-mode=availability requires --ats-source db; falling back to week_only.")
+        ats_map_mode = "week_only"
 
-    if ats_source == "db":
+    Path(OUT_DIR).mkdir(parents=True, exist_ok=True)
+    TAPE_DIR.mkdir(parents=True, exist_ok=True)
+    STEP5_SIGNALS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    STEP5B_OUT.parent.mkdir(parents=True, exist_ok=True)
+
+    print(f"Backfill run root (isolated): {run_root}")
+    _write_latest_run_pointer(run_root)
+    if ats_fixed_week is not None:
+        print(f"ATS mapping controls: fixed_week={ats_fixed_week.strftime('%Y-%m-%d')} (mode/lag/asof ignored)")
+    else:
+        print(
+            f"ATS mapping controls: mode={ats_map_mode}, "
+            f"lag_bdays={ats_lag_bdays}, ats_asof={ats_asof or 'None'}"
+        )
+
+    ats_week_availability: List[Tuple[pd.Timestamp, pd.Timestamp]] = []
+    if ats_source == "db" and ats_map_mode == "availability":
+        ats_week_availability = _list_ats_week_availability_db(tier_mode=tier_mode)
+        ats_weeks = [w for w, _a in ats_week_availability]
+    elif ats_source == "db":
         ats_weeks = _list_ats_weeks_db(tier_mode=tier_mode)
     else:
         ats_weeks = _list_ats_weeks(Path(ATS_DIR), tier_mode=tier_mode)
@@ -353,10 +535,25 @@ def main():
         else:
             print(f"No ATS files found for tier {tier_mode} under {ATS_DIR}.")
         sys.exit(1)
-    print(
-        f"ATS {tier_mode} weeks available: {ats_weeks[0].strftime('%Y-%m-%d')} "
-        f"to {ats_weeks[-1].strftime('%Y-%m-%d')} ({len(ats_weeks)} weeks)"
-    )
+    if ats_map_mode == "availability" and ats_week_availability:
+        avail_days = [a for _w, a in ats_week_availability]
+        print(
+            f"ATS {tier_mode} weeks available: {ats_weeks[0].strftime('%Y-%m-%d')} "
+            f"to {ats_weeks[-1].strftime('%Y-%m-%d')} ({len(ats_weeks)} weeks) | "
+            f"available_on: {min(avail_days).strftime('%Y-%m-%d')} to {max(avail_days).strftime('%Y-%m-%d')}"
+        )
+    else:
+        print(
+            f"ATS {tier_mode} weeks available: {ats_weeks[0].strftime('%Y-%m-%d')} "
+            f"to {ats_weeks[-1].strftime('%Y-%m-%d')} ({len(ats_weeks)} weeks)"
+        )
+    availability_by_week = {w: a for w, a in ats_week_availability}
+    if ats_fixed_week is not None and ats_fixed_week not in set(ats_weeks):
+        print(
+            f"Requested fixed ATS week {ats_fixed_week.strftime('%Y-%m-%d')} not found for tier {tier_mode}. "
+            f"Available range is {ats_weeks[0].strftime('%Y-%m-%d')} to {ats_weeks[-1].strftime('%Y-%m-%d')}."
+        )
+        sys.exit(2)
 
     last_week_used = None
     cached_step1_candidates = None
@@ -364,12 +561,40 @@ def main():
     
     for dt in dates:
         d_str = dt.strftime("%Y-%m-%d")
-        aligned_week = _resolve_week_for_date(dt, ats_weeks)
+        if ats_fixed_week is not None:
+            aligned_week = ats_fixed_week
+        elif ats_map_mode == "availability" and ats_week_availability:
+            aligned_week = _resolve_week_for_date_with_availability(
+                dt,
+                ats_week_availability,
+                lag_bdays=ats_lag_bdays,
+                ats_asof=ats_asof,
+            )
+        else:
+            aligned_week = _resolve_week_for_date(
+                dt,
+                ats_weeks,
+                lag_bdays=ats_lag_bdays,
+                ats_asof=ats_asof,
+            )
         if aligned_week is None:
-            print(f"Processing {d_str}... No ATS week <= date; skipped")
+            anchor = _compute_ats_anchor_date(dt, lag_bdays=ats_lag_bdays, ats_asof=ats_asof)
+            print(f"Processing {d_str} (anchor {anchor.strftime('%Y-%m-%d')})... No ATS week eligible; skipped")
             continue
         week_str = aligned_week.strftime("%Y-%m-%d")
-        print(f"Processing {d_str} (ATS week {week_str})...", end=" ", flush=True)
+        if ats_fixed_week is not None:
+            print(f"Processing {d_str} (fixed ATS week {week_str})...", end=" ", flush=True)
+        else:
+            anchor = _compute_ats_anchor_date(dt, lag_bdays=ats_lag_bdays, ats_asof=ats_asof)
+            if ats_map_mode == "availability" and aligned_week in availability_by_week:
+                available_on = availability_by_week[aligned_week].strftime("%Y-%m-%d")
+                print(
+                    f"Processing {d_str} (anchor {anchor.strftime('%Y-%m-%d')} -> ATS week {week_str}, available_on {available_on})...",
+                    end=" ",
+                    flush=True,
+                )
+            else:
+                print(f"Processing {d_str} (anchor {anchor.strftime('%Y-%m-%d')} -> ATS week {week_str})...", end=" ", flush=True)
         
         # Step 1: ATS Anomaly (run only when week changes)
         if week_str != last_week_used or cached_step1_candidates is None:
@@ -391,6 +616,8 @@ def main():
             if tier_mode == "T1":
                 args_s1 = [
                     *s1_base,
+                    "--exclude-etf",
+                    "--exclude-name-keywords", "ETF,ETN,TRUST,FUND,WARRANT,RIGHT,UNIT,DEPOSITARY",
                     "--lookback", "12",
                     "--min-history", "8",
                     "--input-weeks", "26",
@@ -605,6 +832,7 @@ def main():
             "--cache-dir", OHLCV_DIR,
             "--pause-sec", "0.0",
             "--workers", str(qm_workers),
+            "--signals-log", str(STEP5_SIGNALS_LOG),
             "--skip-5b"
         ]
         if args.step5_cache_only:
@@ -627,7 +855,19 @@ def main():
         print("Skipping final Step 5b enrichment (--skip-final-5b).")
     else:
         print("Running Step 5b Enrichment...")
-        subprocess.run([sys.executable, str(HONEYDEW_SCRIPTS / "step5b_enrich_universe.py")], check=True)
+        subprocess.run(
+            [
+                sys.executable,
+                str(HONEYDEW_SCRIPTS / "step5b_enrich_universe.py"),
+                "--in-parquet",
+                str(STEP5_SIGNALS_LOG),
+                "--out-parquet",
+                str(STEP5B_OUT),
+                "--workers",
+                str(qm_workers),
+            ],
+            check=True,
+        )
         print("Done.")
 
 if __name__ == "__main__":

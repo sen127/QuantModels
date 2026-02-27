@@ -243,8 +243,8 @@ def parse_args() -> Params:
         "--direction-model",
         type=str,
         default="factor_v1",
-        choices=["legacy", "factor_v1", "factor_v2", "factor_v2_p0", "factor_v3", "factor_v3_long_v2mid_short", "hybrid", "hybrid_v2", "long_v1_short_v2"],
-        help="Final direction resolver: legacy, factor_v1, factor_v2 (no range veto), factor_v2_p0 (v2 + breakout quality guards), factor_v3 (validated v3 bundle), factor_v3_long_v2mid_short (LONG from v3; SHORT from v2 only when lane=MID and vwap_dist_pct>-0.07), hybrid (legacy∩v1), hybrid_v2 (legacy∩v2), long_v1_short_v2 (LONG from v1, SHORT from v2).",
+        choices=["legacy", "factor_v1", "factor_v2", "factor_v2_p0", "factor_v3", "factor_v3_long_v2mid_short", "factor_v4_tight", "hybrid", "hybrid_v2", "long_v1_short_v2"],
+        help="Final direction resolver: legacy, factor_v1, factor_v2 (no range veto), factor_v2_p0 (v2 + breakout quality guards), factor_v3 (validated v3 bundle), factor_v3_long_v2mid_short (LONG from v3; SHORT from v2 only when lane=MID and vwap_dist_pct>-0.07), factor_v4_tight (v3 long + v2 MID short + tight latent-oversold long add-on), hybrid (legacy∩v1), hybrid_v2 (legacy∩v2), long_v1_short_v2 (LONG from v1, SHORT from v2).",
     )
     ap.add_argument("--factor-bias-avwap-min", type=float, default=0.03, help="factor_v1: minimum abs bias AVWAP distance for direction.")
     ap.add_argument("--factor-ret20-min", type=float, default=0.02, help="factor_v1: minimum abs ret_20d for direction.")
@@ -1122,6 +1122,13 @@ def resolve_direction_model(
     model: str,
     lane: str = "",
     vwap_dist_pct: float = float("nan"),
+    entry_regime: str = "",
+    latent_ok: Any = False,
+    atr_pct: float = float("nan"),
+    bias_long_avwap_dist_pct: float = float("nan"),
+    vol_persist_60d: float = float("nan"),
+    ret_20d: float = float("nan"),
+    vwap_drift_atr: float = float("nan"),
 ) -> str:
     m = str(model or "legacy").strip().lower()
     if m == "legacy":
@@ -1135,7 +1142,7 @@ def resolve_direction_model(
     if m == "factor_v3":
         return str(factor_v3_direction or "SKIP").upper()
 
-    if m == "factor_v3_long_v2mid_short":
+    if m in {"factor_v3_long_v2mid_short", "factor_v4_tight"}:
         sides: set[str] = set()
         if "LONG" in _direction_to_set(factor_v3_direction):
             sides.add("LONG")
@@ -1144,6 +1151,18 @@ def resolve_direction_model(
         dist_ok = np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07
         if short_from_v2 and lane_ok and dist_ok:
             sides.add("SHORT")
+        if m == "factor_v4_tight":
+            checks = _factor_v4_tight_oversold_checks(
+                entry_regime=entry_regime,
+                latent_ok=latent_ok,
+                atr_pct=atr_pct,
+                bias_long_avwap_dist_pct=bias_long_avwap_dist_pct,
+                vol_persist_60d=vol_persist_60d,
+                ret_20d=ret_20d,
+                vwap_drift_atr=vwap_drift_atr,
+            )
+            if bool(all(checks.values())):
+                sides.add("LONG")
         return _set_to_direction(sides)
 
     # hybrid_v1/hybrid alias: require directional agreement between legacy and factor_v1.
@@ -1259,6 +1278,14 @@ def compute_factor_direction(meta: Dict[str, Any], feat: Dict[str, Any], p: Para
 FACTOR_P0_BULL_RISK_MULT = 1.25
 FACTOR_P0_BREAKOUT_LONG_MIN_VOL_EXP = 1.5
 FACTOR_V3_ATR_HARD_MAX_PCT = 0.085
+FACTOR_V4_TIGHT_OVERSOLD_ATR_MAX_PCT = 0.085
+FACTOR_V4_TIGHT_OVERSOLD_BIAS_MIN = -0.05
+FACTOR_V4_TIGHT_OVERSOLD_BIAS_MAX = 0.10
+FACTOR_V4_TIGHT_OVERSOLD_VOLPERSIST_MIN = 0.75
+FACTOR_V4_TIGHT_OVERSOLD_RET20_MIN = -0.20
+FACTOR_V4_TIGHT_OVERSOLD_RET20_MAX = 0.00
+FACTOR_V4_TIGHT_OVERSOLD_DRIFT_MIN = -0.50
+FACTOR_V4_TIGHT_OVERSOLD_DRIFT_MAX = 0.20
 
 
 def _to_direction_from_passes(long_pass: bool, short_pass: bool) -> str:
@@ -1277,6 +1304,39 @@ def _get_meta_float(meta: Dict[str, Any], keys: List[str]) -> float:
         if np.isfinite(v):
             return float(v)
     return float("nan")
+
+
+def _factor_v4_tight_oversold_checks(
+    *,
+    entry_regime: str,
+    latent_ok: Any,
+    atr_pct: float,
+    bias_long_avwap_dist_pct: float,
+    vol_persist_60d: float,
+    ret_20d: float,
+    vwap_drift_atr: float,
+) -> Dict[str, bool]:
+    if latent_ok is None:
+        latent_ok_flag = False
+    else:
+        try:
+            latent_num = float(latent_ok)
+            if not np.isfinite(latent_num):
+                latent_ok_flag = False
+            else:
+                latent_ok_flag = bool(int(latent_num))
+        except Exception:
+            latent_ok_flag = bool(latent_ok)
+
+    return {
+        "entry_regime_latent": str(entry_regime or "").strip().upper() == "LATENT",
+        "latent_ok": latent_ok_flag,
+        "atr_max": np.isfinite(atr_pct) and float(atr_pct) <= float(FACTOR_V4_TIGHT_OVERSOLD_ATR_MAX_PCT),
+        "bias_range": np.isfinite(bias_long_avwap_dist_pct) and float(FACTOR_V4_TIGHT_OVERSOLD_BIAS_MIN) <= float(bias_long_avwap_dist_pct) < float(FACTOR_V4_TIGHT_OVERSOLD_BIAS_MAX),
+        "volpersist_min": np.isfinite(vol_persist_60d) and float(vol_persist_60d) >= float(FACTOR_V4_TIGHT_OVERSOLD_VOLPERSIST_MIN),
+        "ret20_range": np.isfinite(ret_20d) and float(FACTOR_V4_TIGHT_OVERSOLD_RET20_MIN) <= float(ret_20d) <= float(FACTOR_V4_TIGHT_OVERSOLD_RET20_MAX),
+        "drift_range": np.isfinite(vwap_drift_atr) and float(FACTOR_V4_TIGHT_OVERSOLD_DRIFT_MIN) <= float(vwap_drift_atr) <= float(FACTOR_V4_TIGHT_OVERSOLD_DRIFT_MAX),
+    }
 
 
 def _compute_factor_v2_like_direction(
@@ -1741,6 +1801,13 @@ def compute_entry_features_breakout(df: pd.DataFrame, p: Params, meta: Dict[str,
         p.direction_model,
         lane=lane_label,
         vwap_dist_pct=vwap_dist_pct,
+        entry_regime="BREAKOUT",
+        latent_ok=_num_or_nan(meta.get("latent_ok")),
+        atr_pct=atr_pct_v,
+        bias_long_avwap_dist_pct=_num_or_nan(meta.get("bias_long_avwap_dist_pct")),
+        vol_persist_60d=_num_or_nan(meta.get("vol_persist_60d")),
+        ret_20d=_num_or_nan(meta.get("ret_20d")),
+        vwap_drift_atr=vwap_drift_atr,
     )
     direction = final_direction
 
@@ -1837,6 +1904,34 @@ def compute_entry_features_breakout(df: pd.DataFrame, p: Params, meta: Dict[str,
                     reasons.append("factor_v3_v2short_lane_not_mid")
                 if not (np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07):
                     reasons.append("factor_v3_v2short_vwap_dist")
+        if p.direction_model == "factor_v4_tight":
+            if factor_v3_direction == "SKIP":
+                f3why = str(factor_v3_out.get("factor_v3_why", "") or "")
+                if f3why:
+                    reasons.extend([r for r in f3why.split(";") if r])
+            if factor_v2_direction == "SKIP":
+                f2why = str(factor_v2_out.get("factor_v2_why", "") or "")
+                if f2why:
+                    reasons.extend([r for r in f2why.split(";") if r])
+            if "SHORT" in _direction_to_set(factor_v2_direction):
+                if lane_label != "MID":
+                    reasons.append("factor_v4_tight_v2short_lane_not_mid")
+                if not (np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07):
+                    reasons.append("factor_v4_tight_v2short_vwap_dist")
+            checks = _factor_v4_tight_oversold_checks(
+                entry_regime="BREAKOUT",
+                latent_ok=_num_or_nan(meta.get("latent_ok")),
+                atr_pct=atr_pct_v,
+                bias_long_avwap_dist_pct=_num_or_nan(meta.get("bias_long_avwap_dist_pct")),
+                vol_persist_60d=_num_or_nan(meta.get("vol_persist_60d")),
+                ret_20d=_num_or_nan(meta.get("ret_20d")),
+                vwap_drift_atr=vwap_drift_atr,
+            )
+            if not bool(all(checks.values())):
+                reasons.append("factor_v4_tight_no_oversold_long")
+                for k, ok in checks.items():
+                    if not ok:
+                        reasons.append(f"factor_v4_tight_long_{k}")
         if p.direction_model in {"hybrid", "hybrid_v2"}:
             hybrid_factor_direction = factor_direction if p.direction_model == "hybrid" else factor_v2_direction
             if _direction_to_set(legacy_direction).isdisjoint(_direction_to_set(hybrid_factor_direction)):
@@ -2150,6 +2245,13 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
         p.direction_model,
         lane=lane_label,
         vwap_dist_pct=vwap_dist_pct,
+        entry_regime="LATENT",
+        latent_ok=meta.get("latent_ok"),
+        atr_pct=atr_pct_v,
+        bias_long_avwap_dist_pct=_num_or_nan(meta.get("bias_long_avwap_dist_pct")),
+        vol_persist_60d=vp_v,
+        ret_20d=_num_or_nan(meta.get("ret_20d")),
+        vwap_drift_atr=vwap_drift_atr,
     )
     direction = final_direction
 
@@ -2222,6 +2324,34 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
                     reasons.append("factor_v3_v2short_lane_not_mid")
                 if not (np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07):
                     reasons.append("factor_v3_v2short_vwap_dist")
+        if p.direction_model == "factor_v4_tight":
+            if factor_v3_direction == "SKIP":
+                f3why = str(factor_v3_out.get("factor_v3_why", "") or "")
+                if f3why:
+                    reasons.extend([r for r in f3why.split(";") if r])
+            if factor_v2_direction == "SKIP":
+                f2why = str(factor_v2_out.get("factor_v2_why", "") or "")
+                if f2why:
+                    reasons.extend([r for r in f2why.split(";") if r])
+            if "SHORT" in _direction_to_set(factor_v2_direction):
+                if lane_label != "MID":
+                    reasons.append("factor_v4_tight_v2short_lane_not_mid")
+                if not (np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07):
+                    reasons.append("factor_v4_tight_v2short_vwap_dist")
+            checks = _factor_v4_tight_oversold_checks(
+                entry_regime="LATENT",
+                latent_ok=meta.get("latent_ok"),
+                atr_pct=atr_pct_v,
+                bias_long_avwap_dist_pct=_num_or_nan(meta.get("bias_long_avwap_dist_pct")),
+                vol_persist_60d=vp_v,
+                ret_20d=_num_or_nan(meta.get("ret_20d")),
+                vwap_drift_atr=vwap_drift_atr,
+            )
+            if not bool(all(checks.values())):
+                reasons.append("factor_v4_tight_no_oversold_long")
+                for k, ok in checks.items():
+                    if not ok:
+                        reasons.append(f"factor_v4_tight_long_{k}")
         if p.direction_model in {"hybrid", "hybrid_v2"}:
             hybrid_factor_direction = factor_direction if p.direction_model == "hybrid" else factor_v2_direction
             if _direction_to_set(legacy_direction).isdisjoint(_direction_to_set(hybrid_factor_direction)):

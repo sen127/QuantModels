@@ -59,7 +59,8 @@ class StrategyConfig:
     confirm_windows: int = 2
 
     signal_mode: str = "BOTH"
-    execution_mode: str = "LONG_ONLY"  # LONG_ONLY, SHORT_ONLY, BOTH
+    # Operator policy: keep BOTH unless explicitly approved to change.
+    execution_mode: str = "BOTH"  # LONG_ONLY, SHORT_ONLY, BOTH
 
     max_positions: int = 5
     slot_size_usd: float = 10000.0
@@ -1768,7 +1769,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
 
     p.add_argument("--replay-glob", default="HoneyDew/data/gates/step99/*/snap_*.parquet")
-    p.add_argument("--replay-modes", default="LONG_ONLY,SHORT_ONLY,BOTH")
+    p.add_argument("--replay-modes", default="BOTH")
     return p
 
 

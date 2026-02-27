@@ -249,6 +249,8 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       --ats-dir "$ATS_DIR" \
       --out-dir "$CORE_OUT_DIR" \
       --tier-mode T1 \
+      --exclude-etf \
+      --exclude-name-keywords "ETF,ETN,TRUST,FUND,WARRANT,RIGHT,UNIT,DEPOSITARY" \
       --lookback 12 \
       --min-history 8 \
       --input-weeks 26 \
@@ -762,6 +764,7 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
     require_file "$STEP99_SNAP" "step99_latest_snap"
 
     # Step 114: Engine (Writes to live/ AND outputs/sniper/HHMM)
+    # Operator lock: keep execution mode BOTH unless explicitly approved.
     require_file "$STEP114_CONFIG_FILE" "step114_config_file"
     "$PY" "$ROOT_DIR/scripts/step114_dual_sniper_engine.py" \
       --mode live \

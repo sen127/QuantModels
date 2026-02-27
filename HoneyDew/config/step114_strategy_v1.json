@@ -4,7 +4,7 @@
   "rolling_ticker_window_bdays": 20,
   "confirm_windows": 2,
   "signal_mode": "BOTH",
-  "execution_mode": "LONG_ONLY",
+  "execution_mode": "BOTH",
   "max_positions": 5,
   "slot_size_usd": 10000.0,
   "max_hold_bdays": 20,
