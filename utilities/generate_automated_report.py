@@ -240,6 +240,28 @@ def _calc_live_pnl_pct(side, entry, market, fallback_redd):
         return (m / e - 1.0) * 100.0
     return _num0(fallback_redd) * 100.0
 
+def _rank_and_cap_active(active_rows, max_active=10):
+    rows = list(active_rows or [])
+    if not rows:
+        return []
+    out = []
+    for r in rows:
+        x = dict(r)
+        rr = _calc_rr(x.get("side"), x.get("entry"), x.get("stop"), x.get("target"))
+        x["_rr_rank"] = float(rr) if rr and rr > 0 else 0.0
+        x["_pnl_rank"] = float(_num0(x.get("pnl", 0.0)))
+        out.append(x)
+    out = sorted(out, key=lambda z: (z.get("_rr_rank", 0.0), z.get("_pnl_rank", 0.0)), reverse=True)
+    try:
+        cap = max(1, int(max_active))
+    except Exception:
+        cap = 10
+    out = out[:cap]
+    for x in out:
+        x.pop("_rr_rank", None)
+        x.pop("_pnl_rank", None)
+    return out
+
 def get_report_data():
     data = {
         "regime": "N/A", "regime_score": 50, "regime_narrative": "", 
@@ -369,6 +391,46 @@ def get_report_data():
                 })
         except: pass
 
+    # 5b. HoneyDew Core Intraday Active (Step7 core recheck engine)
+    core_pos_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step7_core/state/active_positions.csv")
+    if os.path.exists(core_pos_path):
+        try:
+            cdf = pd.read_csv(core_pos_path)
+            for _, r in cdf.iterrows():
+                t = str(r.get("ticker", "")).upper().strip()
+                s = str(r.get("side", "")).upper().strip()
+                entry_v = _num0(r.get("entry_price", 0))
+                market_v = _num0(r.get("last_price", entry_v))
+                stop_v = _num0(r.get("stop_loss", 0))
+                target_v = _num0(r.get("target_exit", 0))
+                rr = _calc_rr(s, entry_v, stop_v, target_v)
+                if market_v < 1.0 or (rr > 0 and rr < 0.75):
+                    continue
+                fail_cnt = int(_num0(r.get("recheck_fail_count", 0)))
+                data["active"].append({
+                    "ticker": t,
+                    "side": s,
+                    "pnl": _calc_live_pnl_pct(s, entry_v, market_v, r.get("last_redd", 0)),
+                    "age": int(_num0(r.get("age_bdays", 0))),
+                    "entry": entry_v,
+                    "market": market_v,
+                    "stop": stop_v,
+                    "target": target_v,
+                    "recheck": "PASS" if fail_cnt == 0 else "FAIL",
+                    "reason": str(r.get("readiness_fail_reason", "")).strip() or "aligned",
+                    "metrics": {
+                        "gex": 0.0,
+                        "flow": 0.0,
+                        "grav": 0.0,
+                        "clear": 0.0,
+                        "rr_model": rr,
+                    },
+                    "news_sig": data["news_sig"].get(t, _default_news_sig()),
+                    "source": "HoneyDew-Core",
+                })
+        except:
+            pass
+
     # 6. Recent Exits
     exit_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step114/ledger/exits.csv")
     if os.path.exists(exit_path):
@@ -382,9 +444,32 @@ def get_report_data():
                     data["recent_exits"].append({
                         "ticker": str(r.get("ticker")).upper(), "side": str(r.get("side")).upper(),
                         "reason": r.get("exit_reason", "unknown"), "redd": _num0(r.get("redd")),
-                        "age": int(_num0(r.get("age_bdays"))), "price": _num0(r.get("exit_price"))
+                        "age": int(_num0(r.get("age_bdays"))), "price": _num0(r.get("exit_price")),
+                        "source": "SNIPER"
                     })
         except: pass
+
+    # 6b. Core recent exits (same section, same lookback)
+    core_exit_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step7_core/ledger/exits.csv")
+    if os.path.exists(core_exit_path):
+        try:
+            cex = pd.read_csv(core_exit_path)
+            if not cex.empty and "exit_ts" in cex.columns:
+                cex["exit_ts"] = pd.to_datetime(cex["exit_ts"], errors="coerce", utc=True).dt.tz_localize(None)
+                cutoff = pd.Timestamp.utcnow().tz_localize(None) - pd.Timedelta(hours=EXITS_LOOKBACK_HOURS)
+                cex = cex[cex["exit_ts"] >= cutoff].sort_values("exit_ts", ascending=False)
+                for _, r in cex.head(10).iterrows():
+                    data["recent_exits"].append({
+                        "ticker": str(r.get("ticker")).upper(),
+                        "side": str(r.get("side")).upper(),
+                        "reason": r.get("exit_reason", "unknown"),
+                        "redd": _num0(r.get("redd")),
+                        "age": int(_num0(r.get("age_bdays"))),
+                        "price": _num0(r.get("exit_price")),
+                        "source": "CORE",
+                    })
+        except:
+            pass
 
     # 7. HoneyDew Core
     core_dir = os.path.join(PROJECT_ROOT, "HoneyDew/data/outputs/core/")
@@ -494,6 +579,13 @@ def get_report_data():
         except:
             pass
 
+    # Combined active list cap (default 10) ranked by RR first.
+    try:
+        active_cap = int(str(os.getenv("REPORT_ACTIVE_MAX", "10")).strip() or "10")
+    except Exception:
+        active_cap = 10
+    data["active"] = _rank_and_cap_active(data["active"], max_active=active_cap)
+
     return data
 
 def main():
@@ -577,8 +669,12 @@ def main():
         if warn_txt and warn_txt not in {"NAN", "NONE", "N/A", "NA"}:
             state_str += f" | WARN: {warn_txt}"
         lines.append(f"    {state_str}]")
-        if x['source'] == 'LeapFrog': lines.append(f"    Metrics:[Strength:{x['metrics'].get('strength',0):.0f}, Dilution:{dil_txt}] Event: {x.get('headline', 'n/a')}")
-        else: lines.append(f"    Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
+        if x['source'] == 'LeapFrog':
+            lines.append(f"    Metrics:[Strength:{x['metrics'].get('strength',0):.0f}, Dilution:{dil_txt}] Event: {x.get('headline', 'n/a')}")
+        elif x['source'] == 'HoneyDew-Core':
+            lines.append(f"    Metrics:[RR:{_fmt_rr(x['metrics'].get('rr_model', 0))}, CoreRecheck:{x['recheck']}]")
+        else:
+            lines.append(f"    Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
         lines.append(f"    NewsSig:[{x['news_sig']}]")
         lines.append(f"    AI Opinion: {_sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])}\n")
 
@@ -586,35 +682,23 @@ def main():
     if not raw["watchlist"]: lines.append("None.\n")
     for i, x in enumerate(raw["watchlist"], 1):
         rr = _calc_rr(x['side'], x['entry'], x['stop'], x['target'])
-        dil = x['metrics'].get('dilution_pct', math.nan)
-        dil_txt = f"{float(dil):.1f}%" if pd.notna(dil) else "n/a"
         lines.append(f"{i}. {x['ticker']} ({x['side']}): Entry:{_fmt_num(x['entry'])}, Market:{_fmt_num(x['market'])}, Stop:{_fmt_num(x['stop'])}, Target:{_fmt_num(x['target'])}, RR:{_fmt_rr(rr)}.")
-        reason_txt = str(x.get('reason', '')).replace('_', ' ').replace(';', ', ').strip()
-        if reason_txt:
-            reason_txt = reason_txt[0].upper() + reason_txt[1:]
-        warn_txt = str(x.get('warnings', '')).strip().upper()
-        state_str = f"State:[WATCHLIST | Reason:{reason_txt}"
-        if warn_txt and warn_txt not in {"NAN", "NONE", "N/A", "NA"}:
-            state_str += f" | WARN: {warn_txt}"
-        lines.append(f"    {state_str}]")
-        lines.append(f"    Metrics:[Strength:{x['metrics'].get('strength',0):.0f}, Dilution:{dil_txt}] Event: {x.get('headline', 'n/a')}")
-        lines.append(f"    NewsSig:[{x['news_sig']}]")
-        lines.append(f"    AI Opinion: {_sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])}\n")
+    if raw["watchlist"]:
+        lines.append("")
 
     lines.append("HoneyDew Sniper Candidates")
     if not raw["candidates"]: lines.append("None.\n")
     for i, x in enumerate(raw["candidates"], 1):
         rr = _calc_rr(x['side'], x['entry'], x['stop'], x['target'])
         lines.append(f"{i}. {x['ticker']} ({x['side']}): Score {_fmt_num(x['score'])}. Entry:{_fmt_num(x['entry'])}, Market:{_fmt_num(x['market'])}, Stop:{_fmt_num(x['stop'])}, Target:{_fmt_num(x['target'])}, RR:{_fmt_rr(rr)}.")
-        lines.append(f"   State:[CONFIRMED | Reason:{x['reason']}]")
-        lines.append(f"   Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
-        lines.append(f"   NewsSig:[{x['news_sig']}]")
-        lines.append(f"   AI Opinion: {_sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])}\n")
+    if raw["candidates"]:
+        lines.append("")
 
     lines.append(f"HoneyDew Sniper Recent Exits ({EXITS_LOOKBACK_HOURS}h)")
     if not raw["recent_exits"]: lines.append("None.\n")
     for i, x in enumerate(raw["recent_exits"], 1):
-        lines.append(f"{i}. {x['ticker']} ({x['side']}): Exit {x['reason']}. REDD {x['redd']:+.2%}, Age {x['age']}d, ExitPx {x['price']:.2f}.")
+        src = str(x.get("source", "SNIPER")).upper()
+        lines.append(f"{i}. [{src}] {x['ticker']} ({x['side']}): Exit {x['reason']}. REDD {x['redd']:+.2%}, Age {x['age']}d, ExitPx {x['price']:.2f}.")
     if raw["recent_exits"]: lines.append("")
 
     lines.append("HoneyDew Core")

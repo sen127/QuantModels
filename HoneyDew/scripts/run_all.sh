@@ -45,6 +45,7 @@ RUN_CORE_BLOCK="${RUN_CORE_BLOCK:-1}"
 RUN_SNIPER_BLOCK="${RUN_SNIPER_BLOCK:-1}"
 RUN_STEP6="${RUN_STEP6:-0}"
 RUN_STEP7="${RUN_STEP7:-1}"
+RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-0}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
 ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"
@@ -67,6 +68,7 @@ STEP5_FACTOR_V2_SHORT_RET20_MAX="${STEP5_FACTOR_V2_SHORT_RET20_MAX:--0.01}"
 STEP5_FACTOR_V2_ATR_HARD_MAX_PCT="${STEP5_FACTOR_V2_ATR_HARD_MAX_PCT:-0.07}"
 STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT="${STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT:-0.14}"
 STEP114_CONFIG_FILE="${STEP114_CONFIG_FILE:-$ROOT_DIR/config/step114_strategy_v1.json}"
+STEP7_CORE_LIVE_ROOT="${STEP7_CORE_LIVE_ROOT:-$ROOT_DIR/data/live/step7_core}"
 
 # Ensure basic structure
 mkdir -p "$CORE_OUT_DIR" "$TAPE_DIR"
@@ -809,6 +811,44 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
   cp -f "$ROOT_DIR/data/live/step114/signals/latest_candidates.csv" "$SNIPER_OUT_DIR/step114_candidates.csv" 2>/dev/null || true
   SNIPER_END_TS="$(date +%s)"
   echo "[run_all] Sniper duration: $((SNIPER_END_TS - SNIPER_START_TS))s"
+fi
+
+# --- CORE INTRADAY STEP7 BLOCK (independent from Sniper) ---
+if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
+  echo "[run_all] Starting Step7 Core Intraday Recheck @ $RUN_HHMM..."
+  STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_signals_*_T1.csv")"
+  STEP5_SIG_T2="$(latest_file "$CORE_OUT_DIR" "step5_signals_*_T2.csv")"
+  STEP4_INTRADAY_REGIME="$(latest_file "$CORE_OUT_DIR" "step4_market_regime_*.csv")"
+
+  STEP7_CORE_CMD=(
+    "$PY" "$ROOT_DIR/scripts/step7_core_recheck.py"
+    --output-root "$STEP7_CORE_LIVE_ROOT"
+    --equity 52854
+    --risk-pct 0.01
+    --side BOTH
+    --slippage-cap-pct 0.03
+    --slippage-atr-mult 1.5
+    --fail-windows 2
+    --intraday-lookback-hours 6
+    --verbose
+  )
+  if [ -n "$STEP4_INTRADAY_REGIME" ]; then
+    STEP7_CORE_CMD+=(--regime-csv "$STEP4_INTRADAY_REGIME")
+  fi
+  if [ -n "$STEP5_SIG_T1" ]; then
+    STEP7_CORE_CMD+=(--in-csv "$STEP5_SIG_T1")
+  fi
+  if [ -n "$STEP5_SIG_T2" ]; then
+    STEP7_CORE_CMD+=(--in-csv "$STEP5_SIG_T2")
+  fi
+
+  if [ -z "$STEP5_SIG_T1" ] && [ -z "$STEP5_SIG_T2" ]; then
+    echo "[run_all] WARN: Step7 intraday skipped (no step5_signals_*_T1/T2 files in $CORE_OUT_DIR)"
+  else
+    "${STEP7_CORE_CMD[@]}"
+    cp -f "$STEP7_CORE_LIVE_ROOT/signals/latest_actions.csv" "$SNIPER_OUT_DIR/step7_core_actions.csv" 2>/dev/null || true
+    cp -f "$STEP7_CORE_LIVE_ROOT/signals/latest_candidates.csv" "$SNIPER_OUT_DIR/step7_core_candidates.csv" 2>/dev/null || true
+  fi
 fi
 
 echo "[run_all] Run Complete."
