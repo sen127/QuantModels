@@ -74,3 +74,7 @@ __pycache__/
 *.pyd
 .pytest_cache/
 .mypy_cache/
+
+HoneyDew/data/
+market_data/processed/
+utilities/cache/
