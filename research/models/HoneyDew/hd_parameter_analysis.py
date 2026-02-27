@@ -9,6 +9,8 @@ import pandas as pd
 
 # Make repo-local imports work when script is run directly.
 REPO_ROOT = Path(__file__).resolve().parents[3]
+RESEARCH_HONEYDEW_DIR = REPO_ROOT / "research" / "models" / "HoneyDew"
+LATEST_BACKFILL_RUN_PTR = RESEARCH_HONEYDEW_DIR / "latest_run.txt"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -171,6 +173,36 @@ _ALLOWED_TAPE_STEMS = {
     "step114_candidates",
     "step114_run_summary",
 }
+
+
+def _resolve_path(candidate: str, repo_root: Path) -> Path:
+    p = Path(candidate).expanduser()
+    if not p.is_absolute():
+        p = (repo_root / p).resolve()
+    return p
+
+
+def _discover_latest_run_root() -> Path | None:
+    # First preference: explicit pointer written by run_backfill.py.
+    if LATEST_BACKFILL_RUN_PTR.exists():
+        try:
+            pointed = Path(LATEST_BACKFILL_RUN_PTR.read_text(encoding="utf-8").strip()).expanduser()
+            if pointed.exists() and (pointed / "signals" / "step5_universe_history.parquet").exists():
+                return pointed.resolve()
+        except Exception:
+            pass
+    if not RESEARCH_HONEYDEW_DIR.exists():
+        return None
+    # Fallback: newest run folder with backfill signals present.
+    candidates = []
+    for child in RESEARCH_HONEYDEW_DIR.iterdir():
+        if not child.is_dir():
+            continue
+        if (child / "signals" / "step5_universe_history.parquet").exists():
+            candidates.append(child)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.stat().st_mtime).resolve()
 
 
 def _normalize_dt_col(series: pd.Series) -> pd.Series:
@@ -455,8 +487,32 @@ def main():
     parser.add_argument(
         "--base-signals-parquet",
         type=str,
-        default=str(REPO_ROOT / "HoneyDew/data/signals/step5_universe_history.parquet"),
-        help="Base Step5 signal history parquet (default: HoneyDew/data/signals/step5_universe_history.parquet).",
+        default="",
+        help=(
+            "Base Step5 signal history parquet. "
+            "Default auto-detects latest research run; falls back to HoneyDew/data/signals/step5_universe_history.parquet."
+        ),
+    )
+    parser.add_argument(
+        "--run-root",
+        type=str,
+        default="",
+        help=(
+            "Optional backfill run folder (research/models/HoneyDew/<timestamp>). "
+            "When provided, defaults for base signals, tape dir, and output CSV come from this folder."
+        ),
+    )
+    parser.add_argument(
+        "--tape-dir",
+        type=str,
+        default="",
+        help="Optional tape directory override. Default uses run-root/tape when available.",
+    )
+    parser.add_argument(
+        "--output-csv",
+        type=str,
+        default="",
+        help="Optional output CSV override. Default uses run-root/hd_parameter_analysis.csv when available.",
     )
     args = parser.parse_args()
     days = args.days
@@ -472,11 +528,36 @@ def main():
     os.environ["QM_MAX_WORKERS"] = str(max(1, int(args.workers)))
 
     repo_root = REPO_ROOT
-    output_csv_path = repo_root / "research/models/HoneyDew/hd_parameter_analysis.csv"
-    base_signals_path = Path(args.base_signals_parquet)
-    if not base_signals_path.is_absolute():
-        base_signals_path = (repo_root / base_signals_path).resolve()
-    tape_dir = repo_root / "HoneyDew/data/tape"
+    selected_run_root: Path | None = None
+    if str(args.run_root).strip():
+        selected_run_root = _resolve_path(args.run_root, repo_root)
+    else:
+        selected_run_root = _discover_latest_run_root()
+
+    if selected_run_root is not None:
+        print(f"Using research run folder: {selected_run_root}")
+
+    if str(args.base_signals_parquet).strip():
+        base_signals_path = _resolve_path(args.base_signals_parquet, repo_root)
+    elif selected_run_root is not None:
+        base_signals_path = selected_run_root / "signals" / "step5_universe_history.parquet"
+    else:
+        base_signals_path = repo_root / "HoneyDew/data/signals/step5_universe_history.parquet"
+
+    if str(args.tape_dir).strip():
+        tape_dir = _resolve_path(args.tape_dir, repo_root)
+    elif selected_run_root is not None and (selected_run_root / "tape").exists():
+        tape_dir = selected_run_root / "tape"
+    else:
+        tape_dir = repo_root / "HoneyDew/data/tape"
+
+    if str(args.output_csv).strip():
+        output_csv_path = _resolve_path(args.output_csv, repo_root)
+    elif selected_run_root is not None:
+        output_csv_path = selected_run_root / "hd_parameter_analysis.csv"
+    else:
+        output_csv_path = repo_root / "research/models/HoneyDew/hd_parameter_analysis.csv"
+    output_csv_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         signals_df = _load_base_signals(base_signals_path)
