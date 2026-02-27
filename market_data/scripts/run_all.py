@@ -142,28 +142,46 @@ def main():
     else:
         print(f"--- [Email Ingest] Skipping (Hourly only, current minute: {minute}) ---")
 
-    # Task: HoneyDew Sniper (Intraday Options/Gamma)
-    # Runs every 15 mins during market hours (9:30 - 16:00)
+    # Task: HoneyDew intraday loops (market hours only)
+    # - Step7 core recheck: every 15 mins
+    # - Sniper options/gamma: every 30 mins
     is_market_hours = (
         is_weekday and
         (hour > 9 or (hour == 9 and minute >= 30)) and 
         (hour < 16 or (hour == 16 and minute == 0))
     )
     if is_market_hours:
+        # Step7 core intraday recheck (lightweight): 15-minute cadence.
         run_shell_task(
-            "HoneyDew Sniper",
+            "HoneyDew Step7 Intraday",
             "HoneyDew/scripts/run_all.sh",
             {
                 "RUN_CORE_BLOCK": "0",
-                "RUN_SNIPER_BLOCK": "1",
-                # Intraday filesystem pull is removed; keep DB-first sniper path.
-                "RUN_SNIPER_INTRADAY_RAW_PULL": "0",
-                # Do not use options contract premium as underlying spot in Step98.
-                "QM_STEP98_ALLOW_OPTIONS_LAST_SPOT": "0",
+                "RUN_SNIPER_BLOCK": "0",
+                "RUN_STEP7_INTRADAY": "1",
             },
         )
+
+        # Sniper (heavy options/gamma): 30-minute cadence on :00 and :30.
+        run_sniper_now = (minute % 30 == 0)
+        if run_sniper_now:
+            run_shell_task(
+                "HoneyDew Sniper",
+                "HoneyDew/scripts/run_all.sh",
+                {
+                    "RUN_CORE_BLOCK": "0",
+                    "RUN_SNIPER_BLOCK": "1",
+                    "RUN_STEP7_INTRADAY": "0",
+                    # Intraday filesystem pull is removed; keep DB-first sniper path.
+                    "RUN_SNIPER_INTRADAY_RAW_PULL": "0",
+                    # Do not use options contract premium as underlying spot in Step98.
+                    "QM_STEP98_ALLOW_OPTIONS_LAST_SPOT": "0",
+                },
+            )
+        else:
+            print(f"--- [HoneyDew Sniper] Skipping this tick (30m cadence; now {hour:02d}:{minute:02d}) ---")
     else:
-        print(f"--- [HoneyDew Sniper] Skipping (Weekdays 09:30-16:00 only; now {hour:02d}:{minute:02d}) ---")
+        print(f"--- [HoneyDew Intraday] Skipping (Weekdays 09:30-16:00 only; now {hour:02d}:{minute:02d}) ---")
 
     # Task: LeapFrog Signal Generation (Scheduled for 9:30, 12:00, 15:30)
     is_leapfrog_time = (

@@ -349,7 +349,7 @@ def main():
     )
     parser.add_argument(
         "--step5-direction-model",
-        default="factor_v1",
+        default="factor_v4_tight",
         choices=["legacy", "factor_v1", "factor_v2", "factor_v2_p0", "factor_v3", "factor_v3_long_v2mid_short", "factor_v4_tight", "hybrid", "hybrid_v2", "long_v1_short_v2"],
         help="Step5 final direction model resolver.",
     )
