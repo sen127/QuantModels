@@ -1046,7 +1046,18 @@ def _latent_pressure_score(
         rp = 1.0 - float(np.clip(abs(float(ret_60d)) / max(1e-9, float(lane_b_ret60_max)), 0.0, 1.0))
 
     # Weighted sum (0..100)
-    return float(100.0 * (0.35 * comp + 0.30 * vp + 0.20 * ab + 0.15 * tr) * (0.50 + 0.50 * rp))
+    # Compression is intentionally de-emphasized: it has weak standalone signal quality.
+    return float(100.0 * (0.10 * comp + 0.40 * vp + 0.20 * ab + 0.30 * tr) * (0.50 + 0.50 * rp))
+
+
+def _latent_tier(latent_score: float) -> int:
+    if math.isnan(latent_score):
+        return 1
+    if latent_score >= 25.0:
+        return 3
+    if latent_score >= 16.7:
+        return 2
+    return 1
 
 
 STEP3_COLUMNS = [
@@ -1058,7 +1069,8 @@ STEP3_COLUMNS = [
     "bias_long_avwap_dist_pct", "bias_short_avwap_dist_pct",
     "bias_short_anchor_date", "bias_short_anchor_type",
     "bias_avwap_dist_pct", "behavior_bias",
-    "pattern_score", "latent_score", "rank_score"
+    "pattern_score", "latent_score", "latent_tier", "rank_score",
+    "ret60_good", "ret60_strong", "volpersist_good", "volpersist_strong",
 ]
 
 
@@ -1238,6 +1250,11 @@ def main() -> int:
                 rank_score = 0.75 * latent_score + 0.25 * score
             else:
                 rank_score = score
+            latent_tier = _latent_tier(latent_score)
+            ret60_good = int((not math.isnan(ret_60d)) and (ret_60d < 0.174))
+            ret60_strong = int((not math.isnan(ret_60d)) and (ret_60d < 0.0))
+            volpersist_good = int((not math.isnan(vol_persist)) and (vol_persist >= 0.75))
+            volpersist_strong = int((not math.isnan(vol_persist)) and (vol_persist >= 0.85))
 
             row = {
                 "ticker": t,
@@ -1271,7 +1288,12 @@ def main() -> int:
                 "behavior_bias": bias_long,
                 "pattern_score": score,
                 "latent_score": latent_score,
+                "latent_tier": latent_tier,
                 "rank_score": rank_score,
+                "ret60_good": ret60_good,
+                "ret60_strong": ret60_strong,
+                "volpersist_good": volpersist_good,
+                "volpersist_strong": volpersist_strong,
             }
             if args.pause_sec and args.pause_sec > 0:
                 time.sleep(args.pause_sec)
@@ -1327,7 +1349,7 @@ def main() -> int:
     # - rank-mode=lanes: group by Lane B/MID/Lane A, then rank within lane
 
     if args.rank_mode == "pattern":
-        sort_cols = ["pattern_score", "compression_score", "adv"]
+        sort_cols = ["pattern_score", "latent_score", "adv"]
         sort_cols = [c for c in sort_cols if c in out.columns]
         out = out.sort_values(sort_cols, ascending=[False, False, False]).reset_index(drop=True)
     else:
@@ -1344,8 +1366,8 @@ def main() -> int:
                 "latent_ok",
                 "rank_score",
                 "latent_score",
+                "latent_tier",
                 "pattern_score",
-                "compression_score",
                 "adv",
             ],
             ascending=[True, False, False, False, False, False, False],
@@ -1388,6 +1410,7 @@ def main() -> int:
             "lane",
             "latent_ok",
             "latent_score",
+            "latent_tier",
             "rank_score",
             "pattern_score",
             "ret_60d",
