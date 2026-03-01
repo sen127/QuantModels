@@ -775,6 +775,17 @@ def compute_regime(
     else:
         risk_mult = 0.00
 
+    # Metadata for downstream execution logic. Keep Step 4 advisory-only.
+    is_peak_bull = int(regime == "BULL" and regime_score >= 90.0)
+    if is_peak_bull == 1:
+        regime_bucket = "PEAK_BULL"
+    elif regime == "BULL":
+        regime_bucket = "BULL"
+    elif regime == "BEAR":
+        regime_bucket = "BEAR"
+    else:
+        regime_bucket = "NEUTRAL"
+
     return {
         "asof": last_date.strftime("%Y-%m-%d"),
         "spy_close": round(last_close, 6),
@@ -792,8 +803,10 @@ def compute_regime(
         "hyg_tlt_ratio_sma": round(hyg_tlt_ratio_sma, 6) if np.isfinite(hyg_tlt_ratio_sma) else np.nan,
         "total_points": int(total_points),
         "regime": regime,
+        "regime_bucket": regime_bucket,
         "regime_score": round(regime_score, 3),
         "risk_mult": float(risk_mult),
+        "is_peak_bull": is_peak_bull,
         "vix_term_inverted": int(vix_term_inverted),
         "macro_stress": int(macro_stress),
     }
