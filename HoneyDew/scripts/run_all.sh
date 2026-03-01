@@ -37,6 +37,8 @@ STEP5B_HISTORY_PATH="$ROOT_DIR/data/signals/step5b_enriched_history.parquet"
 STEP5B_ACTIVE_PATH="$ROOT_DIR/data/signals/step5b_enriched_recent30d.parquet"
 STEP5B_ARCHIVE_PATH="$ROOT_DIR/data/signals/step5b_enriched_archive.parquet"
 STEP5_UNIVERSE_LOG_PATH="$ROOT_DIR/data/signals/step5_universe_history.parquet"
+FINAL_SIGNALS_COMBINED_CSV="$ROOT_DIR/data/signals/active_signals_combined.csv"
+FINAL_SIGNALS_COMBINED_PARQUET="$ROOT_DIR/data/signals/active_signals_combined.parquet"
 TAPE_DIR="$ROOT_DIR/data/tape"
 TAPE_RECORDER="$ROOT_DIR/../utilities/record_step_artifacts.py"
 
@@ -48,6 +50,7 @@ RUN_STEP7="${RUN_STEP7:-1}"
 RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-0}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
+RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-1}"
 ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"
 STEP97_WRITE_RAW="${STEP97_WRITE_RAW:-0}"  # 0=disable market_data/raw/options writes
 RUN_ARCHIVE="${RUN_ARCHIVE:-0}"   # 1=archive outputs -> parquet after run
@@ -849,6 +852,16 @@ if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
     cp -f "$STEP7_CORE_LIVE_ROOT/signals/latest_actions.csv" "$SNIPER_OUT_DIR/step7_core_actions.csv" 2>/dev/null || true
     cp -f "$STEP7_CORE_LIVE_ROOT/signals/latest_candidates.csv" "$SNIPER_OUT_DIR/step7_core_candidates.csv" 2>/dev/null || true
   fi
+fi
+
+# --- COMBINED FINAL SIGNAL LEDGER (Step7 Core + Step114) ---
+if [ "$RUN_COMBINED_SIGNAL_LEDGER" = "1" ]; then
+  "$PY" "$ROOT_DIR/scripts/tools/build_combined_signal_ledger.py" \
+    --step7-active "$STEP7_CORE_LIVE_ROOT/state/active_positions.csv" \
+    --step114-active "$ROOT_DIR/data/live/step114/state/active_positions.csv" \
+    --out-csv "$FINAL_SIGNALS_COMBINED_CSV" \
+    --out-parquet "$FINAL_SIGNALS_COMBINED_PARQUET" \
+    --verbose || echo "[run_all] WARN: combined signal ledger update failed"
 fi
 
 echo "[run_all] Run Complete."

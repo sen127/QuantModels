@@ -35,8 +35,6 @@
   "long_fixed_cost": 0.0025,
   "short_fixed_cost": 0.0060,
   "short_borrow_per_bday": 0.00015,
-  "macro_guard_mode": "B",
-  "macro_guard_risk_mult_threshold": 1.25,
   "sector_cap_enabled": true,
   "sector_cap_long_only": true,
   "sector_cap_max_open_per_sector": 2,

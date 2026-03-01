@@ -295,6 +295,8 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
 
     risk_mult, risk_src = load_market_risk_mult(params_for_first)
     effective_risk = float(per_trade_risk_budget(params_for_first)) * float(risk_mult)
+    lane_guard_target = str(getattr(args, "lane_guard_long_only", "B_LATENT") or "").upper().strip()
+    lane_guard_enabled = lane_guard_target not in {"", "NONE", "OFF", "0"}
 
     rows: List[Dict[str, object]] = []
     for _, row in base.iterrows():
@@ -310,13 +312,17 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
             side = inferred_side
         stop_price, stop_rule = compute_stop_price(row_live, params_for_first, side)
         rps, tp1, tp2, _tp3 = compute_targets(entry_price, stop_price, side)
-        readiness_pass, readiness_reason = readiness_check(
-            row_live,
-            params_for_first,
-            entry_price,
-            side,
-            enforce_side_filter=True,
-        )
+        lane_norm = str(row_live.get("lane_norm", "")).upper().strip()
+        if lane_guard_enabled and side == "LONG" and lane_norm != lane_guard_target:
+            readiness_pass, readiness_reason = 0, f"lane_guard_long_not_{lane_guard_target.lower()}"
+        else:
+            readiness_pass, readiness_reason = readiness_check(
+                row_live,
+                params_for_first,
+                entry_price,
+                side,
+                enforce_side_filter=True,
+            )
 
         shares = 0
         if int(row_live.get("action_tier", 0)) == 2 and readiness_pass == 1 and np.isfinite(rps) and rps > 0:
@@ -336,7 +342,7 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
                 "ticker": ticker,
                 "side": side,
                 "entry_regime": str(row_live.get("entry_regime", "")).upper().strip(),
-                "lane_norm": str(row_live.get("lane_norm", "")).upper().strip(),
+                "lane_norm": lane_norm,
                 "signal_date": str(row_live.get("signal_date", "")),
                 "source_file": str(row_live.get("source_file", "")),
                 "tier_mode": str(row_live.get("tier_mode", "")),
@@ -365,6 +371,7 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
                 "asof_ts": asof_dt.isoformat(),
                 "risk_mult": float(risk_mult),
                 "risk_mult_source": str(risk_src),
+                "lane_guard_long_only": lane_guard_target if lane_guard_enabled else "OFF",
             }
         )
     out = pd.DataFrame(rows)
@@ -532,6 +539,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--time-stop-days", type=int, default=10)
     ap.add_argument("--fail-windows", type=int, default=2, help="Consecutive recheck fails required before EXIT.")
     ap.add_argument("--intraday-lookback-hours", type=int, default=6)
+    ap.add_argument(
+        "--lane-guard-long-only",
+        default="B_LATENT",
+        help="If set (default B_LATENT), LONG candidates must match this lane. Use OFF/NONE to disable.",
+    )
     ap.add_argument("--verbose", action="store_true")
     return ap
 
@@ -619,6 +631,7 @@ def main() -> int:
             "slippage_cap_pct": float(args.slippage_cap_pct),
             "slippage_atr_mult": float(args.slippage_atr_mult),
             "intraday_lookback_hours": int(args.intraday_lookback_hours),
+            "lane_guard_long_only": str(args.lane_guard_long_only),
         },
     }
     _append_csv(dirs["ledger"] / "run_summary.csv", pd.DataFrame([summary]))

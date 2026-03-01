@@ -412,12 +412,18 @@ def _build_step05_features_from_base(base_signals: pd.DataFrame) -> tuple[pd.Dat
 
 
 def _get_forward_returns(signals: pd.DataFrame) -> pd.DataFrame:
-    ret_cols = ["signal_key", "5d_ret", "10d_ret", "20d_ret", "30d_ret"]
+    return_horizons = {
+        "1d_ret": 1,
+        "2d_ret": 2,
+        "3d_ret": 3,
+        "4d_ret": 4,
+        "5d_ret": 5,
+        "10d_ret": 10,
+    }
+    ret_cols = ["signal_key"] + list(return_horizons.keys())
     out = signals[["signal_key", "ticker", "signal_date"]].copy()
-    out["5d_ret"] = pd.NA
-    out["10d_ret"] = pd.NA
-    out["20d_ret"] = pd.NA
-    out["30d_ret"] = pd.NA
+    for col in return_horizons:
+        out[col] = pd.NA
     if out.empty:
         return out[ret_cols]
 
@@ -468,10 +474,8 @@ def _get_forward_returns(signals: pd.DataFrame) -> pd.DataFrame:
             return pd.NA
         return (exit_px / entry_px) - 1.0
 
-    out["5d_ret"] = out.apply(lambda r: compute_ret(r["ticker"], r["signal_date"], 5), axis=1)
-    out["10d_ret"] = out.apply(lambda r: compute_ret(r["ticker"], r["signal_date"], 10), axis=1)
-    out["20d_ret"] = out.apply(lambda r: compute_ret(r["ticker"], r["signal_date"], 20), axis=1)
-    out["30d_ret"] = out.apply(lambda r: compute_ret(r["ticker"], r["signal_date"], 30), axis=1)
+    for col, horizon in return_horizons.items():
+        out[col] = out.apply(lambda r: compute_ret(r["ticker"], r["signal_date"], horizon), axis=1)
     return out[ret_cols]
 
 
@@ -577,7 +581,8 @@ def main():
         header_cols = list(pd.read_csv(output_csv_path, nrows=0).columns) if output_csv_path.exists() else []
         if not args.show_defaults:
             header_cols = [c for c in header_cols if c not in default_param_cols]
-        for c in ["5d_ret", "10d_ret", "20d_ret", "30d_ret"]:
+        schema_ret_cols = ["1d_ret", "2d_ret", "3d_ret", "4d_ret", "5d_ret", "10d_ret"]
+        for c in schema_ret_cols:
             if c not in header_cols:
                 header_cols.append(c)
         pd.DataFrame(columns=header_cols).to_csv(output_csv_path, index=False)
@@ -611,7 +616,9 @@ def main():
         schema_cols = list(output_df.columns)
     if not args.show_defaults:
         schema_cols = [c for c in schema_cols if c not in default_param_cols]
-    for c in ["5d_ret", "10d_ret", "20d_ret", "30d_ret"]:
+    schema_cols = [c for c in schema_cols if c not in {"20d_ret", "30d_ret"}]
+    schema_ret_cols = ["1d_ret", "2d_ret", "3d_ret", "4d_ret", "5d_ret", "10d_ret"]
+    for c in schema_ret_cols:
         if c not in schema_cols:
             schema_cols.append(c)
     for c in all_step_out_cols:

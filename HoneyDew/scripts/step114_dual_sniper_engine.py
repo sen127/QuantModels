@@ -107,8 +107,6 @@ class StrategyConfig:
     archive_keep_days: int = 90
     enrichment_history_file: str = str(ROOT / "data" / "signals" / "step5b_enriched_history.parquet")
     trust_step99_trade_now: bool = False
-    macro_guard_mode: str = "B"  # OFF, A, B
-    macro_guard_risk_mult_threshold: float = 1.25
 
     sector_cap_enabled: bool = True
     sector_cap_long_only: bool = True
@@ -437,8 +435,6 @@ def _override_config(cfg: StrategyConfig, args: argparse.Namespace) -> StrategyC
         out.max_hold_bdays = int(args.max_hold)
     if args.confirm_windows is not None:
         out.confirm_windows = int(args.confirm_windows)
-    if getattr(args, "macro_guard_mode", ""):
-        out.macro_guard_mode = str(args.macro_guard_mode).upper().strip()
     if getattr(args, "sector_cap_max_open_per_sector", None) is not None:
         out.sector_cap_max_open_per_sector = int(args.sector_cap_max_open_per_sector)
     if getattr(args, "sector_cap_max_new_per_sector_per_run", None) is not None:
@@ -969,33 +965,8 @@ def _apply_step114_overlays(candidates: pd.DataFrame, cfg: StrategyConfig) -> pd
     out = _attach_sector_metadata(candidates, cfg=cfg)
     if out.empty:
         return out
-
-    mode = str(cfg.macro_guard_mode or "OFF").upper().strip()
-    if mode in {"A", "B"}:
-        risk_mult = _coalesce_columns(out, ["risk_mult", "step04__risk_mult"])
-        entry_regime = _coalesce_text(out, ["entry_regime", "step05__entry_regime"], default="").str.upper().str.strip()
-        side = _series_text(out, "side", default="").str.upper().str.strip()
-        risk_bad = risk_mult >= float(cfg.macro_guard_risk_mult_threshold)
-        if mode == "A":
-            block_mask = side.eq("LONG") & risk_bad & entry_regime.eq("LATENT")
-            reason_tag = "macro_guard_a"
-        else:
-            block_mask = side.eq("LONG") & risk_bad
-            reason_tag = "macro_guard_b"
-
-        if bool(block_mask.any()):
-            out.loc[block_mask, "hard_gate_pass"] = 0
-            out.loc[block_mask, "candidate_pass"] = 0
-
-            def _append_reason(x: object) -> str:
-                s = str(x or "").strip()
-                if not s:
-                    return reason_tag
-                if reason_tag in s.split(";"):
-                    return s
-                return f"{s};{reason_tag}"
-
-            out.loc[block_mask, "candidate_reason"] = out.loc[block_mask, "candidate_reason"].map(_append_reason)
+    # Lane guard belongs to Step5 direction model selection upstream.
+    # Step114 overlays here are portfolio/risk controls only.
 
     return out
 
@@ -1756,7 +1727,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--rolling-window", type=int, default=None)
     p.add_argument("--max-hold", type=int, default=None)
     p.add_argument("--confirm-windows", type=int, default=None)
-    p.add_argument("--macro-guard-mode", default="", choices=["", "OFF", "A", "B"], help="Step114 macro guard mode override.")
     p.add_argument("--sector-cap-max-open-per-sector", type=int, default=None, help="Override max open positions per sector.")
     p.add_argument("--sector-cap-max-new-per-sector-per-run", type=int, default=None, help="Override max new entries per sector for this run.")
     p.add_argument("--sector-cap-max-new-per-sector-per-day", type=int, default=None, help="Override max new entries per sector for the trade date.")

@@ -42,8 +42,6 @@
   "archive_keep_days": 90,
   "enrichment_history_file": "/Users/bhimmishra/code_with_bhim/QuantModels/HoneyDew/data/signals/step5b_enriched_history.parquet",
   "trust_step99_trade_now": false,
-  "macro_guard_mode": "B",
-  "macro_guard_risk_mult_threshold": 1.25,
   "sector_cap_enabled": true,
   "sector_cap_long_only": true,
   "sector_cap_max_open_per_sector": 2,

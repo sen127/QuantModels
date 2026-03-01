@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import json
 import hashlib
+import re
+import shutil
 from datetime import datetime, timezone
 from typing import Any
 
@@ -122,6 +124,43 @@ def _append_parquet(path: str, df) -> None:
     write_parquet(df, path)
 
 
+def _prune_outputs_csv_24h(base_dir: str = "LeapFrog/data", retention_hours: int = 24) -> None:
+    """
+    Keep *_latest.* intact, and archive dated output CSVs older than retention window.
+    Dated files are matched by: step*_YYYYMMDD.csv.
+    Expired files are moved to .trash (same workspace), not deleted.
+    """
+    outputs_dir = os.path.join(base_dir, "outputs")
+    if not os.path.isdir(outputs_dir):
+        return
+
+    cutoff_ts = datetime.now(timezone.utc).timestamp() - float(retention_hours * 3600)
+    root_dir = os.path.abspath(os.path.join(base_dir, "..", ".."))
+    trash_dir = os.path.join(root_dir, ".trash", "LeapFrog", "outputs")
+    os.makedirs(trash_dir, exist_ok=True)
+
+    pat = re.compile(r"^step[0-9A-Za-z_]+_\d{8}\.csv$")
+    for name in os.listdir(outputs_dir):
+        if not pat.match(name):
+            continue
+        src = os.path.join(outputs_dir, name)
+        try:
+            if not os.path.isfile(src):
+                continue
+            if os.path.getmtime(src) > cutoff_ts:
+                continue
+
+            dst = os.path.join(trash_dir, name)
+            if os.path.exists(dst):
+                base, ext = os.path.splitext(name)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                dst = os.path.join(trash_dir, f"{base}_{stamp}{ext}")
+            shutil.move(src, dst)
+            print(f"[io_utils] pruned_to_trash: {src} -> {dst}")
+        except Exception as exc:
+            print(f"[io_utils] prune_skip: {src} ({exc})")
+
+
 def _parquet_compatible(df):
     if pd is None:
         raise ImportError("pandas is required to write parquet")
@@ -210,6 +249,7 @@ def write_step_artifacts(df, step_id: str, base_dir: str = "LeapFrog/data") -> N
     flat_latest = os.path.join(base_dir, "outputs", f"{step_id}_latest.parquet")
     write_parquet(df, flat_latest)
     write_step_sidecar(step_id, df, base_dir=base_dir)
+    _prune_outputs_csv_24h(base_dir=base_dir, retention_hours=24)
 
     if incoming_empty:
         return

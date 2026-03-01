@@ -67,6 +67,14 @@ def _calc_rr(side, entry, stop, target):
 def _fmt_rr(val):
     return f"{val:.2f}R" if val and val > 0 else "n/a"
 
+
+def _fmt_usd(value, digits=2):
+    try:
+        v = float(value)
+        return f"{v:+,.{digits}f}" if pd.notna(v) else "n/a"
+    except:
+        return "n/a"
+
 def _default_news_sig():
     return f"NO_COVERAGE n/a | 0 articles ({NEWS_LOOKBACK_HOURS}h) | Latest: none"
 
@@ -97,6 +105,38 @@ def _sanitize_ai_reasoning(text, side, metrics, source="HoneyDew"):
     for sep in [". ", "!", "?"]:
         if sep in line: return line.split(sep)[0].strip()
     return line
+
+def _sanitize_executive_summary(text):
+    raw = str(text or "").strip()
+    if not raw:
+        return "Market posture is unavailable due to missing AI summary."
+
+    cleaned = []
+    for ln in raw.splitlines():
+        s = _strip_urls(ln).strip()
+        if not s:
+            continue
+        lower = s.lower()
+        # Strip tool/planning chatter from model wrappers.
+        if lower.startswith("i will "):
+            continue
+        if "search the codebase" in lower or "search the `logs`" in lower:
+            continue
+        cleaned.append(s)
+
+    if not cleaned:
+        return "Market posture is unavailable due to missing AI summary."
+
+    merged = " ".join(cleaned)
+    merged = re.sub(r"\s+", " ", merged).strip()
+    if not merged:
+        return "Market posture is unavailable due to missing AI summary."
+
+    # Keep it concise and presentation-safe.
+    max_len = 420
+    if len(merged) > max_len:
+        merged = merged[:max_len].rstrip() + "..."
+    return merged
 
 def is_market_hours():
     now = datetime.datetime.now()
@@ -262,6 +302,29 @@ def _rank_and_cap_active(active_rows, max_active=10):
         x.pop("_pnl_rank", None)
     return out
 
+def _cap_active_per_source(active_rows, per_source_cap=5):
+    rows = list(active_rows or [])
+    if not rows:
+        return []
+    try:
+        cap = max(1, int(per_source_cap))
+    except Exception:
+        cap = 5
+    # Apply per-source cap only to HoneyDew engines to prevent one from
+    # dominating the shared active section.
+    target_sources = {"HoneyDew Sniper", "HoneyDew Core"}
+    out = []
+    by_source = {}
+    for r in rows:
+        src = str(r.get("source", "")).strip()
+        by_source.setdefault(src, []).append(r)
+    for src, grp in by_source.items():
+        if src in target_sources:
+            out.extend(_rank_and_cap_active(grp, max_active=cap))
+        else:
+            out.extend(grp)
+    return out
+
 def get_report_data():
     data = {
         "regime": "N/A", "regime_score": 50, "regime_narrative": "", 
@@ -323,53 +386,141 @@ def get_report_data():
                 }
         except: pass
 
-    # 4. HoneyDew Active
-    pos_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step114/state/active_positions.csv")
-    if os.path.exists(pos_path):
+    # 4. HoneyDew Active (prefer unified combined active ledger)
+    combined_active_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/signals/active_signals_combined.csv")
+    combined_loaded = False
+    use_combined_active = str(os.getenv("REPORT_USE_COMBINED_ACTIVE", "0")).strip().lower() in {"1", "true", "yes", "on"}
+    if use_combined_active and os.path.exists(combined_active_path):
         try:
-            df = pd.read_csv(pos_path)
-            target_keys = set(
-                (
-                    str(r.get("ticker", "")).upper().strip(),
-                    str(r.get("side", "")).upper().strip(),
+            adf = pd.read_csv(combined_active_path)
+            if not adf.empty:
+                if "record_type" in adf.columns:
+                    adf = adf[adf["record_type"].astype(str).str.lower().eq("active_position")]
+                if "status" in adf.columns:
+                    adf = adf[adf["status"].astype(str).str.upper().eq("OPEN")]
+                step99_spot = _load_step99_spot_map()
+                step114_rows = adf[adf.get("source_engine", "").astype(str).str.lower().eq("step114")]
+                target_keys = set(
+                    (
+                        str(r.get("ticker", "")).upper().strip(),
+                        str(r.get("side", "")).upper().strip(),
+                    )
+                    for _, r in step114_rows.iterrows()
+                    if str(r.get("ticker", "")).strip() and str(r.get("side", "")).strip()
                 )
-                for _, r in df.iterrows()
-                if str(r.get("ticker", "")).strip() and str(r.get("side", "")).strip()
-            )
-            tape_metrics = _load_step114_tape_metrics(target_keys)
-            step99_spot = _load_step99_spot_map()
+                tape_metrics = _load_step114_tape_metrics(target_keys) if target_keys else {}
+                for _, r in adf.iterrows():
+                    src = str(r.get("source_engine", "")).strip().lower()
+                    if src not in {"step114", "step7_core"}:
+                        continue
+                    t = str(r.get("ticker", "")).upper().strip()
+                    s = str(r.get("side", "")).upper().strip()
+                    if not t or not s:
+                        continue
 
-            for _, r in df.iterrows():
-                t = str(r.get('ticker', '')).upper().strip()
-                s = str(r.get('side', '')).upper().strip()
-                m = dict(metrics_map.get((t, s), {}))
-                tm = tape_metrics.get((t, s), {})
-                for k in ("gex", "flow", "grav", "clear", "price", "stop", "target", "state", "reason"):
-                    if k not in m or pd.isna(pd.to_numeric(m.get(k), errors="coerce")):
-                        if k in tm:
+                    entry_v = _num0(r.get("entry_price", 0))
+                    m = {
+                        "gex": 0.0,
+                        "flow": 0.0,
+                        "grav": 0.0,
+                        "clear": 0.0,
+                    }
+                    if src == "step114":
+                        m = dict(metrics_map.get((t, s), {}))
+                        tm = tape_metrics.get((t, s), {})
+                        for k in ("gex", "flow", "grav", "clear", "price", "stop", "target", "state", "reason"):
+                            if k not in m or pd.isna(pd.to_numeric(m.get(k), errors="coerce")):
+                                if k in tm:
+                                    m[k] = tm.get(k)
+                            elif k in ("gex", "flow", "grav", "clear") and _num0(m.get(k)) == 0.0 and _num0(tm.get(k)) != 0.0:
+                                m[k] = tm.get(k)
+                        spot_px = _num_nan(step99_spot.get(t, math.nan))
+                        tape_px = _num_nan(m.get("price", math.nan))
+                        p = spot_px if spot_px > 0 else (tape_px if tape_px > 0 else entry_v)
+                        stop_v = _num0(r.get("stop_loss", m.get("stop")))
+                        target_v = _num0(r.get("target_exit", m.get("target")))
+                        recheck = "PASS" if m.get("state") == "CONFIRMED" else "FAIL"
+                        reason = m.get("reason", "aligned")
+                        source_label = "HoneyDew Sniper"
+                    else:
+                        p = _num0(r.get("market", r.get("last_price", entry_v)))
+                        stop_v = _num0(r.get("stop_loss", r.get("stop", 0)))
+                        target_v = _num0(r.get("target_exit", r.get("target", 0)))
+                        fail_cnt = int(_num0(r.get("recheck_fail_count", 0)))
+                        recheck = "PASS" if fail_cnt == 0 else "FAIL"
+                        reason = str(r.get("readiness_fail_reason", "")).strip() or str(r.get("reason", "")).strip() or "aligned"
+                        m["rr_model"] = _calc_rr(s, entry_v, stop_v, target_v)
+                        source_label = "HoneyDew Core"
+
+                    rr = _calc_rr(s, entry_v, stop_v, target_v)
+                    if p < 1.0 or (rr > 0 and rr < 0.75):
+                        continue
+                    data["active"].append({
+                        "ticker": t,
+                        "side": s,
+                        "pnl": _calc_live_pnl_pct(s, entry_v, p, r.get("last_redd", 0)),
+                        "age": int(_num0(r.get("age_bdays", 0))),
+                        "entry": entry_v,
+                        "market": p,
+                        "stop": stop_v,
+                        "target": target_v,
+                        "recheck": recheck,
+                        "reason": reason,
+                        "metrics": m,
+                        "news_sig": data["news_sig"].get(t, _default_news_sig()),
+                        "source": source_label,
+                    })
+                combined_loaded = True
+        except:
+            combined_loaded = False
+
+    if not combined_loaded:
+        pos_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step114/state/active_positions.csv")
+        if os.path.exists(pos_path):
+            try:
+                df = pd.read_csv(pos_path)
+                target_keys = set(
+                    (
+                        str(r.get("ticker", "")).upper().strip(),
+                        str(r.get("side", "")).upper().strip(),
+                    )
+                    for _, r in df.iterrows()
+                    if str(r.get("ticker", "")).strip() and str(r.get("side", "")).strip()
+                )
+                tape_metrics = _load_step114_tape_metrics(target_keys)
+                step99_spot = _load_step99_spot_map()
+
+                for _, r in df.iterrows():
+                    t = str(r.get('ticker', '')).upper().strip()
+                    s = str(r.get('side', '')).upper().strip()
+                    m = dict(metrics_map.get((t, s), {}))
+                    tm = tape_metrics.get((t, s), {})
+                    for k in ("gex", "flow", "grav", "clear", "price", "stop", "target", "state", "reason"):
+                        if k not in m or pd.isna(pd.to_numeric(m.get(k), errors="coerce")):
+                            if k in tm:
+                                m[k] = tm.get(k)
+                        elif k in ("gex", "flow", "grav", "clear") and _num0(m.get(k)) == 0.0 and _num0(tm.get(k)) != 0.0:
                             m[k] = tm.get(k)
-                    elif k in ("gex", "flow", "grav", "clear") and _num0(m.get(k)) == 0.0 and _num0(tm.get(k)) != 0.0:
-                        m[k] = tm.get(k)
 
-                spot_px = _num_nan(step99_spot.get(t, math.nan))
-                tape_px = _num_nan(m.get("price", math.nan))
-                last_px = _num_nan(r.get("last_price", math.nan))
-                p = spot_px if spot_px > 0 else (tape_px if tape_px > 0 else last_px)
+                    spot_px = _num_nan(step99_spot.get(t, math.nan))
+                    tape_px = _num_nan(m.get("price", math.nan))
+                    last_px = _num_nan(r.get("last_price", math.nan))
+                    p = spot_px if spot_px > 0 else (tape_px if tape_px > 0 else last_px)
 
-                stop_v = _num0(r.get('stop_loss', m.get('stop')))
-                target_v = _num0(r.get('target_exit', m.get('target')))
-                entry_v = _num0(r.get('entry_price', 0))
-                rr = _calc_rr(s, entry_v, stop_v, target_v)
-                if p < 1.0 or (rr > 0 and rr < 0.75): continue
-                data["active"].append({
-                    "ticker": t, "side": s, "pnl": _calc_live_pnl_pct(s, entry_v, p, r.get('last_redd', 0)), "age": int(_num0(r.get('age_bdays', 0))),
-                    "entry": entry_v, "market": p,
-                    "stop": stop_v, "target": target_v,
-                    "recheck": "PASS" if m.get('state') == 'CONFIRMED' else "FAIL",
-                    "reason": m.get('reason', 'aligned'), "metrics": m,
-                    "news_sig": data["news_sig"].get(t, _default_news_sig()), "source": "HoneyDew"
-                })
-        except: pass
+                    stop_v = _num0(r.get('stop_loss', m.get('stop')))
+                    target_v = _num0(r.get('target_exit', m.get('target')))
+                    entry_v = _num0(r.get('entry_price', 0))
+                    rr = _calc_rr(s, entry_v, stop_v, target_v)
+                    if p < 1.0 or (rr > 0 and rr < 0.75): continue
+                    data["active"].append({
+                        "ticker": t, "side": s, "pnl": _calc_live_pnl_pct(s, entry_v, p, r.get('last_redd', 0)), "age": int(_num0(r.get('age_bdays', 0))),
+                        "entry": entry_v, "market": p,
+                        "stop": stop_v, "target": target_v,
+                        "recheck": "PASS" if m.get('state') == 'CONFIRMED' else "FAIL",
+                        "reason": m.get('reason', 'aligned'), "metrics": m,
+                        "news_sig": data["news_sig"].get(t, _default_news_sig()), "source": "HoneyDew Sniper"
+                    })
+            except: pass
 
     # 5. HoneyDew Candidates
     if os.path.exists(cand_path):
@@ -387,49 +538,50 @@ def get_report_data():
                     "state": "CONFIRMED", "reason": r.get('candidate_reason', 'aligned'),
                     "metrics": {"gex": r.get('gex_component', 0), "flow": r.get('flow_component', 0),
                                 "grav": r.get('gravity_component', 0), "clear": r.get('clearance_component', 0)},
-                    "news_sig": data["news_sig"].get(t, _default_news_sig()), "source": "HoneyDew"
+                    "news_sig": data["news_sig"].get(t, _default_news_sig()), "source": "HoneyDew Sniper"
                 })
         except: pass
 
-    # 5b. HoneyDew Core Intraday Active (Step7 core recheck engine)
-    core_pos_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step7_core/state/active_positions.csv")
-    if os.path.exists(core_pos_path):
-        try:
-            cdf = pd.read_csv(core_pos_path)
-            for _, r in cdf.iterrows():
-                t = str(r.get("ticker", "")).upper().strip()
-                s = str(r.get("side", "")).upper().strip()
-                entry_v = _num0(r.get("entry_price", 0))
-                market_v = _num0(r.get("last_price", entry_v))
-                stop_v = _num0(r.get("stop_loss", 0))
-                target_v = _num0(r.get("target_exit", 0))
-                rr = _calc_rr(s, entry_v, stop_v, target_v)
-                if market_v < 1.0 or (rr > 0 and rr < 0.75):
-                    continue
-                fail_cnt = int(_num0(r.get("recheck_fail_count", 0)))
-                data["active"].append({
-                    "ticker": t,
-                    "side": s,
-                    "pnl": _calc_live_pnl_pct(s, entry_v, market_v, r.get("last_redd", 0)),
-                    "age": int(_num0(r.get("age_bdays", 0))),
-                    "entry": entry_v,
-                    "market": market_v,
-                    "stop": stop_v,
-                    "target": target_v,
-                    "recheck": "PASS" if fail_cnt == 0 else "FAIL",
-                    "reason": str(r.get("readiness_fail_reason", "")).strip() or "aligned",
-                    "metrics": {
-                        "gex": 0.0,
-                        "flow": 0.0,
-                        "grav": 0.0,
-                        "clear": 0.0,
-                        "rr_model": rr,
-                    },
-                    "news_sig": data["news_sig"].get(t, _default_news_sig()),
-                    "source": "HoneyDew-Core",
-                })
-        except:
-            pass
+    # 5b. HoneyDew Core Intraday Active (fallback if combined ledger missing)
+    if not combined_loaded:
+        core_pos_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step7_core/state/active_positions.csv")
+        if os.path.exists(core_pos_path):
+            try:
+                cdf = pd.read_csv(core_pos_path)
+                for _, r in cdf.iterrows():
+                    t = str(r.get("ticker", "")).upper().strip()
+                    s = str(r.get("side", "")).upper().strip()
+                    entry_v = _num0(r.get("entry_price", 0))
+                    market_v = _num0(r.get("last_price", entry_v))
+                    stop_v = _num0(r.get("stop_loss", 0))
+                    target_v = _num0(r.get("target_exit", 0))
+                    rr = _calc_rr(s, entry_v, stop_v, target_v)
+                    if market_v < 1.0 or (rr > 0 and rr < 0.75):
+                        continue
+                    fail_cnt = int(_num0(r.get("recheck_fail_count", 0)))
+                    data["active"].append({
+                        "ticker": t,
+                        "side": s,
+                        "pnl": _calc_live_pnl_pct(s, entry_v, market_v, r.get("last_redd", 0)),
+                        "age": int(_num0(r.get("age_bdays", 0))),
+                        "entry": entry_v,
+                        "market": market_v,
+                        "stop": stop_v,
+                        "target": target_v,
+                        "recheck": "PASS" if fail_cnt == 0 else "FAIL",
+                        "reason": str(r.get("readiness_fail_reason", "")).strip() or "aligned",
+                        "metrics": {
+                            "gex": 0.0,
+                            "flow": 0.0,
+                            "grav": 0.0,
+                            "clear": 0.0,
+                            "rr_model": rr,
+                        },
+                        "news_sig": data["news_sig"].get(t, _default_news_sig()),
+                        "source": "HoneyDew Core",
+                    })
+            except:
+                pass
 
     # 6. Recent Exits
     exit_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/live/step114/ledger/exits.csv")
@@ -445,6 +597,7 @@ def get_report_data():
                         "ticker": str(r.get("ticker")).upper(), "side": str(r.get("side")).upper(),
                         "reason": r.get("exit_reason", "unknown"), "redd": _num0(r.get("redd")),
                         "age": int(_num0(r.get("age_bdays"))), "price": _num0(r.get("exit_price")),
+                        "pnl_usd": _num_nan(r.get("pnl_usd", math.nan)),
                         "source": "SNIPER"
                     })
         except: pass
@@ -466,22 +619,13 @@ def get_report_data():
                         "redd": _num0(r.get("redd")),
                         "age": int(_num0(r.get("age_bdays"))),
                         "price": _num0(r.get("exit_price")),
+                        "pnl_usd": _num_nan(r.get("pnl_usd", math.nan)),
                         "source": "CORE",
                     })
         except:
             pass
 
-    # 7. HoneyDew Core
-    core_dir = os.path.join(PROJECT_ROOT, "HoneyDew/data/outputs/core/")
-    core_files = sorted(glob.glob(os.path.join(core_dir, "step7_trade_sheet_*.csv")), reverse=True)
-    if core_files:
-        try:
-            df = pd.read_csv(core_files[0])
-            data["core_long"] = df[df['side'] == 'LONG']['ticker'].unique().tolist()[:15]
-            data["core_short"] = df[df['side'] == 'SHORT']['ticker'].unique().tolist()[:15]
-        except: pass
-
-    # 8. LeapFrog Logic (latest Step05 CSV + join Step03 CSV; no parquet)
+    # 7. LeapFrog Logic (latest Step05 CSV + join Step03 CSV; no parquet)
     leap_explicit = os.path.join(PROJECT_ROOT, "LeapFrog/data/outputs/step04_latest.csv")
     events_explicit = os.path.join(PROJECT_ROOT, "LeapFrog/data/outputs/step03_latest.csv")
     leap_csv_patterns = [
@@ -579,6 +723,13 @@ def get_report_data():
         except:
             pass
 
+    # Per-source active cap first (prevents one HoneyDew engine from hijacking all slots).
+    try:
+        per_source_cap = int(str(os.getenv("REPORT_ACTIVE_MAX_PER_SOURCE", "5")).strip() or "5")
+    except Exception:
+        per_source_cap = 5
+    data["active"] = _cap_active_per_source(data["active"], per_source_cap=per_source_cap)
+
     # Combined active list cap (default 10) ranked by RR first.
     try:
         active_cap = int(str(os.getenv("REPORT_ACTIVE_MAX", "10")).strip() or "10")
@@ -627,7 +778,7 @@ def main():
     # Try to load cached results
     if cache.get("key") == cache_key:
         reasonings = cache.get("reasonings", {})
-        exe_summary = cache.get("exe_summary", "unavailable")
+        exe_summary = _sanitize_executive_summary(cache.get("exe_summary", "unavailable"))
     else:
         # Fresh Gemini calls
         if ai_input:
@@ -637,7 +788,12 @@ def main():
                     tk, res = line.split("|", 1)
                     reasonings[tk.strip().upper()] = res.strip()
 
-        exe_summary = call_gemini(f"Summary: Regime {raw['regime']}, Active {len(raw['active'])}, Watchlist {len(raw['watchlist'])}. Professional 2-sentence summary.")
+        exe_summary = _sanitize_executive_summary(
+            call_gemini(
+                f"Summary: Regime {raw['regime']}, Active {len(raw['active'])}, Watchlist {len(raw['watchlist'])}. "
+                "Return exactly 2 professional sentences only. Do not include planning steps, tool usage, or preambles."
+            )
+        )
 
         # Save cache
         new_cache = {
@@ -671,7 +827,7 @@ def main():
         lines.append(f"    {state_str}]")
         if x['source'] == 'LeapFrog':
             lines.append(f"    Metrics:[Strength:{x['metrics'].get('strength',0):.0f}, Dilution:{dil_txt}] Event: {x.get('headline', 'n/a')}")
-        elif x['source'] == 'HoneyDew-Core':
+        elif x['source'] == 'HoneyDew Core':
             lines.append(f"    Metrics:[RR:{_fmt_rr(x['metrics'].get('rr_model', 0))}, CoreRecheck:{x['recheck']}]")
         else:
             lines.append(f"    Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
@@ -698,12 +854,10 @@ def main():
     if not raw["recent_exits"]: lines.append("None.\n")
     for i, x in enumerate(raw["recent_exits"], 1):
         src = str(x.get("source", "SNIPER")).upper()
-        lines.append(f"{i}. [{src}] {x['ticker']} ({x['side']}): Exit {x['reason']}. REDD {x['redd']:+.2%}, Age {x['age']}d, ExitPx {x['price']:.2f}.")
+        pnl_txt = _fmt_usd(x.get("pnl_usd", math.nan))
+        pnl_display = f"${pnl_txt}" if pnl_txt != "n/a" else "n/a"
+        lines.append(f"{i}. [{src}] {x['ticker']} ({x['side']}): Exit {x['reason']}. REDD {x['redd']:+.2%}, PnL {pnl_display}, Age {x['age']}d, ExitPx {x['price']:.2f}.")
     if raw["recent_exits"]: lines.append("")
-
-    lines.append("HoneyDew Core")
-    lines.append(f"LONG: {', '.join(raw['core_long'])}")
-    lines.append(f"SHORT: {', '.join(raw['core_short'])}\n")
 
     lines.append("Market Sentiment")
     lines.append(f"Market posture is {raw['regime']} (Score {raw['regime_score']:.1f}). {raw['regime_narrative']}")
@@ -772,6 +926,7 @@ def main():
         # Render line-by-line, upgrading key sections and signal lines.
         i = 0
         section_open = False
+        current_section = ""
         while i < len(lines):
             line = lines[i].rstrip("\n")
             if not line.strip():
@@ -782,7 +937,7 @@ def main():
             stripped = line.strip()
             if stripped in {"Executive Summary:", "HoneyDew & LeapFrog Active Signals", "LeapFrog Watchlist (Pending Confirmation)", "HoneyDew Sniper Recent Exits (72h)", "HoneyDew Sniper Candidates", "HoneyDew Core", "Market Sentiment"}:
                 # Close any previous section when starting a new top-level area
-                if stripped in {"Executive Summary:", "HoneyDew & LeapFrog Active Signals", "LeapFrog Watchlist (Pending Confirmation)", "HoneyDew Sniper Recent Exits (72h)", "HoneyDew Core"}:
+                if stripped in {"Executive Summary:", "HoneyDew & LeapFrog Active Signals", "LeapFrog Watchlist (Pending Confirmation)", "HoneyDew Sniper Recent Exits (72h)", "HoneyDew Core", "Market Sentiment"}:
                     if section_open:
                         out.append("</section>")
                         section_open = False
@@ -791,30 +946,36 @@ def main():
                     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
                     out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Executive Summary</h2>")
                     section_open = True
+                    current_section = "executive"
                 elif stripped == "HoneyDew & LeapFrog Active Signals":
                     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
                     out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Active Signals</h2>")
                     section_open = True
+                    current_section = "active"
                 elif stripped == "LeapFrog Watchlist (Pending Confirmation)":
                     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
                     out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Watchlist (Pending Confirmation)</h2>")
                     out.append("<h3 style='margin:6px 0 4px 0;font-size:12px;font-weight:700;color:#334155;'>LeapFrog</h3>")
                     section_open = True
+                    current_section = "watchlist"
                 elif stripped == "HoneyDew Sniper Recent Exits (72h)":
                     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
                     out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Recent Exits</h2>")
                     section_open = True
+                    current_section = "exits"
                 elif stripped == "HoneyDew Core":
                     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
                     out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Additional Information</h2>")
                     out.append("<h3 style='margin:6px 0 4px 0;font-size:12px;font-weight:700;color:#334155;'>HoneyDew Core</h3>")
                     section_open = True
+                    current_section = "additional"
                 elif stripped == "HoneyDew Sniper Candidates":
                     # Attach HoneyDew Sniper under the existing Watchlist card when possible.
                     if not section_open:
                         out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
                         out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Watchlist (Pending Confirmation)</h2>")
                         section_open = True
+                    current_section = "watchlist"
                     out.append("<h3 style='margin:10px 0 4px 0;font-size:12px;font-weight:700;color:#334155;'>HoneyDew Sniper</h3>")
                 elif stripped == "Market Sentiment":
                     # Market Sentiment is a subsection under Additional information
@@ -822,6 +983,7 @@ def main():
                         out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
                         out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>Additional Information</h2>")
                         section_open = True
+                    current_section = "additional"
                     out.append("<h3 style='margin:10px 0 4px 0;font-size:12px;font-weight:700;color:#334155;'>Market Sentiment</h3>")
 
                 i += 1
@@ -834,6 +996,17 @@ def main():
                 tkr = esc(m.group("tkr"))
                 side = m.group("side")
                 rest = esc(m.group("rest"))
+                if current_section == "exits":
+                    out.append("<div style='padding:8px 0;border-bottom:1px solid #edf2f7;'>")
+                    out.append("<div style='display:flex;align-items:center;gap:10px;flex-wrap:wrap;'>")
+                    out.append(f"<div style='font-weight:900;font-size:12px;letter-spacing:0.2px;'><b>{tkr}</b></div>")
+                    out.append(badge(side))
+                    out.append(f"<div style='color:#666;font-size:12px;'>Source: {src}</div>")
+                    out.append("</div>")
+                    out.append(f"<div style='margin-top:4px;color:#111;font-size:12px;'>{rest}</div>")
+                    out.append("</div>")
+                    i += 1
+                    continue
                 out.append("<div style='background:#ffffff;border:1px solid #e6e6e6;border-radius:10px;padding:12px;margin:10px 0;'>")
                 out.append(f"<div style='display:flex;align-items:center;gap:10px;flex-wrap:wrap;'>")
                 out.append(f"<div style='font-weight:900;font-size:12px;letter-spacing:0.2px;'><b>{tkr}</b></div>")
@@ -900,13 +1073,16 @@ def main():
                 tkr = esc(m2.group("tkr"))
                 side = m2.group("side")
                 rest = esc(m2.group("rest"))
-                out.append("<div style='background:#ffffff;border:1px dashed #d9d9d9;border-radius:10px;padding:12px;margin:10px 0;'>")
+                if current_section == "watchlist":
+                    out.append("<div style='padding:8px 0;border-bottom:1px solid #edf2f7;'>")
+                else:
+                    out.append("<div style='background:#ffffff;border:1px dashed #d9d9d9;border-radius:10px;padding:12px;margin:10px 0;'>")
                 out.append(f"<div style='display:flex;align-items:center;gap:10px;flex-wrap:wrap;'>")
                 out.append(f"<div style='font-weight:900;font-size:12px;letter-spacing:0.2px;'><b>{tkr}</b></div>")
                 out.append(badge(side))
                 out.append(f"<div style='color:#666;font-size:12px;'>Watchlist</div>")
                 out.append("</div>")
-                out.append(f"<div style='margin-top:8px;color:#111;font-size:12px;'>{rest}</div>")
+                out.append(f"<div style='margin-top:4px;color:#111;font-size:12px;'>{rest}</div>")
 
                 details = []
                 j = i + 1

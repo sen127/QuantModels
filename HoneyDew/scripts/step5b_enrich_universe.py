@@ -422,7 +422,8 @@ def _db_latest_meta_by_ticker(tickers: List[str], asof_date: str) -> Dict[str, D
     """
     try:
         df = query_postgres_df_readonly(q, [list(tickers), str(asof_date)])
-    except Exception:
+    except Exception as e:
+        print(f"WARN: _db_latest_meta_by_ticker query failed: {e}", file=sys.stderr)
         return {}
     out: Dict[str, Dict[str, Any]] = {}
     if df is None or df.empty:
@@ -436,7 +437,10 @@ def _db_latest_meta_by_ticker(tickers: List[str], asof_date: str) -> Dict[str, D
 
 
 def _db_exact_meta_by_pair(pairs: List[Tuple[str, str]]) -> Dict[Tuple[str, str], Dict[str, Any]]:
-    """Fetch exact snapshot rows by (ticker, signal_date)."""
+    """
+    Fetch historical snapshot rows by (ticker, signal_date), using the latest
+    available overview snapshot on or before the signal_date.
+    """
     if not pairs or not postgres_available():
         return {}
     clean: List[Tuple[str, str]] = []
@@ -454,49 +458,69 @@ def _db_exact_meta_by_pair(pairs: List[Tuple[str, str]]) -> Dict[Tuple[str, str]
     if not clean:
         return {}
 
-    values_sql = ", ".join(["(%s::text, %s::date)"] * len(clean))
-    params: List[Any] = []
-    for sym, ds in clean:
-        params.extend([sym, ds])
-    q = f"""
-    WITH req(ticker, signal_date) AS (
-      VALUES {values_sql}
-    )
-    SELECT
-      req.ticker::text AS req_ticker,
-      req.signal_date::date AS req_signal_date,
-      o.ticker::text AS ticker,
-      o.asof_date::date AS asof_date,
-      o."MarketCapitalization"::text AS market_cap_raw,
-      o."SharesFloat"::text AS shares_float_raw,
-      o."SharesOutstanding"::text AS shares_outstanding_raw,
-      o."Beta"::text AS beta_raw,
-      o."PercentInsiders"::text AS pct_insiders_raw,
-      o."PercentInstitutions"::text AS pct_institutions_raw,
-      NULL::text AS short_pct_float_raw,
-      NULL::text AS short_ratio_raw
-    FROM req
-    LEFT JOIN public.av_company_overview_daily o
-      ON o.ticker = req.ticker
-     AND o.asof_date = req.signal_date
-    """
-    try:
-        df = query_postgres_df_readonly(q, params)
-    except Exception:
-        return {}
     out: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    if df is None or df.empty:
-        return out
-    for _, r in df.iterrows():
-        req_sym = normalize_ticker(r.get("req_ticker"))
-        req_date = normalize_signal_date(r.get("req_signal_date"))
-        if not req_sym or not req_date:
+    # Avoid giant VALUES clauses/parameter lists; query in chunks.
+    batch_size = 400
+    for i in range(0, len(clean), batch_size):
+        batch = clean[i : i + batch_size]
+        values_sql = ", ".join(["(%s::text, %s::date)"] * len(batch))
+        params: List[Any] = []
+        for sym, ds in batch:
+            params.extend([sym, ds])
+        q = f"""
+        WITH req(ticker, signal_date) AS (
+          VALUES {values_sql}
+        )
+        SELECT
+          req.ticker::text AS req_ticker,
+          req.signal_date::date AS req_signal_date,
+          o.ticker::text AS ticker,
+          o.asof_date::date AS asof_date,
+          o."MarketCapitalization"::text AS market_cap_raw,
+          o."SharesFloat"::text AS shares_float_raw,
+          o."SharesOutstanding"::text AS shares_outstanding_raw,
+          o."Beta"::text AS beta_raw,
+          o."PercentInsiders"::text AS pct_insiders_raw,
+          o."PercentInstitutions"::text AS pct_institutions_raw,
+          NULL::text AS short_pct_float_raw,
+          NULL::text AS short_ratio_raw
+        FROM req
+        LEFT JOIN LATERAL (
+          SELECT *
+          FROM public.av_company_overview_daily o
+          WHERE o.ticker = req.ticker
+            AND o.asof_date <= req.signal_date
+          ORDER BY o.asof_date DESC, o.pulled_at DESC NULLS LAST
+          LIMIT 1
+        ) o ON TRUE
+        """
+        try:
+            df = query_postgres_df_readonly(q, params)
+        except Exception as e:
+            print(
+                f"WARN: _db_exact_meta_by_pair batch query failed at chunk {i//batch_size + 1} "
+                f"({len(batch)} pairs): {e}",
+                file=sys.stderr,
+            )
             continue
-        ticker = normalize_ticker(r.get("ticker"))
-        if not ticker:
+        if df is None or df.empty:
             continue
-        out[(req_sym, req_date)] = _to_meta_from_db_row(r.to_dict(), req_sym)
+        for _, r in df.iterrows():
+            req_sym = normalize_ticker(r.get("req_ticker"))
+            req_date = normalize_signal_date(r.get("req_signal_date"))
+            if not req_sym or not req_date:
+                continue
+            ticker = normalize_ticker(r.get("ticker"))
+            if not ticker:
+                continue
+            out[(req_sym, req_date)] = _to_meta_from_db_row(r.to_dict(), req_sym)
     return out
+
+
+def _is_missing_series(s: pd.Series) -> pd.Series:
+    if s.dtype == object:
+        return s.isna() | (s.astype(str).str.strip() == "")
+    return s.isna()
 
 
 def _merge_meta_prefer_first(primary: Dict[str, Any], secondary: Dict[str, Any]) -> Dict[str, Any]:
@@ -696,6 +720,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--out-parquet",
         default=default_out_parquet,
         help=f"Output Parquet file (default: {default_out_parquet}).",
+    )
+    ap.add_argument(
+        "--out-active-parquet",
+        default=str(ROOT_DIR / "HoneyDew" / "data" / "signals" / "step5b_enriched_recent30d.parquet"),
+        help="Optional recent-window output parquet path (default: HoneyDew/data/signals/step5b_enriched_recent30d.parquet).",
+    )
+    ap.add_argument(
+        "--active-days",
+        type=int,
+        default=30,
+        help="Rows with signal_date >= (UTC today - active_days) are written to --out-active-parquet.",
     )
     ap.add_argument(
         "--asof-date",
@@ -982,6 +1017,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
     )
     historical_meta_map = _db_exact_meta_by_pair(historical_pairs)
+    historical_lookup_unavailable = bool(historical_pairs) and (len(historical_meta_map) == 0)
+    if historical_lookup_unavailable:
+        print(
+            "WARN: Historical DB enrichment lookup returned 0 rows for historical candidates. "
+            "This usually means DB access is unavailable (or query window mismatch). "
+            "Keeping existing values where possible.",
+            file=sys.stderr,
+        )
 
     # Current rows: cache -> DB -> vendor.
     current_syms = (
@@ -1097,7 +1140,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif bool(r.get("_is_historical")):
             meta = historical_meta_map.get((sym, sdate), {})
             if not meta:
-                enrich_status = "missing_historical_exact_snapshot"
+                enrich_status = (
+                    "historical_lookup_unavailable"
+                    if historical_lookup_unavailable
+                    else "missing_historical_exact_snapshot"
+                )
         else:
             meta = current_meta_by_sym.get(sym, {})
             enrich_status = current_status_by_sym.get(sym, "ok")
@@ -1140,6 +1187,55 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if "step5b_run_ts" not in out_new.columns:
         out_new["step5b_run_ts"] = step5b_run_ts
+
+    # Protect against degradation: if this run cannot enrich a row, retain any prior
+    # non-null enrichment values/status from existing parquet for that same signal_key.
+    if existing is not None and len(existing) > 0 and "signal_key" in existing.columns:
+        ex = existing.set_index("signal_key", drop=False)
+        cur_keys = out_new["signal_key"].astype(str)
+        common_mask = cur_keys.isin(ex.index.astype(str))
+        if common_mask.any():
+            common_idx = out_new.index[common_mask]
+            ex_slice = ex.loc[cur_keys.loc[common_idx].astype(str)]
+
+            carry_cols = [
+                "yahoo_symbol",
+                "insider_hold_pct",
+                "inst_hold_pct",
+                "combined_hold_pct",
+                "float_shares",
+                "beta",
+                "short_pct_float",
+                "short_ratio",
+                "market_cap",
+                "meta_error",
+                "meta_fetched_at",
+                "enrich_source",
+                "enrich_status",
+            ]
+            for c in carry_cols:
+                if c not in out_new.columns or c not in ex_slice.columns:
+                    continue
+                new_missing = _is_missing_series(out_new.loc[common_idx, c])
+                if new_missing.any():
+                    repl = ex_slice.loc[new_missing.values, c]
+                    out_new.loc[common_idx[new_missing], c] = repl.values
+
+            # Keep prior successful status when this run produced a known failure status.
+            if "enrich_status" in out_new.columns and "enrich_status" in ex_slice.columns:
+                fail_statuses = {
+                    "missing_historical_exact_snapshot",
+                    "historical_lookup_unavailable",
+                    "no_source_data",
+                    "db_only_no_match",
+                }
+                new_status = out_new.loc[common_idx, "enrich_status"].astype(str).str.strip()
+                old_status = ex_slice["enrich_status"].astype(str).str.strip()
+                keep_old_ok = new_status.isin(fail_statuses) & old_status.eq("ok")
+                if keep_old_ok.any():
+                    for c in carry_cols:
+                        if c in out_new.columns and c in ex_slice.columns:
+                            out_new.loc[common_idx[keep_old_ok], c] = ex_slice.loc[keep_old_ok.values, c].values
 
     try:
         _ensure_unique_signal_key(out_new, "New enriched rows")
@@ -1229,6 +1325,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as e:
         print(f"ERROR: Failed to write output parquet: {e}", file=sys.stderr)
         return 9
+
+    # Also write recent-window active parquet for downstream consumers.
+    out_active_path = str(getattr(args, "out_active_parquet", "") or "").strip()
+    if out_active_path:
+        try:
+            active_days = max(1, int(getattr(args, "active_days", 30)))
+            recent_cutoff = (datetime.now(timezone.utc) - timedelta(days=active_days)).date()
+            if "signal_date" in out_all.columns:
+                sd = pd.to_datetime(out_all["signal_date"], errors="coerce").dt.date
+                out_active = out_all.loc[sd >= recent_cutoff].copy()
+            else:
+                out_active = out_all.copy()
+            out_active.to_parquet(out_active_path, index=False)
+        except Exception as e:
+            print(f"WARN: Failed to write active parquet {out_active_path}: {e}", file=sys.stderr)
 
     if args.verbose:
         print(f"Wrote {len(out_all)} total rows to {args.out_parquet}")
