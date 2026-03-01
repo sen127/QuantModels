@@ -259,15 +259,17 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       --lookback 12 \
       --min-history 8 \
       --input-weeks 26 \
-      --z-threshold 2.3 \
-      --percentile-threshold 0.94 \
+      --z-threshold 2.0 \
+      --percentile-threshold 0.90 \
       --min-venues 4 \
       --min-weekly-shares 250000 \
       --std-floor-abs 1000 \
       --std-floor-frac 0.15 \
       --venue-alpha 0.35 \
-      --pct-anomaly-min-z 0.0 \
-      --min-insti-score 2.5 \
+      --pct-anomaly-min-z -999.0 \
+      --min-insti-score 0.0 \
+      --quiet-pct-threshold 0.583 \
+      --quiet-pct-strict-threshold 0.417 \
       --verbose
     STEP1_T1="$(latest_file "$CORE_OUT_DIR" "step1_candidates_*_T1.csv")"
     record_tape "step01_candidates_T1" "$STEP1_T1" "$RUN_DATE"
@@ -283,15 +285,17 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       --lookback 12 \
       --min-history 8 \
       --input-weeks 26 \
-      --z-threshold 2.7 \
-      --percentile-threshold 0.96 \
+      --z-threshold 2.0 \
+      --percentile-threshold 0.90 \
       --min-venues 4 \
       --min-weekly-shares 150000 \
       --std-floor-abs 2000 \
       --std-floor-frac 0.20 \
       --venue-alpha 0.35 \
-      --pct-anomaly-min-z 0.0 \
-      --min-insti-score 2.0 \
+      --pct-anomaly-min-z -999.0 \
+      --min-insti-score 0.0 \
+      --quiet-pct-threshold 0.583 \
+      --quiet-pct-strict-threshold 0.417 \
       --verbose
     STEP1_T2="$(latest_file "$CORE_OUT_DIR" "step1_candidates_*_T2.csv")"
     record_tape "step01_candidates_T2" "$STEP1_T2" "$RUN_DATE"

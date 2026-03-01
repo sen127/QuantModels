@@ -621,15 +621,17 @@ def main():
                     "--lookback", "12",
                     "--min-history", "8",
                     "--input-weeks", "26",
-                    "--z-threshold", "2.3",
-                    "--percentile-threshold", "0.94",
+                    "--z-threshold", "2.0",
+                    "--percentile-threshold", "0.90",
                     "--min-venues", "4",
                     "--min-weekly-shares", "250000",
                     "--std-floor-abs", "1000",
                     "--std-floor-frac", "0.15",
                     "--venue-alpha", "0.35",
-                    "--pct-anomaly-min-z", "0.0",
-                    "--min-insti-score", "2.5",
+                    "--pct-anomaly-min-z", "-999.0",
+                    "--min-insti-score", "0.0",
+                    "--quiet-pct-threshold", "0.583",
+                    "--quiet-pct-strict-threshold", "0.417",
                 ]
             else:
                 args_s1 = [
@@ -639,15 +641,17 @@ def main():
                     "--lookback", "12",
                     "--min-history", "8",
                     "--input-weeks", "26",
-                    "--z-threshold", "2.7",
-                    "--percentile-threshold", "0.96",
+                    "--z-threshold", "2.0",
+                    "--percentile-threshold", "0.90",
                     "--min-venues", "4",
                     "--min-weekly-shares", "150000",
                     "--std-floor-abs", "2000",
                     "--std-floor-frac", "0.20",
                     "--venue-alpha", "0.35",
-                    "--pct-anomaly-min-z", "0.0",
-                    "--min-insti-score", "2.0",
+                    "--pct-anomaly-min-z", "-999.0",
+                    "--min-insti-score", "0.0",
+                    "--quiet-pct-threshold", "0.583",
+                    "--quiet-pct-strict-threshold", "0.417",
                 ]
             if not s1_expected.exists() or args.force_step1:
                 if not run_step("step1_ats_anomaly.py", args_s1, show_step_output=args.show_step_output):

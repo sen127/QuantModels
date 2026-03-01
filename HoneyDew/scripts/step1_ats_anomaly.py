@@ -70,6 +70,8 @@ class Params:
     input_weeks: int
     min_insti_score: float
     pct_anomaly_min_z: float
+    quiet_pct_threshold: float
+    quiet_pct_strict_threshold: float
 
 
 def _log(msg: str, verbose: bool) -> None:
@@ -352,16 +354,15 @@ def score_and_filter(latest_week: pd.Timestamp, stats: pd.DataFrame, p: Params) 
     cur = cur[cur["venue_count"] >= p.min_venues]
     cur = cur[cur["ats_weekly_shares"] >= p.min_weekly_shares]
 
+    # Keep anomaly flags for diagnostics only (no hard gate here).
     cur["is_z_anomaly"] = cur["z_score"].ge(p.z_threshold)
     cur["is_pct_anomaly"] = cur["percentile"].ge(p.pct_threshold)
-    cur = cur[cur["is_z_anomaly"] | cur["is_pct_anomaly"]]
-    # If a row passes only by percentile (not z), require a minimum z-score direction.
-    only_pct = cur["is_pct_anomaly"] & ~cur["is_z_anomaly"]
-    if float(p.pct_anomaly_min_z) > -999.0:
-        cur = cur[~only_pct | (cur["z_score"] >= float(p.pct_anomaly_min_z))]
 
     z = cur["z_score"].replace([np.inf, -np.inf], np.nan).fillna(0.0)
     pct = cur["percentile"].fillna(0.0)
+    cur["ats_quiet_ok"] = pct.lt(float(p.quiet_pct_threshold))
+    cur["ats_quiet_strict"] = pct.lt(float(p.quiet_pct_strict_threshold))
+    cur["ats_low_z"] = z.le(0.0)
 
     # Venue-weighted institutional score.
     # Keeps `signal_strength` for backward compatibility.
@@ -391,6 +392,9 @@ def score_and_filter(latest_week: pd.Timestamp, stats: pd.DataFrame, p: Params) 
             "percentile",
             "is_z_anomaly",
             "is_pct_anomaly",
+            "ats_quiet_ok",
+            "ats_quiet_strict",
+            "ats_low_z",
             "insti_score",
             "signal_strength",
         ]
@@ -421,8 +425,13 @@ def parse_args() -> argparse.Namespace:
 
     ap.add_argument("--lookback", type=int, default=12)
     ap.add_argument("--min-history", type=int, default=6)
-    ap.add_argument("--z-threshold", type=float, default=2.0)
-    ap.add_argument("--percentile-threshold", type=float, default=0.90)
+    ap.add_argument("--z-threshold", type=float, default=2.0, help="Diagnostic flag only: z_score >= threshold marks is_z_anomaly.")
+    ap.add_argument(
+        "--percentile-threshold",
+        type=float,
+        default=0.90,
+        help="Diagnostic flag only: percentile >= threshold marks is_pct_anomaly.",
+    )
 
     ap.add_argument("--min-venues", type=int, default=3)
     ap.add_argument("--min-weekly-shares", type=float, default=50_000)
@@ -478,7 +487,19 @@ def parse_args() -> argparse.Namespace:
         "--pct-anomaly-min-z",
         type=float,
         default=-999.0,
-        help="If a row passes only by percentile (not z), require z_score >= this value.",
+        help="Deprecated: Step1 no longer hard-gates anomaly rows. Kept for CLI compatibility.",
+    )
+    ap.add_argument(
+        "--quiet-pct-threshold",
+        type=float,
+        default=0.583,
+        help="Quiet ATS primary threshold. Output flag: ats_quiet_ok = percentile < threshold.",
+    )
+    ap.add_argument(
+        "--quiet-pct-strict-threshold",
+        type=float,
+        default=0.417,
+        help="Quiet ATS strict threshold. Output flag: ats_quiet_strict = percentile < threshold.",
     )
     return ap.parse_args()
 
@@ -500,6 +521,8 @@ def main() -> int:
         input_weeks=int(args.input_weeks),
         min_insti_score=float(getattr(args, "min_insti_score", 0.0)),
         pct_anomaly_min_z=float(getattr(args, "pct_anomaly_min_z", -999.0)),
+        quiet_pct_threshold=float(getattr(args, "quiet_pct_threshold", 0.583)),
+        quiet_pct_strict_threshold=float(getattr(args, "quiet_pct_strict_threshold", 0.417)),
     )
 
     ats_dir = Path(args.ats_dir).expanduser().resolve() if str(args.ats_dir).strip() else None
