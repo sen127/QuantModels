@@ -315,7 +315,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --workers 5 \
         --min-adv-usd 3000000 \
         --min-atr-pct 0.012 \
-        --max-atr-pct 0.07 \
+        --max-atr-pct 0.08 \
         --min-vol-persist 0.50 \
         --min-capability 0.25 \
         --verbose

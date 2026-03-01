@@ -678,7 +678,7 @@ def main():
         if tier_mode == "T1":
             min_adv_usd = "3000000"
             min_atr_pct = "0.012"
-            max_atr_pct = "0.07"
+            max_atr_pct = "0.08"
             min_vol_persist = "0.50"
         else:
             min_adv_usd = "1500000"
