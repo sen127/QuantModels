@@ -87,6 +87,18 @@ NO_REPEAT_ANALYSIS_COLS = [
 ] + [
     f"gate_legacy_long_norepeat_{w}d_pass" for w in NO_REPEAT_WINDOWS_DAYS
 ]
+TREND_GUARDRAIL_COLS = [
+    "step05__sma20_dist",
+    "step05__sma50_dist",
+    "step05__sma200_dist",
+    "step05__sma50_vs_200",
+    "step05__dd_52w",
+    "step05__sma200_slope_20d",
+    "step05__is_clear_downtrend",
+    "step05__is_strong_downtrend",
+    "step05__is_clear_uptrend",
+    "step05__is_strong_uptrend",
+]
 
 def get_default_parameters():
     """
@@ -1093,6 +1105,16 @@ def _score_long_quality_prob(
             "step05__quality_score",
             "long_quality_slope_dual_confirm",
             "long_quality_rule_score",
+            "step05__sma20_dist",
+            "step05__sma50_dist",
+            "step05__sma200_dist",
+            "step05__sma50_vs_200",
+            "step05__dd_52w",
+            "step05__sma200_slope_20d",
+            "step05__is_clear_downtrend",
+            "step05__is_strong_downtrend",
+            "step05__is_clear_uptrend",
+            "step05__is_strong_uptrend",
         ]
         categorical_candidates = [
             "step05__lane",
@@ -1139,6 +1161,16 @@ def _score_long_quality_prob(
             "price_vs_52w_low",
             "sma_ready_200",
             "gate_ret60_ret20_ok",
+            "step05__sma20_dist",
+            "step05__sma50_dist",
+            "step05__sma200_dist",
+            "step05__sma50_vs_200",
+            "step05__dd_52w",
+            "step05__sma200_slope_20d",
+            "step05__is_clear_downtrend",
+            "step05__is_strong_downtrend",
+            "step05__is_clear_uptrend",
+            "step05__is_strong_uptrend",
         ]
         categorical_candidates = [
             "step05__lane",
@@ -1470,6 +1502,9 @@ def main():
         for c in NO_REPEAT_ANALYSIS_COLS:
             if c not in header_cols:
                 header_cols.append(c)
+        for c in TREND_GUARDRAIL_COLS:
+            if c not in header_cols:
+                header_cols.append(c)
         pd.DataFrame(columns=header_cols).to_csv(output_csv_path, index=False)
         print(f"Wrote empty CSV with header to {output_csv_path}")
         return
@@ -1570,6 +1605,9 @@ def main():
         if c not in schema_cols:
             schema_cols.append(c)
     for c in NO_REPEAT_ANALYSIS_COLS:
+        if c not in schema_cols:
+            schema_cols.append(c)
+    for c in TREND_GUARDRAIL_COLS:
         if c not in schema_cols:
             schema_cols.append(c)
     for c in all_step_out_cols:

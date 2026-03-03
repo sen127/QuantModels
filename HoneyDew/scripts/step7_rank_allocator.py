@@ -381,6 +381,16 @@ def load_step5(p: Params) -> pd.DataFrame:
         df["is_peak_bull"] = ((df["market_regime"] == "BULL") & (df["market_regime_score"] >= 90)).astype(int)
     df["is_peak_bull"] = pd.to_numeric(df["is_peak_bull"], errors="coerce").fillna(0).astype(int)
 
+    # Trend guardrail fields from Step5 (fallback-safe for older files).
+    for c in ["sma20_dist", "sma50_dist", "sma200_dist", "sma50_vs_200", "dd_52w", "sma200_slope_20d"]:
+        if c not in df.columns:
+            df[c] = np.nan
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    for c in ["is_clear_downtrend", "is_strong_downtrend", "is_clear_uptrend", "is_strong_uptrend"]:
+        if c not in df.columns:
+            df[c] = 0
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0).astype(int)
+
     for c in ["sector", "gics_sector", "industry"]:
         if c not in df.columns:
             df[c] = ""
@@ -677,9 +687,12 @@ def policy_gate_check(row: pd.Series, side: str) -> Tuple[int, str]:
     signal_class = str(row.get("signal_class", "")).upper().strip()
     book = str(row.get("book", "")).upper().strip()
     regime = _effective_regime(row)
+    entry_regime = str(row.get("entry_regime", "")).upper().strip()
     lane = str(row.get("lane_norm", "")).upper().strip() or str(row.get("lane", "")).upper().strip()
     quality_score = _safe_float(row.get("quality_score"), default=np.nan)
     short_allowed = int(pd.to_numeric(row.get("short_allowed"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("short_allowed"), errors="coerce")) else 0
+    is_clear_downtrend = int(pd.to_numeric(row.get("is_clear_downtrend"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_clear_downtrend"), errors="coerce")) else 0
+    is_strong_uptrend = int(pd.to_numeric(row.get("is_strong_uptrend"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_strong_uptrend"), errors="coerce")) else 0
 
     # Watch-only rows never become executable orders.
     if book == "WATCH":
@@ -693,6 +706,8 @@ def policy_gate_check(row: pd.Series, side: str) -> Tuple[int, str]:
             return 0, "short_policy_block"
         if signal_class != "SHORT_PREMIUM":
             return 0, "short_non_premium"
+        if is_strong_uptrend == 1:
+            return 0, "short_strong_uptrend"
         if regime != "BULL":
             return 0, "short_regime_not_bull"
         if lane and lane != "MID":
@@ -700,6 +715,11 @@ def policy_gate_check(row: pd.Series, side: str) -> Tuple[int, str]:
     elif side == "LONG":
         if np.isfinite(quality_score) and quality_score <= 2:
             return 0, "quality_le_2"
+        # Trend guardrail contract:
+        # Downtrend flags constrain trend-following/breakout longs only.
+        # Latent/reversal longs are allowed to pass.
+        if entry_regime == "BREAKOUT" and is_clear_downtrend == 1:
+            return 0, "trend_long_clear_downtrend"
         if signal_class in {"LONG_ELITE", "SKIP_TIER_A", "SKIP_TIER_B", "SKIP_TIER_C"}:
             if lane and lane != "B_LATENT":
                 return 0, "precision_lane_not_b_latent"
@@ -843,6 +863,10 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
                 "rr_expected": float(rr_expected) if np.isfinite(rr_expected) else np.nan,
                 "rr_final": float(rr_final) if np.isfinite(rr_final) else np.nan,
                 "short_allowed": int(pd.to_numeric(row.get("short_allowed"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("short_allowed"), errors="coerce")) else 0,
+                "is_clear_downtrend": int(pd.to_numeric(row.get("is_clear_downtrend"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_clear_downtrend"), errors="coerce")) else 0,
+                "is_strong_downtrend": int(pd.to_numeric(row.get("is_strong_downtrend"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_strong_downtrend"), errors="coerce")) else 0,
+                "is_clear_uptrend": int(pd.to_numeric(row.get("is_clear_uptrend"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_clear_uptrend"), errors="coerce")) else 0,
+                "is_strong_uptrend": int(pd.to_numeric(row.get("is_strong_uptrend"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_strong_uptrend"), errors="coerce")) else 0,
                 "readiness_pass": int(gate_pass),
                 "readiness_fail_reason": str(blocked_reason),
                 "policy_pass": int(policy_pass),

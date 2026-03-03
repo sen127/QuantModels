@@ -999,6 +999,137 @@ def acceptance_ok(closes: np.ndarray, level: float, side: str, k: int) -> bool:
 
 
 VWAP_ACCEPT_TOL_PCT = 0.03
+TREND_CLEAR_DOWNTREND_DD_MAX = -0.35
+TREND_CLEAR_DOWNTREND_SLOPE_MAX = -0.0005
+TREND_STRONG_DOWNTREND_SLOPE_MAX = -0.0010
+TREND_CLEAR_UPTREND_DD_MIN = -0.25
+TREND_STRONG_UPTREND_DD_MIN = -0.15
+TREND_STRONG_UPTREND_SMA50_DIST_MIN = 0.03
+TREND_STRONG_UPTREND_SMA200_DIST_MIN = 0.05
+TREND_STRONG_UPTREND_SMA50_VS_200_MIN = 0.03
+TREND_STRONG_UPTREND_SLOPE_MIN = 0.0010
+
+
+def _safe_div(num: Any, den: Any) -> float:
+    try:
+        a = float(num)
+        b = float(den)
+        if (not np.isfinite(a)) or (not np.isfinite(b)) or b == 0.0:
+            return float("nan")
+        out = a / b
+        return float(out) if np.isfinite(out) else float("nan")
+    except Exception:
+        return float("nan")
+
+
+def compute_trend_guardrail_features(df: pd.DataFrame) -> Dict[str, Any]:
+    """Compute trend guardrail metrics and tags using as-of OHLCV only."""
+    out: Dict[str, Any] = {
+        "sma20_dist": np.nan,
+        "sma50_dist": np.nan,
+        "sma200_dist": np.nan,
+        "sma50_vs_200": np.nan,
+        "dd_52w": np.nan,
+        "sma200_slope_20d": np.nan,
+        "is_clear_downtrend": 0,
+        "is_strong_downtrend": 0,
+        "is_clear_uptrend": 0,
+        "is_strong_uptrend": 0,
+    }
+    if df is None or len(df) == 0:
+        return out
+
+    d = df.copy().sort_values("date")
+    close = pd.to_numeric(d.get("close"), errors="coerce")
+    high = pd.to_numeric(d.get("high"), errors="coerce")
+    if close is None or close.empty:
+        return out
+
+    sma20_s = close.rolling(20, min_periods=20).mean()
+    sma50_s = close.rolling(50, min_periods=50).mean()
+    sma200_s = close.rolling(200, min_periods=200).mean()
+
+    last_close = _num_or_nan(close.iloc[-1])
+    sma20 = _num_or_nan(sma20_s.iloc[-1]) if len(sma20_s) else float("nan")
+    sma50 = _num_or_nan(sma50_s.iloc[-1]) if len(sma50_s) else float("nan")
+    sma200 = _num_or_nan(sma200_s.iloc[-1]) if len(sma200_s) else float("nan")
+
+    # 52-week high from highs, as-of only.
+    if high is not None and len(high) > 0:
+        high_52w_s = high.rolling(252, min_periods=252).max()
+        high_52w = _num_or_nan(high_52w_s.iloc[-1]) if len(high_52w_s) else float("nan")
+    else:
+        high_52w = float("nan")
+
+    sma200_t = sma200
+    sma200_t20 = _num_or_nan(sma200_s.shift(20).iloc[-1]) if len(sma200_s) else float("nan")
+    raw_slope_20d = _safe_div(sma200_t, sma200_t20) - 1.0 if np.isfinite(_safe_div(sma200_t, sma200_t20)) else float("nan")
+    sma200_slope_20d = _safe_div(raw_slope_20d, 20.0)
+
+    sma20_dist = _safe_div(last_close, sma20) - 1.0 if np.isfinite(_safe_div(last_close, sma20)) else float("nan")
+    sma50_dist = _safe_div(last_close, sma50) - 1.0 if np.isfinite(_safe_div(last_close, sma50)) else float("nan")
+    sma200_dist = _safe_div(last_close, sma200) - 1.0 if np.isfinite(_safe_div(last_close, sma200)) else float("nan")
+    sma50_vs_200 = _safe_div(sma50, sma200) - 1.0 if np.isfinite(_safe_div(sma50, sma200)) else float("nan")
+    dd_52w = _safe_div(last_close, high_52w) - 1.0 if np.isfinite(_safe_div(last_close, high_52w)) else float("nan")
+
+    finite_slope = bool(np.isfinite(sma200_slope_20d))
+
+    is_clear_downtrend = bool(
+        finite_slope
+        and np.isfinite(sma50_dist)
+        and np.isfinite(sma200_dist)
+        and np.isfinite(sma50_vs_200)
+        and np.isfinite(dd_52w)
+        and (sma50_dist < 0.0)
+        and (sma200_dist < 0.0)
+        and (sma50_vs_200 < 0.0)
+        and (dd_52w <= float(TREND_CLEAR_DOWNTREND_DD_MAX))
+        and (sma200_slope_20d <= float(TREND_CLEAR_DOWNTREND_SLOPE_MAX))
+    )
+    is_strong_downtrend = bool(
+        is_clear_downtrend and (sma200_slope_20d <= float(TREND_STRONG_DOWNTREND_SLOPE_MAX))
+    )
+
+    is_clear_uptrend = bool(
+        finite_slope
+        and np.isfinite(sma50_dist)
+        and np.isfinite(sma200_dist)
+        and np.isfinite(sma50_vs_200)
+        and np.isfinite(dd_52w)
+        and (sma50_dist > 0.0)
+        and (sma200_dist > 0.0)
+        and (sma50_vs_200 > 0.0)
+        and (dd_52w >= float(TREND_CLEAR_UPTREND_DD_MIN))
+        and (sma200_slope_20d > 0.0)
+    )
+    is_strong_uptrend = bool(
+        finite_slope
+        and np.isfinite(sma50_dist)
+        and np.isfinite(sma200_dist)
+        and np.isfinite(sma50_vs_200)
+        and np.isfinite(dd_52w)
+        and (sma50_dist > float(TREND_STRONG_UPTREND_SMA50_DIST_MIN))
+        and (sma200_dist > float(TREND_STRONG_UPTREND_SMA200_DIST_MIN))
+        and (sma50_vs_200 > float(TREND_STRONG_UPTREND_SMA50_VS_200_MIN))
+        and (dd_52w >= float(TREND_STRONG_UPTREND_DD_MIN))
+        and (sma200_slope_20d > float(TREND_STRONG_UPTREND_SLOPE_MIN))
+    )
+
+    out.update(
+        {
+            "sma20_dist": float(sma20_dist) if np.isfinite(sma20_dist) else np.nan,
+            "sma50_dist": float(sma50_dist) if np.isfinite(sma50_dist) else np.nan,
+            "sma200_dist": float(sma200_dist) if np.isfinite(sma200_dist) else np.nan,
+            "sma50_vs_200": float(sma50_vs_200) if np.isfinite(sma50_vs_200) else np.nan,
+            "dd_52w": float(dd_52w) if np.isfinite(dd_52w) else np.nan,
+            "sma200_slope_20d": float(sma200_slope_20d) if np.isfinite(sma200_slope_20d) else np.nan,
+            "is_clear_downtrend": int(is_clear_downtrend),
+            "is_strong_downtrend": int(is_strong_downtrend),
+            "is_clear_uptrend": int(is_clear_uptrend),
+            "is_strong_uptrend": int(is_strong_uptrend),
+        }
+    )
+    return out
 
 
 def _normalize_bias_label(val: Any) -> str:
@@ -1695,6 +1826,7 @@ def compute_entry_features_breakout(df: pd.DataFrame, p: Params, meta: Dict[str,
     last_row = d.iloc[-1]
     last_close = float(last_row["close"])
     last_vol = float(last_row["volume"])
+    trend_feats = compute_trend_guardrail_features(d)
 
     range_pct = float((range_high - range_low) / last_close) if last_close != 0 else np.nan
 
@@ -2092,6 +2224,7 @@ def compute_entry_features_breakout(df: pd.DataFrame, p: Params, meta: Dict[str,
         "watch_direction": watch_direction,
         "watch_signal": int(watch_signal),
         "why": ";".join(reasons) if reasons else "",
+        **trend_feats,
     }
 
 
@@ -2109,6 +2242,7 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
     last_row = d.iloc[-1]
     last_close = float(last_row["close"])
     last_vol = float(last_row["volume"])
+    trend_feats = compute_trend_guardrail_features(d)
 
     # Prefer anchoring to anomaly_week_end_date if provided, otherwise use recent window.
     # Wire anomaly_anchor_pre_bdays / anomaly_anchor_post_bdays into the anchor window.
@@ -2493,6 +2627,7 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
         "watch_direction": watch_direction,
         "watch_signal": int(watch_signal),
         "why": ";".join(reasons) if reasons else "",
+        **trend_feats,
     }
 
 
@@ -3377,6 +3512,7 @@ def main() -> int:
             df = apply_asof(df, p.asof_date)
             if df is None or len(df) == 0:
                 raise ValueError("No bars after applying --asof-date")
+            trend_meta = compute_trend_guardrail_features(df)
 
             # Carry Step 3 metadata forward (if present)
             urow = uni_meta.get(t, {})
@@ -3428,6 +3564,7 @@ def main() -> int:
                 pass
 
             base = {"ticker": t, "yahoo_symbol": sym}
+            base.update(trend_meta)
             base.update(
                 {
                     k: meta[k]
@@ -3708,6 +3845,16 @@ def main() -> int:
         ("ret60_strong", np.nan),
         ("volpersist_good", np.nan),
         ("volpersist_strong", np.nan),
+        ("sma20_dist", np.nan),
+        ("sma50_dist", np.nan),
+        ("sma200_dist", np.nan),
+        ("sma50_vs_200", np.nan),
+        ("dd_52w", np.nan),
+        ("sma200_slope_20d", np.nan),
+        ("is_clear_downtrend", 0),
+        ("is_strong_downtrend", 0),
+        ("is_clear_uptrend", 0),
+        ("is_strong_uptrend", 0),
     ]:
         if c not in out.columns:
             out[c] = v
