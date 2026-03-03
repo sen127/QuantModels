@@ -30,15 +30,39 @@ from hd_pipeline import atomic_write_csv, atomic_write_json, ensure_columns, val
 from step7_rank_allocator import (
     Params as Step7Params,
     _safe_float,
+    compute_alloc_risk_budget,
     compute_entry_price,
     compute_stop_price,
     compute_targets,
     infer_side,
     load_market_risk_mult,
+    policy_gate_check,
     load_step5,
     per_trade_risk_budget,
     readiness_check,
 )
+
+try:
+    from step5_signal_config import REPLACEMENT_POLICY
+except Exception:
+    REPLACEMENT_POLICY = {
+        "enabled": True,
+        "min_age_bdays": 3,
+        "min_rr_edge": 0.50,
+        "min_score_edge": 2,
+        "same_side_only": True,
+        "incoming_allowed_classes": [
+            "LONG_ELITE",
+            "SKIP_TIER_A",
+            "SKIP_TIER_B",
+            "SKIP_TIER_C",
+            "COVERAGE_PREMIUM_B",
+            "COVERAGE_PREMIUM_A",
+            "SHORT_PREMIUM",
+        ],
+        "long_elite_protect_classes": ["LONG_ELITE", "SKIP_TIER_A", "SKIP_TIER_B"],
+        "reason_code": "REP_ELITE_UPGRADE",
+    }
 from utilities.data_access.ohlcv_intraday import get_ohlcv_intraday_15m
 
 
@@ -81,6 +105,17 @@ def _age_bdays(entry_date: str, asof_date: str) -> int:
         return 1
 
 
+def _planned_exit_date(entry_date: str, hold_bdays: int) -> str:
+    try:
+        d0 = np.datetime64(str(entry_date))
+        n = max(1, int(hold_bdays))
+        # Entry day counts as day-1 hold.
+        d1 = np.busday_offset(d0, n - 1, roll="forward")
+        return str(pd.Timestamp(d1).date())
+    except Exception:
+        return ""
+
+
 def _calc_redd(entry_px: float, mark_px: float, side: str) -> Tuple[float, float]:
     if not np.isfinite(entry_px) or entry_px <= 0 or not np.isfinite(mark_px) or mark_px <= 0:
         return np.nan, np.nan
@@ -115,6 +150,19 @@ def _load_positions(path: Path) -> pd.DataFrame:
                 "signal_date",
                 "stop_loss",
                 "target_exit",
+                "signal_class",
+                "book",
+                "quality_score",
+                "class_priority",
+                "target_hold_bdays",
+                "planned_exit_date",
+                "rr_expected",
+                "rr_final",
+                "position_risk_cap_dollars",
+                "kelly_fraction",
+                "kelly_f_star",
+                "kelly_dollar_raw",
+                "alloc_risk_budget_dollars",
                 "recheck_fail_count",
                 "status",
                 "entry_run_id",
@@ -137,6 +185,16 @@ def _load_positions(path: Path) -> pd.DataFrame:
         "stop_loss",
         "target_exit",
         "recheck_fail_count",
+        "quality_score",
+        "class_priority",
+        "target_hold_bdays",
+        "rr_expected",
+        "rr_final",
+        "position_risk_cap_dollars",
+        "kelly_fraction",
+        "kelly_f_star",
+        "kelly_dollar_raw",
+        "alloc_risk_budget_dollars",
     ]:
         df[c] = pd.to_numeric(df.get(c), errors="coerce")
     return df
@@ -209,6 +267,10 @@ def _build_params(args: argparse.Namespace, in_csv: Path) -> Step7Params:
         risk_dollars=float(args.risk_dollars),
         regime_csv=regime_csv,
         strict_regime=False,
+        portfolio_risk_pct=0.04,
+        max_positions=int(args.max_positions),
+        max_long_positions=int(args.max_long_positions) if args.max_long_positions is not None else int(args.max_positions),
+        max_short_positions=int(args.max_short_positions) if args.max_short_positions is not None else int(args.max_positions),
         slippage_cap_pct=float(args.slippage_cap_pct),
         slippage_atr_mult=float(args.slippage_atr_mult),
         stop_buffer_atr_mult=float(args.stop_buffer_atr_mult),
@@ -288,14 +350,21 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
         return pd.DataFrame(columns=["ticker", "side", "signal_state", "candidate_pass", "candidate_reason"])
 
     # Keep one best row per ticker+side from merged tier inputs.
-    base = base.sort_values(["action_tier", "watch_score", "watch_rank"], ascending=[False, False, True], kind="mergesort")
+    if "class_priority" not in base.columns:
+        base["class_priority"] = 0
+    if "quality_score" not in base.columns:
+        base["quality_score"] = np.nan
+    base = base.sort_values(
+        ["class_priority", "quality_score", "watch_score", "watch_rank"],
+        ascending=[False, False, False, True],
+        kind="mergesort",
+    )
     base = base.drop_duplicates(subset=["ticker", "side"], keep="first").copy()
 
     mark_map = _latest_intraday_mark_map(base["ticker"].tolist(), asof_dt=asof_dt, lookback_hours=int(args.intraday_lookback_hours))
 
     risk_mult, risk_src = load_market_risk_mult(params_for_first)
-    effective_risk = float(per_trade_risk_budget(params_for_first)) * float(risk_mult)
-    lane_guard_target = str(getattr(args, "lane_guard_long_only", "B_LATENT") or "").upper().strip()
+    lane_guard_target = str(getattr(args, "lane_guard_long_only", "OFF") or "").upper().strip()
     lane_guard_enabled = lane_guard_target not in {"", "NONE", "OFF", "0"}
 
     rows: List[Dict[str, object]] = []
@@ -313,20 +382,29 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
         stop_price, stop_rule = compute_stop_price(row_live, params_for_first, side)
         rps, tp1, tp2, _tp3 = compute_targets(entry_price, stop_price, side)
         lane_norm = str(row_live.get("lane_norm", "")).upper().strip()
+        policy_pass, policy_reason = policy_gate_check(row_live, side)
         if lane_guard_enabled and side == "LONG" and lane_norm != lane_guard_target:
-            readiness_pass, readiness_reason = 0, f"lane_guard_long_not_{lane_guard_target.lower()}"
-        else:
-            readiness_pass, readiness_reason = readiness_check(
-                row_live,
-                params_for_first,
-                entry_price,
-                side,
-                enforce_side_filter=True,
-            )
+            policy_pass, policy_reason = 0, f"lane_guard_long_not_{lane_guard_target.lower()}"
 
+        readiness_pass, readiness_reason = readiness_check(
+            row_live,
+            params_for_first,
+            entry_price,
+            side,
+            enforce_side_filter=True,
+        )
+        gate_pass = int(policy_pass == 1 and readiness_pass == 1)
+
+        kelly = compute_alloc_risk_budget(
+            row=row_live,
+            p=params_for_first,
+            side=side,
+            market_risk_mult=float(risk_mult),
+        )
+        alloc_risk = float(kelly.get("alloc_risk_budget_dollars", 0.0))
         shares = 0
-        if int(row_live.get("action_tier", 0)) == 2 and readiness_pass == 1 and np.isfinite(rps) and rps > 0:
-            shares = max(0, int(np.floor(float(effective_risk) / float(rps))))
+        if gate_pass == 1 and np.isfinite(rps) and rps > 0 and alloc_risk > 0:
+            shares = max(0, int(np.floor(float(alloc_risk) / float(rps))))
         notional = float(shares * entry_price) if shares > 0 and np.isfinite(entry_price) else 0.0
 
         rr = 0.0
@@ -335,13 +413,14 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
             reward = abs(float(tp2) - float(entry_price))
             rr = float(reward / risk) if risk > 0 else 0.0
 
-        candidate_pass = int(readiness_pass == 1 and shares > 0)
-        reason = "aligned" if candidate_pass == 1 else str(readiness_reason or "readiness_fail")
+        candidate_pass = int(gate_pass == 1 and shares > 0)
+        reason = "aligned" if candidate_pass == 1 else str(policy_reason or readiness_reason or "readiness_fail")
         rows.append(
             {
                 "ticker": ticker,
                 "side": side,
                 "entry_regime": str(row_live.get("entry_regime", "")).upper().strip(),
+                "market_regime": str(row_live.get("market_regime", row_live.get("entry_regime", ""))).upper().strip(),
                 "lane_norm": lane_norm,
                 "signal_date": str(row_live.get("signal_date", "")),
                 "source_file": str(row_live.get("source_file", "")),
@@ -357,8 +436,24 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
                 "watch_score": float(pd.to_numeric(row_live.get("watch_score"), errors="coerce")),
                 "watch_rank": int(_safe_int(row_live.get("watch_rank"), 0)),
                 "entry_signal": int(_safe_int(row_live.get("entry_signal"), 0)),
-                "readiness_pass": int(readiness_pass),
-                "readiness_fail_reason": str(readiness_reason or ""),
+                "signal_class": str(row_live.get("signal_class", "")),
+                "book": str(row_live.get("book", "")),
+                "quality_score": float(pd.to_numeric(row_live.get("quality_score"), errors="coerce")),
+                "class_priority": int(_safe_int(row_live.get("class_priority"), 0)),
+                "target_hold_bdays": int(_safe_int(row_live.get("target_hold_bdays"), 0)),
+                "rr_expected": float(pd.to_numeric(row_live.get("rr_expected"), errors="coerce")),
+                "rr_final": float(pd.to_numeric(row_live.get("rr_expected"), errors="coerce")) if np.isfinite(pd.to_numeric(row_live.get("rr_expected"), errors="coerce")) else float(rr),
+                "kelly_f_star": float(kelly.get("kelly_f_star", np.nan)),
+                "kelly_fraction": float(kelly.get("kelly_fraction", np.nan)),
+                "kelly_dollar_raw": float(kelly.get("kelly_dollar_raw", np.nan)),
+                "position_risk_cap_dollars": float(kelly.get("position_risk_cap_dollars", per_trade_risk_budget(params_for_first))),
+                "alloc_risk_budget_dollars": float(alloc_risk),
+                "readiness_pass": int(gate_pass),
+                "policy_pass": int(policy_pass),
+                "policy_fail_reason": str(policy_reason or ""),
+                "execution_pass": int(readiness_pass),
+                "execution_fail_reason": str(readiness_reason or ""),
+                "readiness_fail_reason": str(policy_reason or readiness_reason or ""),
                 "candidate_pass": int(candidate_pass),
                 "candidate_reason": reason,
                 "signal_state": "CONFIRMED" if candidate_pass == 1 else "REJECTED",
@@ -377,7 +472,11 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
     out = pd.DataFrame(rows)
     if out.empty:
         return pd.DataFrame(columns=["ticker", "side", "signal_state", "candidate_pass", "candidate_reason"])
-    out = out.sort_values(["candidate_pass", "side_score", "watch_score"], ascending=[False, False, False], kind="mergesort")
+    out = out.sort_values(
+        ["candidate_pass", "class_priority", "side_score", "quality_score", "watch_score"],
+        ascending=[False, False, False, False, False],
+        kind="mergesort",
+    )
     return out
 
 
@@ -386,6 +485,8 @@ def _open_position(row: pd.Series, asof_dt: pd.Timestamp, asof_date: str, asof_h
     mark = float(pd.to_numeric(row.get("mark_price"), errors="coerce"))
     entry = float(pd.to_numeric(row.get("entry_price"), errors="coerce"))
     gross, net = _calc_redd(entry, mark, str(row.get("side", "")))
+    hold_bdays = int(pd.to_numeric(row.get("target_hold_bdays"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("target_hold_bdays"), errors="coerce")) else 0
+    planned_exit = _planned_exit_date(asof_date, hold_bdays) if hold_bdays > 0 else ""
     return {
         "position_id": pos_id,
         "ticker": str(row.get("ticker", "")).upper(),
@@ -406,6 +507,19 @@ def _open_position(row: pd.Series, asof_dt: pd.Timestamp, asof_date: str, asof_h
         "signal_date": str(row.get("signal_date", "")),
         "stop_loss": float(pd.to_numeric(row.get("stop_zone"), errors="coerce")),
         "target_exit": float(pd.to_numeric(row.get("target_zone"), errors="coerce")),
+        "signal_class": str(row.get("signal_class", "")),
+        "book": str(row.get("book", "")),
+        "quality_score": float(pd.to_numeric(row.get("quality_score"), errors="coerce")),
+        "class_priority": int(_safe_int(row.get("class_priority"), 0)),
+        "target_hold_bdays": int(hold_bdays),
+        "planned_exit_date": planned_exit,
+        "rr_expected": float(pd.to_numeric(row.get("rr_expected"), errors="coerce")),
+        "rr_final": float(pd.to_numeric(row.get("rr_final"), errors="coerce")),
+        "position_risk_cap_dollars": float(pd.to_numeric(row.get("position_risk_cap_dollars"), errors="coerce")),
+        "kelly_fraction": float(pd.to_numeric(row.get("kelly_fraction"), errors="coerce")),
+        "kelly_f_star": float(pd.to_numeric(row.get("kelly_f_star"), errors="coerce")),
+        "kelly_dollar_raw": float(pd.to_numeric(row.get("kelly_dollar_raw"), errors="coerce")),
+        "alloc_risk_budget_dollars": float(pd.to_numeric(row.get("alloc_risk_budget_dollars"), errors="coerce")),
         "recheck_fail_count": 0,
         "status": "OPEN",
         "entry_run_id": run_id,
@@ -422,6 +536,9 @@ def _apply_rechecks(
     asof_date: str,
     asof_hhmm: str,
     fail_windows: int,
+    max_positions: int,
+    max_long_positions: int,
+    max_short_positions: int,
     run_id: str,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     by_key: Dict[Tuple[str, str], pd.Series] = {}
@@ -433,6 +550,7 @@ def _apply_rechecks(
     entries: List[Dict[str, object]] = []
     exits: List[Dict[str, object]] = []
     seen_keys: set[Tuple[str, str]] = set()
+    closed_keys: set[Tuple[str, str]] = set()
 
     # 1) Recheck existing active positions.
     for _, pos in active_prev.iterrows():
@@ -452,6 +570,21 @@ def _apply_rechecks(
             pos_u["stop_loss"] = float(pd.to_numeric(cand.get("stop_zone"), errors="coerce"))
             pos_u["target_exit"] = float(pd.to_numeric(cand.get("target_zone"), errors="coerce"))
             pos_u["last_score"] = float(pd.to_numeric(cand.get("side_score"), errors="coerce"))
+            pos_u["signal_class"] = str(cand.get("signal_class", pos_u.get("signal_class", "")))
+            pos_u["book"] = str(cand.get("book", pos_u.get("book", "")))
+            pos_u["quality_score"] = float(pd.to_numeric(cand.get("quality_score"), errors="coerce"))
+            pos_u["class_priority"] = int(_safe_int(cand.get("class_priority"), _safe_int(pos_u.get("class_priority"), 0)))
+            pos_u["rr_expected"] = float(pd.to_numeric(cand.get("rr_expected"), errors="coerce"))
+            pos_u["rr_final"] = float(pd.to_numeric(cand.get("rr_final"), errors="coerce"))
+            pos_u["position_risk_cap_dollars"] = float(pd.to_numeric(cand.get("position_risk_cap_dollars"), errors="coerce"))
+            pos_u["kelly_fraction"] = float(pd.to_numeric(cand.get("kelly_fraction"), errors="coerce"))
+            pos_u["kelly_f_star"] = float(pd.to_numeric(cand.get("kelly_f_star"), errors="coerce"))
+            pos_u["kelly_dollar_raw"] = float(pd.to_numeric(cand.get("kelly_dollar_raw"), errors="coerce"))
+            pos_u["alloc_risk_budget_dollars"] = float(pd.to_numeric(cand.get("alloc_risk_budget_dollars"), errors="coerce"))
+            th = int(_safe_int(cand.get("target_hold_bdays"), _safe_int(pos_u.get("target_hold_bdays"), 0)))
+            if th > 0:
+                pos_u["target_hold_bdays"] = th
+                pos_u["planned_exit_date"] = _planned_exit_date(str(pos_u.get("entry_date", asof_date)), th)
         pos_u["last_price"] = mark if np.isfinite(mark) else np.nan
         pos_u["last_update_ts"] = asof_dt.isoformat()
         pos_u["age_bdays"] = _age_bdays(str(pos.get("entry_date", "")), asof_date)
@@ -477,6 +610,16 @@ def _apply_rechecks(
                 exit_reason = "target_hit"
             elif side == "SHORT" and mark <= target_exit:
                 exit_reason = "target_hit"
+        # Maturity exits by class-derived hold window.
+        hold_bdays = int(_safe_int(pos_u.get("target_hold_bdays"), 0))
+        age_bdays = int(_safe_int(pos_u.get("age_bdays"), 1))
+        if exit_reason is None and hold_bdays > 0 and age_bdays >= hold_bdays:
+            exit_reason = "maturity_exit"
+        # If short thesis loses BULL regime, exit quickly.
+        if exit_reason is None and side == "SHORT" and cand is not None:
+            mr = str(cand.get("market_regime", cand.get("entry_regime", ""))).upper().strip()
+            if mr and mr != "BULL":
+                exit_reason = "regime_break"
 
         fail_prev = int(pd.to_numeric(pos.get("recheck_fail_count"), errors="coerce")) if np.isfinite(pd.to_numeric(pos.get("recheck_fail_count"), errors="coerce")) else 0
         fail_now = 0 if pass_now == 1 else (fail_prev + 1)
@@ -488,46 +631,147 @@ def _apply_rechecks(
 
         if exit_reason is not None:
             exits.append(_close_position_row(pd.Series(pos_u), asof_dt, asof_date, asof_hhmm, exit_reason))
+            closed_keys.add(key)
             continue
         kept.append(pos_u)
 
-    # 2) Open new entries (1-pass entry).
-    active_keys = {(str(r.get("ticker", "")).upper(), str(r.get("side", "")).upper()) for r in kept}
-    openable = candidates[candidates["candidate_pass"].eq(1)].copy()
-    openable = openable.sort_values(["side_score", "watch_score"], ascending=[False, False], kind="mergesort")
-    for _, cand in openable.iterrows():
-        key = (str(cand.get("ticker", "")).upper(), str(cand.get("side", "")).upper())
-        if key in active_keys:
-            continue
-        pos_new = _open_position(cand, asof_dt=asof_dt, asof_date=asof_date, asof_hhmm=asof_hhmm, run_id=run_id)
-        kept.append(pos_new)
-        active_keys.add(key)
+    # 2) Open new entries (1-pass entry) with optional guarded replacement.
+    rp_enabled = bool(REPLACEMENT_POLICY.get("enabled", True))
+    rp_min_age = int(REPLACEMENT_POLICY.get("min_age_bdays", 3))
+    rp_rr_edge = float(REPLACEMENT_POLICY.get("min_rr_edge", 0.5))
+    rp_score_edge = int(REPLACEMENT_POLICY.get("min_score_edge", 2))
+    rp_same_side = bool(REPLACEMENT_POLICY.get("same_side_only", True))
+    rp_allowed = {str(x).upper().strip() for x in REPLACEMENT_POLICY.get("incoming_allowed_classes", [])}
+    rp_elite_protect = {str(x).upper().strip() for x in REPLACEMENT_POLICY.get("long_elite_protect_classes", [])}
+    rp_reason = str(REPLACEMENT_POLICY.get("reason_code", "REP_ELITE_UPGRADE")).strip() or "REP_ELITE_UPGRADE"
+
+    def _open_candidate(cand_row: pd.Series, reason: str) -> None:
+        key_local = (str(cand_row.get("ticker", "")).upper(), str(cand_row.get("side", "")).upper())
+        pos_new_local = _open_position(cand_row, asof_dt=asof_dt, asof_date=asof_date, asof_hhmm=asof_hhmm, run_id=run_id)
+        kept.append(pos_new_local)
+        active_keys.add(key_local)
         entries.append(
             {
-                "ticker": key[0],
-                "side": key[1],
+                "ticker": key_local[0],
+                "side": key_local[1],
+                "signal_class": str(cand_row.get("signal_class", "")),
+                "target_hold_bdays": int(_safe_int(cand_row.get("target_hold_bdays"), 0)),
                 "entry_ts": asof_dt.isoformat(),
                 "entry_date": asof_date,
                 "entry_hhmm": asof_hhmm,
-                "entry_price": float(pd.to_numeric(cand.get("entry_price"), errors="coerce")),
-                "entry_score": float(pd.to_numeric(cand.get("side_score"), errors="coerce")),
-                "entry_reason": "ready_1x_15m",
+                "entry_price": float(pd.to_numeric(cand_row.get("entry_price"), errors="coerce")),
+                "entry_score": float(pd.to_numeric(cand_row.get("side_score"), errors="coerce")),
+                "entry_reason": str(reason),
                 "run_id": run_id,
             }
         )
+
+    active_keys = {(str(r.get("ticker", "")).upper(), str(r.get("side", "")).upper()) for r in kept}
+
+    def _active_side_count(side: str) -> int:
+        s = str(side).upper().strip()
+        return sum(1 for _k in active_keys if str(_k[1]).upper().strip() == s)
+    openable = candidates[candidates["candidate_pass"].eq(1)].copy()
+    openable = openable.sort_values(
+        ["class_priority", "side_score", "quality_score", "watch_score"],
+        ascending=[False, False, False, False],
+        kind="mergesort",
+    )
+    for _, cand in openable.iterrows():
+        key = (str(cand.get("ticker", "")).upper(), str(cand.get("side", "")).upper())
+        if key in closed_keys:
+            continue
+        if key in active_keys:
+            continue
+
+        # Direct open if there is capacity.
+        cand_side = str(cand.get("side", "")).upper().strip()
+        global_ok = int(max_positions) <= 0 or len(active_keys) < int(max_positions)
+        side_ok = True
+        if cand_side == "LONG":
+            side_ok = int(max_long_positions) <= 0 or _active_side_count("LONG") < int(max_long_positions)
+        elif cand_side == "SHORT":
+            side_ok = int(max_short_positions) <= 0 or _active_side_count("SHORT") < int(max_short_positions)
+        if global_ok and side_ok:
+            _open_candidate(cand, reason="ready_1x_15m")
+            continue
+
+        # Capacity full: try guarded replacement.
+        if not rp_enabled:
+            continue
+        inc_class = str(cand.get("signal_class", "")).upper().strip()
+        if rp_allowed and inc_class not in rp_allowed:
+            continue
+
+        inc_rr = float(pd.to_numeric(cand.get("rr_final"), errors="coerce"))
+        if not np.isfinite(inc_rr):
+            inc_rr = float(pd.to_numeric(cand.get("rr_expected"), errors="coerce"))
+        inc_q = float(pd.to_numeric(cand.get("quality_score"), errors="coerce"))
+        if not np.isfinite(inc_q):
+            inc_q = -999.0
+
+        replace_idx = None
+        replace_rank = None
+        for i, pos_u in enumerate(kept):
+            pos_t = str(pos_u.get("ticker", "")).upper().strip()
+            pos_s = str(pos_u.get("side", "")).upper().strip()
+            if rp_same_side and pos_s != str(cand.get("side", "")).upper().strip():
+                continue
+            if int(_safe_int(pos_u.get("age_bdays"), 0)) < rp_min_age:
+                continue
+
+            pos_class = str(pos_u.get("signal_class", "")).upper().strip()
+            if pos_class == "LONG_ELITE" and inc_class not in rp_elite_protect:
+                continue
+
+            pos_rr = float(pd.to_numeric(pos_u.get("rr_final"), errors="coerce"))
+            if not np.isfinite(pos_rr):
+                pos_rr = float(pd.to_numeric(pos_u.get("rr_expected"), errors="coerce"))
+            if not np.isfinite(pos_rr):
+                pos_rr = float(pd.to_numeric(pos_u.get("last_score"), errors="coerce"))
+            if not np.isfinite(pos_rr):
+                pos_rr = 0.0
+
+            pos_q = float(pd.to_numeric(pos_u.get("quality_score"), errors="coerce"))
+            if not np.isfinite(pos_q):
+                pos_q = -999.0
+
+            if not np.isfinite(inc_rr):
+                continue
+            if (inc_rr - pos_rr) < rp_rr_edge:
+                continue
+            if (inc_q - pos_q) < rp_score_edge:
+                continue
+
+            pos_pri = int(_safe_int(pos_u.get("class_priority"), 0))
+            rank = (pos_pri, pos_rr, pos_q, str(pos_t))
+            if replace_rank is None or rank < replace_rank:
+                replace_rank = rank
+                replace_idx = i
+
+        if replace_idx is None:
+            continue
+
+        victim = kept.pop(replace_idx)
+        victim_key = (str(victim.get("ticker", "")).upper().strip(), str(victim.get("side", "")).upper().strip())
+        if victim_key in active_keys:
+            active_keys.remove(victim_key)
+        exits.append(_close_position_row(pd.Series(victim), asof_dt, asof_date, asof_hhmm, rp_reason))
+        closed_keys.add(victim_key)
+        _open_candidate(cand, reason=rp_reason)
 
     return pd.DataFrame(kept), pd.DataFrame(entries), pd.DataFrame(exits)
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Step7 core intraday recheck engine")
-    ap.add_argument("--in-csv", nargs="+", required=True, help="One or more Step5 signals CSV files (use step5_signals_*).")
+    ap.add_argument("--in-csv", nargs="+", required=True, help="One or more Step5 entry CSV files (use step5_entry_*).")
     ap.add_argument("--output-root", default="HoneyDew/data/live/step7_core", help="Output root for state/tape/ledger.")
     ap.add_argument("--asof-date", default="", help="YYYY-MM-DD (default: today).")
     ap.add_argument("--asof-hhmm", default="", help="HHMM (default: now).")
 
-    ap.add_argument("--equity", type=float, default=52854.0)
-    ap.add_argument("--risk-pct", type=float, default=0.01)
+    ap.add_argument("--equity", type=float, default=50000.0)
+    ap.add_argument("--risk-pct", type=float, default=0.0075)
     ap.add_argument("--risk-dollars", type=float, default=0.0)
     ap.add_argument("--regime-csv", default="", help="Optional Step4 CSV for risk_mult scaling.")
 
@@ -537,12 +781,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stop-buffer-atr-mult", type=float, default=0.5)
     ap.add_argument("--stop-buffer-min-pct", type=float, default=0.002)
     ap.add_argument("--time-stop-days", type=int, default=10)
+    ap.add_argument("--max-positions", type=int, default=5, help="Legacy global maximum concurrent active positions (fallback).")
+    ap.add_argument("--max-long-positions", type=int, default=5, help="Maximum concurrent LONG active positions.")
+    ap.add_argument("--max-short-positions", type=int, default=2, help="Maximum concurrent SHORT active positions.")
     ap.add_argument("--fail-windows", type=int, default=2, help="Consecutive recheck fails required before EXIT.")
     ap.add_argument("--intraday-lookback-hours", type=int, default=6)
     ap.add_argument(
         "--lane-guard-long-only",
-        default="B_LATENT",
-        help="If set (default B_LATENT), LONG candidates must match this lane. Use OFF/NONE to disable.",
+        default="OFF",
+        help="Optional global LONG lane guard (e.g., B_LATENT). Use OFF/NONE to disable.",
     )
     ap.add_argument("--verbose", action="store_true")
     return ap
@@ -570,6 +817,9 @@ def main() -> int:
         asof_date=asof_date,
         asof_hhmm=asof_hhmm,
         fail_windows=int(args.fail_windows),
+        max_positions=int(args.max_positions),
+        max_long_positions=int(args.max_long_positions),
+        max_short_positions=int(args.max_short_positions),
         run_id=run_id,
     )
 
@@ -626,12 +876,18 @@ def main() -> int:
         "soft_recheck_exits": int((exits_df.get("exit_reason", pd.Series(dtype=str)).astype(str).str.startswith("soft_recheck_fail")).sum()) if not exits_df.empty else 0,
         "stop_exits": int((exits_df.get("exit_reason", pd.Series(dtype=str)).astype(str) == "stop_loss_hit").sum()) if not exits_df.empty else 0,
         "target_exits": int((exits_df.get("exit_reason", pd.Series(dtype=str)).astype(str) == "target_hit").sum()) if not exits_df.empty else 0,
+        "maturity_exits": int((exits_df.get("exit_reason", pd.Series(dtype=str)).astype(str) == "maturity_exit").sum()) if not exits_df.empty else 0,
+        "regime_break_exits": int((exits_df.get("exit_reason", pd.Series(dtype=str)).astype(str) == "regime_break").sum()) if not exits_df.empty else 0,
+        "replacement_exits": int((exits_df.get("exit_reason", pd.Series(dtype=str)).astype(str) == str(REPLACEMENT_POLICY.get("reason_code", "REP_ELITE_UPGRADE"))).sum()) if not exits_df.empty else 0,
         "config": {
             "fail_windows": int(args.fail_windows),
             "slippage_cap_pct": float(args.slippage_cap_pct),
             "slippage_atr_mult": float(args.slippage_atr_mult),
             "intraday_lookback_hours": int(args.intraday_lookback_hours),
             "lane_guard_long_only": str(args.lane_guard_long_only),
+            "max_positions": int(args.max_positions),
+            "max_long_positions": int(args.max_long_positions),
+            "max_short_positions": int(args.max_short_positions),
         },
     }
     _append_csv(dirs["ledger"] / "run_summary.csv", pd.DataFrame([summary]))

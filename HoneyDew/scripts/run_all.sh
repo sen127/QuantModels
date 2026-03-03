@@ -48,6 +48,7 @@ RUN_SNIPER_BLOCK="${RUN_SNIPER_BLOCK:-1}"
 RUN_STEP6="${RUN_STEP6:-0}"
 RUN_STEP7="${RUN_STEP7:-1}"
 RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-0}"
+RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
 RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-1}"
@@ -404,6 +405,8 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     if [ -n "$STEP3_T1" ]; then
       "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
         --in-csv "$STEP3_T1" \
+        --step1-csv "$STEP1_T1" \
+        --step4-csv "$STEP4_LATEST" \
         --out-dir "$CORE_OUT_DIR" \
         --source alphavantage \
         --scan-days 1 \
@@ -460,6 +463,8 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     if [ -n "$STEP3_T2" ]; then
       "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
         --in-csv "$STEP3_T2" \
+        --step1-csv "$STEP1_T2" \
+        --step4-csv "$STEP4_LATEST" \
         --out-dir "$CORE_OUT_DIR" \
         --source alphavantage \
         --scan-days 1 \
@@ -621,12 +626,13 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
           --in-csv "$STEP5_T1" \
           --out-dir "$CORE_OUT_DIR" \
-          --equity 52854 \
+          --equity 50000 \
           --side BOTH \
-          --risk-pct 0.01 \
-          --min-trades 3 \
-          --fill-min-trades-from WATCH \
-          --fill-risk-mult 0.25 \
+          --risk-pct 0.0075 \
+          --max-positions 0 \
+          --max-long-positions 5 \
+          --max-short-positions 2 \
+          --portfolio-risk-pct 0.04 \
           --no-step7b \
           --include-tier0 \
           --regime-csv "$STEP4_LATEST" \
@@ -636,16 +642,24 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
           --in-csv "$STEP5_T2" \
           --out-dir "$CORE_OUT_DIR" \
-          --equity 52854 \
+          --equity 50000 \
           --side BOTH \
-          --risk-pct 0.01 \
-          --min-trades 3 \
-          --fill-min-trades-from WATCH \
-          --fill-risk-mult 0.25 \
+          --risk-pct 0.0075 \
+          --max-positions 0 \
+          --max-long-positions 5 \
+          --max-short-positions 2 \
+          --portfolio-risk-pct 0.04 \
           --no-step7b \
           --include-tier0 \
           --regime-csv "$STEP4_LATEST" \
           --verbose
+      fi
+
+      if [ "$RUN_STEP7_CORE_EMAIL" = "1" ]; then
+        "$PY" "$ROOT_DIR/../utilities/generate_honeydew_core_orders_report.py" \
+          --out-dir "$CORE_OUT_DIR" \
+          --asof-date "$RUN_DATE" \
+          --verbose || echo "[run_all] WARN: HoneyDew core orders email failed"
       fi
     fi
 
@@ -823,19 +837,22 @@ fi
 # --- CORE INTRADAY STEP7 BLOCK (independent from Sniper) ---
 if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
   echo "[run_all] Starting Step7 Core Intraday Recheck @ $RUN_HHMM..."
-  STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_signals_*_T1.csv")"
-  STEP5_SIG_T2="$(latest_file "$CORE_OUT_DIR" "step5_signals_*_T2.csv")"
+  STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
+  STEP5_SIG_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
   STEP4_INTRADAY_REGIME="$(latest_file "$CORE_OUT_DIR" "step4_market_regime_*.csv")"
 
   STEP7_CORE_CMD=(
     "$PY" "$ROOT_DIR/scripts/step7_core_recheck.py"
     --output-root "$STEP7_CORE_LIVE_ROOT"
-    --equity 52854
-    --risk-pct 0.01
+    --equity 50000
+    --risk-pct 0.0075
     --side BOTH
+    --max-positions 0
     --slippage-cap-pct 0.03
     --slippage-atr-mult 1.5
     --fail-windows 2
+    --max-long-positions 5
+    --max-short-positions 2
     --intraday-lookback-hours 6
     --verbose
   )
@@ -850,7 +867,7 @@ if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
   fi
 
   if [ -z "$STEP5_SIG_T1" ] && [ -z "$STEP5_SIG_T2" ]; then
-    echo "[run_all] WARN: Step7 intraday skipped (no step5_signals_*_T1/T2 files in $CORE_OUT_DIR)"
+    echo "[run_all] WARN: Step7 intraday skipped (no step5_entry_*_T1/T2 files in $CORE_OUT_DIR)"
   else
     "${STEP7_CORE_CMD[@]}"
     cp -f "$STEP7_CORE_LIVE_ROOT/signals/latest_actions.csv" "$SNIPER_OUT_DIR/step7_core_actions.csv" 2>/dev/null || true

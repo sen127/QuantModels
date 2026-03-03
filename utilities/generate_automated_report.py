@@ -576,6 +576,14 @@ def get_report_data():
                             "grav": 0.0,
                             "clear": 0.0,
                             "rr_model": rr,
+                            "signal_class": str(r.get("signal_class", "")).upper().strip(),
+                            "book": str(r.get("book", "")).upper().strip(),
+                            "quality_score": _num0(r.get("quality_score", math.nan)),
+                            "hold_bdays": int(_num0(r.get("target_hold_bdays", 0))),
+                            "planned_exit_date": str(r.get("planned_exit_date", "")).strip(),
+                            "kelly_fraction": _num0(r.get("kelly_fraction", math.nan)),
+                            "alloc_risk_budget_dollars": _num0(r.get("alloc_risk_budget_dollars", math.nan)),
+                            "position_risk_cap_dollars": _num0(r.get("position_risk_cap_dollars", math.nan)),
                         },
                         "news_sig": data["news_sig"].get(t, _default_news_sig()),
                         "source": "HoneyDew Core",
@@ -828,7 +836,19 @@ def main():
         if x['source'] == 'LeapFrog':
             lines.append(f"    Metrics:[Strength:{x['metrics'].get('strength',0):.0f}, Dilution:{dil_txt}] Event: {x.get('headline', 'n/a')}")
         elif x['source'] == 'HoneyDew Core':
-            lines.append(f"    Metrics:[RR:{_fmt_rr(x['metrics'].get('rr_model', 0))}, CoreRecheck:{x['recheck']}]")
+            cls = str(x['metrics'].get('signal_class', '')).strip() or 'N/A'
+            book = str(x['metrics'].get('book', '')).strip() or 'N/A'
+            q = x['metrics'].get('quality_score', math.nan)
+            hold = int(_num0(x['metrics'].get('hold_bdays', 0)))
+            pexit = str(x['metrics'].get('planned_exit_date', '')).strip() or "n/a"
+            kelly = x['metrics'].get('kelly_fraction', math.nan)
+            kelly_pct = f"{float(kelly) * 100:.2f}%" if pd.notna(kelly) else "n/a"
+            risk_usd = x['metrics'].get('alloc_risk_budget_dollars', math.nan)
+            risk_txt = _fmt_usd(risk_usd)
+            lines.append(
+                f"    Metrics:[Class:{cls}, Book:{book}, Q:{_fmt_num(q)}, RR:{_fmt_rr(x['metrics'].get('rr_model', 0))}, "
+                f"Hold:{x['age']}/{hold}d, PlannedExit:{pexit}, Kelly:{kelly_pct}, Risk:{risk_txt}, CoreRecheck:{x['recheck']}]"
+            )
         else:
             lines.append(f"    Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
         lines.append(f"    NewsSig:[{x['news_sig']}]")

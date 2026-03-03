@@ -18,6 +18,18 @@ import requests
 
 import numpy as np
 import pandas as pd
+from step5_signal_config import (
+    BOOK_BY_CLASS,
+    CATALYST_WATCH,
+    CLASS_PRIORITY,
+    EXPECTED_RETURN_BOUNDS,
+    EXPECTED_RETURN_PRIORS,
+    MODEL_EXPECTED_RETURN_FIELDS,
+    QUALITY_BANDS,
+    QUALITY_THRESHOLDS,
+    SIZE_MULT_BY_CLASS,
+    TARGET_HOLD_BDAYS,
+)
 
 try:
     import yaml  # type: ignore
@@ -128,6 +140,8 @@ class Params:
     cache_dir: Path
     cache_only: bool
     signals_log: Path
+    step1_csv: Path
+    step4_csv: Path
     skip_5b: bool
     max_anomaly_age_bdays: int
     anomaly_anchor_pre_bdays: int
@@ -205,12 +219,14 @@ def parse_args() -> Params:
     ap.add_argument("--cache-dir", type=str, default="", help="Optional cache folder for per-ticker OHLCV CSVs to stabilize repeated runs.")
     ap.add_argument("--cache-only", action="store_true", help="Use OHLCV cache only; do not attempt downloads.")
     ap.add_argument("--signals-log", type=str, default="", help="Optional path to a single append-only signals log (Parquet preferred). If unset, defaults to HoneyDew/data/signals/step5_log.parquet.")
+    ap.add_argument("--step1-csv", type=str, default="", help="Optional Step1 candidates CSV to join ATS percentile/z-score metadata by ticker.")
+    ap.add_argument("--step4-csv", type=str, default="", help="Optional Step4 market regime CSV (single row) to attach market regime context.")
     ap.add_argument(
         "--skip-5b",
         action="store_true",
         help="If set, do not auto-run Step 5b enrichment after Step 5 completes.",
     )
-    ap.add_argument("--max-anomaly-age-bdays", type=int, default=-1, help="Max business days since anomaly_week_end_date before suppressing signals (0 disables). Default -1 = AUTO: T1->25, T2->40.")
+    ap.add_argument("--max-anomaly-age-bdays", type=int, default=-1, help="Diagnostic stale-anomaly threshold in business days (Step5 flag only; Step7 should decide drops). 0 disables. Default -1 = AUTO: T1->25, T2->40.")
     ap.add_argument("--anomaly-anchor-pre-bdays", type=int, default=5, help="Business-day buffer before anomaly_week_end_date when building the anchor window.")
     ap.add_argument("--anomaly-anchor-post-bdays", type=int, default=25, help="Business-day window after anomaly_week_end_date allowed for entries before the anomaly is treated as stale.")
     ap.add_argument(
@@ -244,7 +260,7 @@ def parse_args() -> Params:
         type=str,
         default="factor_v1",
         choices=["legacy", "factor_v1", "factor_v2", "factor_v2_p0", "factor_v3", "factor_v3_long_v2mid_short", "factor_v4_tight", "hybrid", "hybrid_v2", "long_v1_short_v2"],
-        help="Final direction resolver: legacy, factor_v1, factor_v2 (no range veto), factor_v2_p0 (v2 + breakout quality guards), factor_v3 (validated v3 bundle), factor_v3_long_v2mid_short (LONG from v3; SHORT from v2 only when lane=MID and vwap_dist_pct>-0.07), factor_v4_tight (v3 long + v2 MID short + tight latent-oversold long add-on), hybrid (legacy∩v1), hybrid_v2 (legacy∩v2), long_v1_short_v2 (LONG from v1, SHORT from v2).",
+        help="Final direction resolver: legacy, factor_v1, factor_v2 (no range veto), factor_v2_p0 (v2 + breakout quality guards), factor_v3 (validated v3 bundle), factor_v3_long_v2mid_short / factor_v4_tight (LONG from v3 + SHORT from v2; legacy lane/oversold guards demoted), hybrid (legacy∩v1), hybrid_v2 (legacy∩v2), long_v1_short_v2 (LONG from v1, SHORT from v2).",
     )
     ap.add_argument("--factor-bias-avwap-min", type=float, default=0.03, help="factor_v1: minimum abs bias AVWAP distance for direction.")
     ap.add_argument("--factor-ret20-min", type=float, default=0.02, help="factor_v1: minimum abs ret_20d for direction.")
@@ -317,6 +333,8 @@ def parse_args() -> Params:
         cache_dir=Path(a.cache_dir) if str(a.cache_dir).strip() else Path(""),
         cache_only=bool(a.cache_only),
         signals_log=Path(a.signals_log) if str(a.signals_log).strip() else Path(""),
+        step1_csv=Path(a.step1_csv) if str(a.step1_csv).strip() else Path(""),
+        step4_csv=Path(a.step4_csv) if str(a.step4_csv).strip() else Path(""),
         skip_5b=bool(a.skip_5b),
         max_anomaly_age_bdays=int(a.max_anomaly_age_bdays),
         anomaly_anchor_pre_bdays=int(a.anomaly_anchor_pre_bdays),
@@ -408,8 +426,19 @@ def load_universe(p: Params) -> pd.DataFrame:
         "atr_pct",
         "anomaly_week_end_date",
         "ret_20d",
+        "ret_60d",
         "travel_60d",
         "bias_missing_inputs",
+        "latent_score",
+        "latent_tier",
+        "ret60_good",
+        "ret60_strong",
+        "volpersist_good",
+        "volpersist_strong",
+        "step01_history__percentile",
+        "step01_history__z_score",
+        "step01_history__ats_quiet_ok",
+        "step01_history__ats_quiet_strict",
     ]
     try:
         df = pd.read_csv(p.in_csv)
@@ -444,8 +473,19 @@ def load_universe(p: Params) -> pd.DataFrame:
         "atr_pct",
         "anomaly_week_end_date",
         "ret_20d",
+        "ret_60d",
         "travel_60d",
         "bias_missing_inputs",
+        "latent_score",
+        "latent_tier",
+        "ret60_good",
+        "ret60_strong",
+        "volpersist_good",
+        "volpersist_strong",
+        "step01_history__percentile",
+        "step01_history__z_score",
+        "step01_history__ats_quiet_ok",
+        "step01_history__ats_quiet_strict",
     ]:
         if c not in df.columns:
             df[c] = np.nan
@@ -461,6 +501,90 @@ def load_universe(p: Params) -> pd.DataFrame:
     df["ret_20d"] = ret_20d_raw
     df["travel_60d"] = travel_60d_raw
     return df
+
+
+def _norm_ticker_series(s: pd.Series) -> pd.Series:
+    return s.astype(str).str.strip().str.upper()
+
+
+def load_step1_metadata(step1_csv: Path) -> pd.DataFrame:
+    cols_out = [
+        "ticker",
+        "step01_history__percentile",
+        "step01_history__z_score",
+        "step01_history__ats_quiet_ok",
+        "step01_history__ats_quiet_strict",
+    ]
+    if not step1_csv or str(step1_csv) in {"", "."} or (not step1_csv.exists()):
+        return pd.DataFrame(columns=cols_out)
+
+    try:
+        s1 = pd.read_csv(step1_csv)
+    except Exception:
+        return pd.DataFrame(columns=cols_out)
+    if s1 is None or s1.empty:
+        return pd.DataFrame(columns=cols_out)
+
+    tcol = None
+    for c in ["ticker", "issueSymbolIdentifier", "step01_history__issueSymbolIdentifier"]:
+        if c in s1.columns:
+            tcol = c
+            break
+    if tcol is None:
+        return pd.DataFrame(columns=cols_out)
+
+    s1 = s1.copy()
+    s1["ticker"] = _norm_ticker_series(s1[tcol])
+
+    # Accept both legacy and prefixed column naming.
+    pct_col = "step01_history__percentile" if "step01_history__percentile" in s1.columns else ("percentile" if "percentile" in s1.columns else None)
+    z_col = "step01_history__z_score" if "step01_history__z_score" in s1.columns else ("z_score" if "z_score" in s1.columns else None)
+    quiet_ok_col = "step01_history__ats_quiet_ok" if "step01_history__ats_quiet_ok" in s1.columns else ("ats_quiet_ok" if "ats_quiet_ok" in s1.columns else None)
+    quiet_strict_col = "step01_history__ats_quiet_strict" if "step01_history__ats_quiet_strict" in s1.columns else ("ats_quiet_strict" if "ats_quiet_strict" in s1.columns else None)
+
+    out = pd.DataFrame({"ticker": s1["ticker"]})
+    out["step01_history__percentile"] = pd.to_numeric(s1[pct_col], errors="coerce") if pct_col else np.nan
+    out["step01_history__z_score"] = pd.to_numeric(s1[z_col], errors="coerce") if z_col else np.nan
+    if quiet_ok_col:
+        out["step01_history__ats_quiet_ok"] = pd.to_numeric(s1[quiet_ok_col], errors="coerce")
+    else:
+        out["step01_history__ats_quiet_ok"] = (pd.to_numeric(out["step01_history__percentile"], errors="coerce") < float(QUALITY_THRESHOLDS["ats_pct_quiet_ok"])).astype(int)
+    if quiet_strict_col:
+        out["step01_history__ats_quiet_strict"] = pd.to_numeric(s1[quiet_strict_col], errors="coerce")
+    else:
+        out["step01_history__ats_quiet_strict"] = (pd.to_numeric(out["step01_history__percentile"], errors="coerce") < 0.417).astype(int)
+
+    out = out.drop_duplicates(subset=["ticker"], keep="last")
+    return out
+
+
+def load_step4_context(step4_csv: Path) -> Dict[str, Any]:
+    out = {
+        "market_regime": "",
+        "market_regime_score": np.nan,
+        "market_risk_mult": np.nan,
+        "is_peak_bull": 0,
+    }
+    if not step4_csv or str(step4_csv) in {"", "."} or (not step4_csv.exists()):
+        return out
+
+    try:
+        s4 = pd.read_csv(step4_csv)
+    except Exception:
+        return out
+    if s4 is None or s4.empty:
+        return out
+    row = s4.iloc[0].to_dict()
+    regime = str(row.get("regime", "") or "").strip().upper()
+    out["market_regime"] = regime
+    out["market_regime_score"] = _num_or_nan(row.get("regime_score"))
+    out["market_risk_mult"] = _num_or_nan(row.get("risk_mult"))
+    is_peak = row.get("is_peak_bull", 0)
+    try:
+        out["is_peak_bull"] = int(pd.to_numeric(is_peak, errors="coerce")) if not pd.isna(is_peak) else 0
+    except Exception:
+        out["is_peak_bull"] = 1 if (regime == "BULL" and np.isfinite(_num_or_nan(row.get("regime_score"))) and float(_num_or_nan(row.get("regime_score"))) >= 90.0) else 0
+    return out
 
 
 # Helper: Filter OHLCV to rows with date <= asof_date (YYYY-MM-DD)
@@ -1147,22 +1271,8 @@ def resolve_direction_model(
         if "LONG" in _direction_to_set(factor_v3_direction):
             sides.add("LONG")
         short_from_v2 = "SHORT" in _direction_to_set(factor_v2_direction)
-        lane_ok = str(lane or "").strip().upper() == "MID"
-        dist_ok = np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07
-        if short_from_v2 and lane_ok and dist_ok:
+        if short_from_v2:
             sides.add("SHORT")
-        if m == "factor_v4_tight":
-            checks = _factor_v4_tight_oversold_checks(
-                entry_regime=entry_regime,
-                latent_ok=latent_ok,
-                atr_pct=atr_pct,
-                bias_long_avwap_dist_pct=bias_long_avwap_dist_pct,
-                vol_persist_60d=vol_persist_60d,
-                ret_20d=ret_20d,
-                vwap_drift_atr=vwap_drift_atr,
-            )
-            if bool(all(checks.values())):
-                sides.add("LONG")
         return _set_to_direction(sides)
 
     # hybrid_v1/hybrid alias: require directional agreement between legacy and factor_v1.
@@ -1899,11 +2009,6 @@ def compute_entry_features_breakout(df: pd.DataFrame, p: Params, meta: Dict[str,
                 f2why = str(factor_v2_out.get("factor_v2_why", "") or "")
                 if f2why:
                     reasons.extend([r for r in f2why.split(";") if r])
-            if "SHORT" in _direction_to_set(factor_v2_direction):
-                if lane_label != "MID":
-                    reasons.append("factor_v3_v2short_lane_not_mid")
-                if not (np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07):
-                    reasons.append("factor_v3_v2short_vwap_dist")
         if p.direction_model == "factor_v4_tight":
             if factor_v3_direction == "SKIP":
                 f3why = str(factor_v3_out.get("factor_v3_why", "") or "")
@@ -1913,25 +2018,6 @@ def compute_entry_features_breakout(df: pd.DataFrame, p: Params, meta: Dict[str,
                 f2why = str(factor_v2_out.get("factor_v2_why", "") or "")
                 if f2why:
                     reasons.extend([r for r in f2why.split(";") if r])
-            if "SHORT" in _direction_to_set(factor_v2_direction):
-                if lane_label != "MID":
-                    reasons.append("factor_v4_tight_v2short_lane_not_mid")
-                if not (np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07):
-                    reasons.append("factor_v4_tight_v2short_vwap_dist")
-            checks = _factor_v4_tight_oversold_checks(
-                entry_regime="BREAKOUT",
-                latent_ok=_num_or_nan(meta.get("latent_ok")),
-                atr_pct=atr_pct_v,
-                bias_long_avwap_dist_pct=_num_or_nan(meta.get("bias_long_avwap_dist_pct")),
-                vol_persist_60d=_num_or_nan(meta.get("vol_persist_60d")),
-                ret_20d=_num_or_nan(meta.get("ret_20d")),
-                vwap_drift_atr=vwap_drift_atr,
-            )
-            if not bool(all(checks.values())):
-                reasons.append("factor_v4_tight_no_oversold_long")
-                for k, ok in checks.items():
-                    if not ok:
-                        reasons.append(f"factor_v4_tight_long_{k}")
         if p.direction_model in {"hybrid", "hybrid_v2"}:
             hybrid_factor_direction = factor_direction if p.direction_model == "hybrid" else factor_v2_direction
             if _direction_to_set(legacy_direction).isdisjoint(_direction_to_set(hybrid_factor_direction)):
@@ -2111,9 +2197,10 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
         trend_mode=p.vwap_trend_mode,
     )
 
-    legacy_reasons: List[str] = []
+    gating_reasons: List[str] = []
+    diag_reasons: List[str] = []
     if not vwap_unpinned:
-        legacy_reasons.append("vwap_pinned")
+        gating_reasons.append("vwap_pinned")
 
     # Enforce presence of key meta for latent when available; if NaN, treat as missing
     def _num(x: Any) -> float:
@@ -2139,26 +2226,27 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
     has_ab = np.isfinite(ab_v)
 
     if not has_vwap:
-        legacy_reasons.append("no_vwap")
+        gating_reasons.append("no_vwap")
 
     if not has_comp:
-        legacy_reasons.append("missing_compression")
+        diag_reasons.append("missing_compression")
     elif comp_v < float(p.latent_compression_min):
-        legacy_reasons.append("low_compression")
+        diag_reasons.append("low_compression")
 
     if not has_vp:
-        legacy_reasons.append("missing_vol_persist")
+        gating_reasons.append("missing_vol_persist")
     elif vp_v < float(p.latent_volpersist_min):
-        legacy_reasons.append("low_vol_persist")
+        gating_reasons.append("low_vol_persist")
 
     need_abs = bool(getattr(p, "latent_absorption_min", 0)) and int(p.latent_absorption_min) > 0
     if need_abs:
         if not has_ab:
-            legacy_reasons.append("missing_absorption")
+            gating_reasons.append("missing_absorption")
         elif int(ab_v) < int(p.latent_absorption_min):
-            legacy_reasons.append("low_absorption")
+            gating_reasons.append("low_absorption")
 
-    quality_ok = (len(legacy_reasons) == 0)
+    quality_ok = (len(gating_reasons) == 0)
+    legacy_reasons: List[str] = gating_reasons + diag_reasons
 
     # Direction selection
     direction = "SKIP"
@@ -2260,9 +2348,9 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
     watch_signal = 0
     if p.enable_watchlist and direction == "SKIP":
         # Require core latent quality gates (same as signal gates) but allow smaller vwap distance.
+        # Compression is diagnostic-only (demoted from hard gate).
         quality_ok = (
             np.isfinite(vwap_dist_pct)
-            and (np.isfinite(comp_v) and comp_v >= p.latent_compression_min)
             and (np.isfinite(vp_v) and vp_v >= p.latent_volpersist_min)
             and (not (p.latent_absorption_min and p.latent_absorption_min > 0) or (np.isfinite(ab_v) and int(ab_v) >= int(p.latent_absorption_min)))
         )
@@ -2319,11 +2407,6 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
                 f2why = str(factor_v2_out.get("factor_v2_why", "") or "")
                 if f2why:
                     reasons.extend([r for r in f2why.split(";") if r])
-            if "SHORT" in _direction_to_set(factor_v2_direction):
-                if lane_label != "MID":
-                    reasons.append("factor_v3_v2short_lane_not_mid")
-                if not (np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07):
-                    reasons.append("factor_v3_v2short_vwap_dist")
         if p.direction_model == "factor_v4_tight":
             if factor_v3_direction == "SKIP":
                 f3why = str(factor_v3_out.get("factor_v3_why", "") or "")
@@ -2333,25 +2416,6 @@ def compute_entry_features_latent(df: pd.DataFrame, p: Params, meta: Dict[str, A
                 f2why = str(factor_v2_out.get("factor_v2_why", "") or "")
                 if f2why:
                     reasons.extend([r for r in f2why.split(";") if r])
-            if "SHORT" in _direction_to_set(factor_v2_direction):
-                if lane_label != "MID":
-                    reasons.append("factor_v4_tight_v2short_lane_not_mid")
-                if not (np.isfinite(vwap_dist_pct) and float(vwap_dist_pct) > -0.07):
-                    reasons.append("factor_v4_tight_v2short_vwap_dist")
-            checks = _factor_v4_tight_oversold_checks(
-                entry_regime="LATENT",
-                latent_ok=meta.get("latent_ok"),
-                atr_pct=atr_pct_v,
-                bias_long_avwap_dist_pct=_num_or_nan(meta.get("bias_long_avwap_dist_pct")),
-                vol_persist_60d=vp_v,
-                ret_20d=_num_or_nan(meta.get("ret_20d")),
-                vwap_drift_atr=vwap_drift_atr,
-            )
-            if not bool(all(checks.values())):
-                reasons.append("factor_v4_tight_no_oversold_long")
-                for k, ok in checks.items():
-                    if not ok:
-                        reasons.append(f"factor_v4_tight_long_{k}")
         if p.direction_model in {"hybrid", "hybrid_v2"}:
             hybrid_factor_direction = factor_direction if p.direction_model == "hybrid" else factor_v2_direction
             if _direction_to_set(legacy_direction).isdisjoint(_direction_to_set(hybrid_factor_direction)):
@@ -2505,6 +2569,338 @@ def _lane_priority(s: pd.Series) -> pd.Series:
     return s.astype(str).str.upper().map(m).fillna(0.0)
 
 
+def _quality_band_label(score: int) -> str:
+    s = int(score)
+    for label, lo, hi in QUALITY_BANDS:
+        if int(lo) <= s <= int(hi):
+            return str(label)
+    return "TRASH"
+
+
+def _class_priority(label: str) -> int:
+    return int(CLASS_PRIORITY.get(str(label or "UNCLASSIFIED").upper(), 0))
+
+
+def _pick_expected_return(row: pd.Series, signal_class: str) -> tuple[float, str]:
+    lo, hi = float(EXPECTED_RETURN_BOUNDS[0]), float(EXPECTED_RETURN_BOUNDS[1])
+    for c in MODEL_EXPECTED_RETURN_FIELDS:
+        if c in row.index:
+            v = _num_or_nan(row.get(c))
+            if np.isfinite(v) and (lo <= float(v) <= hi):
+                return float(v), "model"
+    prior = float(EXPECTED_RETURN_PRIORS.get(signal_class, EXPECTED_RETURN_PRIORS.get("UNCLASSIFIED", 0.0)))
+    return prior, "prior"
+
+
+def _compute_quality_score_row(row: pd.Series) -> int:
+    score = 0
+    ats_pct = _num_or_nan(row.get("step01_history__percentile"))
+    vol_persist = _num_or_nan(row.get("vol_persist_60d"))
+    ret_60d = _num_or_nan(row.get("ret_60d"))
+    ret_20d = _num_or_nan(row.get("ret_20d"))
+    latent_score = _num_or_nan(row.get("latent_score"))
+    avwap_mom = _num_or_nan(row.get("avwap_slope_mom_norm"))
+    atr_pct = _num_or_nan(row.get("atr_pct"))
+    watch_score = _num_or_nan(row.get("watch_score"))
+    regime = str(row.get("market_regime", "") or "").strip().upper()
+    lane = str(row.get("lane", "") or "").strip().upper()
+
+    if np.isfinite(ats_pct) and float(ats_pct) < float(QUALITY_THRESHOLDS["ats_pct_quiet_ok"]):
+        score += 1
+    if np.isfinite(vol_persist) and float(vol_persist) >= float(QUALITY_THRESHOLDS["vol_persist_good"]):
+        score += 1
+    if np.isfinite(ret_60d) and float(ret_60d) < float(QUALITY_THRESHOLDS["ret_60d_good"]):
+        score += 1
+    if np.isfinite(ret_20d) and float(ret_20d) < float(QUALITY_THRESHOLDS["ret_20d_good"]):
+        score += 1
+    if np.isfinite(latent_score) and float(latent_score) > float(QUALITY_THRESHOLDS["latent_good"]):
+        score += 1
+    if np.isfinite(avwap_mom) and float(avwap_mom) > float(QUALITY_THRESHOLDS["avwap_slope_mom_good"]):
+        score += 1
+    if np.isfinite(atr_pct) and float(atr_pct) > float(QUALITY_THRESHOLDS["atr_pct_good"]):
+        score += 1
+    if regime == "NEUTRAL":
+        score += 1
+    if lane == "B_LATENT":
+        score += 1
+    if np.isfinite(watch_score) and float(watch_score) > float(QUALITY_THRESHOLDS["watch_score_good"]):
+        score += 1
+    return int(score)
+
+
+def _classify_row(row: pd.Series) -> Dict[str, Any]:
+    direction_raw = str(
+        row.get(
+            "_entry_direction_raw_keep",
+            row.get("entry_direction_raw", row.get("entry_direction", "SKIP")),
+        )
+        or "SKIP"
+    ).strip().upper()
+    direction = direction_raw
+    entry_signal_raw = _num_or_nan(
+        row.get(
+            "_entry_signal_raw_keep",
+            row.get("entry_signal_raw", row.get("entry_signal", 0)),
+        )
+    )
+    entry_signal_raw_i = int(entry_signal_raw) if np.isfinite(entry_signal_raw) else 0
+    lane = str(row.get("lane", "") or "").strip().upper()
+    regime = str(row.get("market_regime", "") or "").strip().upper()
+
+    vol_persist = _num_or_nan(row.get("vol_persist_60d"))
+    ret_60d = _num_or_nan(row.get("ret_60d"))
+    latent_score = _num_or_nan(row.get("latent_score"))
+    quality_score = int(_num_or_nan(row.get("quality_score")) if np.isfinite(_num_or_nan(row.get("quality_score"))) else 0)
+    atr_pct = _num_or_nan(row.get("atr_pct"))
+    ats_pct = _num_or_nan(row.get("step01_history__percentile"))
+    avwap_mom = _num_or_nan(row.get("avwap_slope_mom_norm"))
+    broke_up = _num_or_nan(row.get("broke_up"))
+
+    is_peak_bull = int(_num_or_nan(row.get("market_regime_score")) >= 90.0 and regime == "BULL")
+    is_catalyst_watch = int(
+        np.isfinite(ret_60d)
+        and np.isfinite(atr_pct)
+        and np.isfinite(ats_pct)
+        and float(ret_60d) > float(CATALYST_WATCH["ret_60d_min"])
+        and float(atr_pct) > float(CATALYST_WATCH["atr_pct_min"])
+        and float(ats_pct) > float(CATALYST_WATCH["ats_pct_min"])
+        and regime == str(CATALYST_WATCH["regime"]).upper()
+    )
+
+    signal_class = "UNCLASSIFIED"
+    is_skip_converted = 0
+    skip_tier = ""
+    is_long_elite_sizeup = 0
+    coverage_premium_tier = ""
+    is_coverage_premium = 0
+    conversion_reason = ""
+
+    if direction == "SHORT":
+        if regime == "BULL" and lane == "MID" and np.isfinite(latent_score) and np.isfinite(vol_persist) and float(latent_score) < 10.0 and float(vol_persist) < 0.60:
+            signal_class = "SHORT_PREMIUM"
+        else:
+            signal_class = "SHORT_STD"
+    elif direction == "SKIP":
+        if (
+            lane == "B_LATENT"
+            and regime == "NEUTRAL"
+            and np.isfinite(vol_persist)
+            and float(vol_persist) >= float(QUALITY_THRESHOLDS["vol_persist_skip"])
+            and int(quality_score) >= 8
+        ):
+            if np.isfinite(ret_60d) and float(ret_60d) < float(QUALITY_THRESHOLDS["ret_60d_negative"]) and np.isfinite(latent_score) and float(latent_score) > float(QUALITY_THRESHOLDS["latent_sizeup"]):
+                signal_class = "SKIP_TIER_A"
+                skip_tier = "A"
+                is_skip_converted = 1
+                conversion_reason = "skip_tier_a"
+            elif np.isfinite(ret_60d) and float(ret_60d) < float(QUALITY_THRESHOLDS["ret_60d_negative"]):
+                signal_class = "SKIP_TIER_B"
+                skip_tier = "B"
+                is_skip_converted = 1
+                conversion_reason = "skip_tier_b"
+            else:
+                signal_class = "SKIP_TIER_C"
+                skip_tier = "C"
+                is_skip_converted = 1
+                conversion_reason = "skip_tier_c"
+        else:
+            signal_class = "SKIP"
+    elif direction == "LONG":
+        if (
+            lane == "B_LATENT"
+            and regime == "NEUTRAL"
+            and np.isfinite(vol_persist)
+            and float(vol_persist) >= float(QUALITY_THRESHOLDS["vol_persist_good"])
+        ):
+            signal_class = "LONG_ELITE"
+            if np.isfinite(latent_score) and float(latent_score) > float(QUALITY_THRESHOLDS["latent_sizeup"]):
+                is_long_elite_sizeup = 1
+        elif (
+            regime == "NEUTRAL"
+            and np.isfinite(avwap_mom)
+            and float(avwap_mom) > float(QUALITY_THRESHOLDS["avwap_slope_mom_good"])
+            and np.isfinite(broke_up)
+            and float(broke_up) >= 1.0
+        ):
+            signal_class = "COVERAGE_PREMIUM_B"
+            is_coverage_premium = 1
+            coverage_premium_tier = "B"
+        elif (
+            lane == "B_LATENT"
+            and np.isfinite(ats_pct)
+            and float(ats_pct) < float(QUALITY_THRESHOLDS["ats_pct_quiet_ok"])
+        ):
+            signal_class = "COVERAGE_PREMIUM_A"
+            is_coverage_premium = 1
+            coverage_premium_tier = "A"
+        else:
+            signal_class = "COVERAGE"
+    else:
+        signal_class = "UNCLASSIFIED"
+
+    if signal_class in {"SKIP_TIER_A", "SKIP_TIER_B", "SKIP_TIER_C"}:
+        # Step5 owns conversion: converted SKIP tiers become executable LONG entries.
+        entry_direction_effective = "LONG"
+        entry_signal_effective = 1
+    else:
+        entry_direction_effective = direction_raw
+        entry_signal_effective = entry_signal_raw_i
+
+    expected_ret, expected_source = _pick_expected_return(row, "LONG_ELITE_SIZEUP" if (signal_class == "LONG_ELITE" and is_long_elite_sizeup == 1) else signal_class)
+    last_close = _num_or_nan(row.get("last_close"))
+    atr_for_stop = _num_or_nan(row.get("atr_pct"))
+    stop_pct = float(np.clip(1.5 * float(atr_for_stop), 0.02, 0.08)) if np.isfinite(atr_for_stop) else 0.03
+    side = "SHORT" if entry_direction_effective == "SHORT" else "LONG"
+    if np.isfinite(last_close) and last_close > 0:
+        if side == "SHORT":
+            stop_px = float(last_close * (1.0 + stop_pct))
+            target_px = float(last_close * (1.0 + expected_ret))
+        else:
+            stop_px = float(last_close * (1.0 - stop_pct))
+            target_px = float(last_close * (1.0 + expected_ret))
+    else:
+        stop_px = np.nan
+        target_px = np.nan
+
+    book = str(BOOK_BY_CLASS.get(signal_class, "WATCH"))
+
+    size_key = "LONG_ELITE_SIZEUP" if (signal_class == "LONG_ELITE" and is_long_elite_sizeup == 1) else signal_class
+    size_mult = float(SIZE_MULT_BY_CLASS.get(size_key, 0.0))
+    target_hold = int(TARGET_HOLD_BDAYS.get(signal_class, 0))
+    rr_expected = (abs(float(expected_ret)) / float(stop_pct)) if (np.isfinite(expected_ret) and np.isfinite(stop_pct) and float(stop_pct) > 0) else np.nan
+    short_allowed = int(not (entry_direction_effective == "SHORT" and signal_class != "SHORT_PREMIUM"))
+
+    return {
+        "signal_class": signal_class,
+        "is_skip_converted": int(is_skip_converted),
+        "skip_tier": skip_tier,
+        "conversion_reason": str(conversion_reason),
+        "entry_direction_effective": str(entry_direction_effective),
+        "entry_signal_effective": int(entry_signal_effective),
+        "entry_direction_raw": str(direction_raw),
+        "entry_signal_raw": int(entry_signal_raw_i),
+        "is_catalyst_watch": int(is_catalyst_watch),
+        "is_peak_bull": int(is_peak_bull),
+        "is_long_elite_sizeup": int(is_long_elite_sizeup),
+        "is_coverage_premium": int(is_coverage_premium),
+        "coverage_premium_tier": str(coverage_premium_tier),
+        "target_hold_bdays": int(target_hold),
+        "expected_return_used": float(expected_ret),
+        "expected_return_source": expected_source,
+        "recommended_stop_pct": float(stop_pct),
+        "recommended_stop_px": float(stop_px) if np.isfinite(stop_px) else np.nan,
+        "recommended_target_px": float(target_px) if np.isfinite(target_px) else np.nan,
+        "rr_expected": float(rr_expected) if np.isfinite(rr_expected) else np.nan,
+        "book": book,
+        "size_mult": float(size_mult),
+        "class_priority": _class_priority(signal_class),
+        "short_allowed": int(short_allowed),
+    }
+
+
+def enrich_quality_and_classes(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    if out is None or len(out) == 0:
+        return out
+
+    # Preserve model raw direction/signal across repeated enrichment passes.
+    if "entry_direction_raw" in out.columns:
+        out["_entry_direction_raw_keep"] = out["entry_direction_raw"]
+    else:
+        out["_entry_direction_raw_keep"] = out.get("entry_direction", "SKIP")
+    if "entry_signal_raw" in out.columns:
+        out["_entry_signal_raw_keep"] = pd.to_numeric(out["entry_signal_raw"], errors="coerce").fillna(0).astype(int)
+    else:
+        out["_entry_signal_raw_keep"] = pd.to_numeric(out.get("entry_signal", 0), errors="coerce").fillna(0).astype(int)
+
+    # Prevent duplicate columns when enrichment is run more than once on the same frame.
+    class_cols = [
+        "signal_class",
+        "is_skip_converted",
+        "skip_tier",
+        "conversion_reason",
+        "entry_direction_effective",
+        "entry_signal_effective",
+        "entry_direction_raw",
+        "entry_signal_raw",
+        "is_catalyst_watch",
+        "is_peak_bull",
+        "is_long_elite_sizeup",
+        "is_coverage_premium",
+        "coverage_premium_tier",
+        "target_hold_bdays",
+        "expected_return_used",
+        "expected_return_source",
+        "recommended_stop_pct",
+        "recommended_stop_px",
+        "recommended_target_px",
+        "rr_expected",
+        "book",
+        "size_mult",
+        "class_priority",
+        "short_allowed",
+    ]
+    out = out.drop(columns=[c for c in class_cols if c in out.columns], errors="ignore")
+
+    for c in [
+        "step01_history__percentile",
+        "step01_history__z_score",
+        "step01_history__ats_quiet_ok",
+        "step01_history__ats_quiet_strict",
+        "ret_20d",
+        "ret_60d",
+        "latent_score",
+        "latent_tier",
+        "vol_persist_60d",
+        "atr_pct",
+        "avwap_slope_mom_norm",
+        "broke_up",
+        "watch_score",
+        "market_regime",
+        "market_regime_score",
+    ]:
+        if c not in out.columns:
+            out[c] = np.nan
+
+    out["quality_score"] = out.apply(_compute_quality_score_row, axis=1).astype(int)
+    out["quality_band"] = out["quality_score"].apply(_quality_band_label)
+
+    cls_rows = out.apply(_classify_row, axis=1, result_type="expand")
+    out = pd.concat([out, cls_rows], axis=1)
+    # Apply class-driven execution intent while preserving model raw fields for audit.
+    if "entry_direction_raw" not in out.columns:
+        out["entry_direction_raw"] = out.get("entry_direction", "").astype(str)
+    if "entry_signal_raw" not in out.columns:
+        out["entry_signal_raw"] = pd.to_numeric(out.get("entry_signal", 0), errors="coerce").fillna(0).astype(int)
+
+    if "entry_direction_effective" in out.columns:
+        out["entry_direction"] = out["entry_direction_effective"].astype(str).str.upper().str.strip()
+    if "entry_signal_effective" in out.columns:
+        out["entry_signal"] = pd.to_numeric(out["entry_signal_effective"], errors="coerce").fillna(out.get("entry_signal", 0)).fillna(0).astype(int)
+
+    if "final_direction" in out.columns:
+        if "final_direction_raw" not in out.columns:
+            out["final_direction_raw"] = out["final_direction"].astype(str)
+        conv_m = pd.to_numeric(out.get("is_skip_converted", 0), errors="coerce").fillna(0).astype(int).eq(1)
+        out.loc[conv_m, "final_direction"] = "LONG"
+        if "watch_direction" in out.columns:
+            out.loc[conv_m, "watch_direction"] = "SKIP"
+        if "watch_signal" in out.columns:
+            out.loc[conv_m, "watch_signal"] = 0
+        if "why" in out.columns:
+            why0 = out["why"].astype(str).fillna("")
+            add_mask = conv_m & (~why0.str.contains("step5_converted_skip", case=False, regex=False))
+            out.loc[add_mask, "why"] = np.where(
+                why0.loc[add_mask].str.len() > 0,
+                why0.loc[add_mask] + ";step5_converted_skip",
+                "step5_converted_skip",
+            )
+
+    out = out.drop(columns=["_entry_direction_raw_keep", "_entry_signal_raw_keep"], errors="ignore")
+    out["class_priority"] = pd.to_numeric(out["class_priority"], errors="coerce").fillna(0).astype(int)
+    return out
+
+
 def compute_watch_scores(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     """Add watch_score (0..100) and watch_rank (1..N) without changing signal logic.
 
@@ -2548,6 +2944,8 @@ def compute_watch_scores(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         "last_close",
         "long_trigger",
         "short_trigger",
+        "quality_score",
+        "class_priority",
     ]:
         if c not in out.columns:
             out[c] = np.nan
@@ -2638,15 +3036,14 @@ def compute_watch_scores(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     prox_bonus = (12.0 * (1.0 - (dist / 0.05))).clip(0.0, 12.0)
     score += prox_bonus.fillna(0.0) * entry_regime.eq("BREAKOUT").astype(float)
 
-    # Latent quality: reward compression and vol persistence above thresholds
-    comp = pd.to_numeric(out["compression_score"], errors="coerce").astype(float)
+    # Latent quality: reward vol persistence above threshold.
+    # Compression is retained as a diagnostic metric but demoted from scoring influence.
     vp = pd.to_numeric(out["vol_persist_60d"], errors="coerce").astype(float)
     latent_bonus = pd.Series(0.0, index=out.index)
     lt_mask = entry_regime.eq("LATENT")
     if lt_mask.any():
-        comp_gain = ((comp - float(p.latent_compression_min)) / 20.0).clip(lower=0.0, upper=1.0) * 10.0
         vp_gain = ((vp - float(p.latent_volpersist_min)) / 0.25).clip(lower=0.0, upper=1.0) * 10.0
-        latent_bonus.loc[lt_mask] = (comp_gain.fillna(0.0) + vp_gain.fillna(0.0)).clip(0.0, 20.0)
+        latent_bonus.loc[lt_mask] = vp_gain.fillna(0.0).clip(0.0, 10.0)
     score += latent_bonus
 
     # Small tier separation so RESEARCH rows don't intermix above WATCH rows when base points tie.
@@ -2662,7 +3059,6 @@ def compute_watch_scores(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     penalty += why.str.contains("no_break", case=False, regex=False).astype(float) * 4.0
     penalty += why.str.contains("no_vol_expansion", case=False, regex=False).astype(float) * 4.0
     penalty += why.str.contains("no_acceptance", case=False, regex=False).astype(float) * 4.0
-    penalty += why.str.contains("low_compression", case=False, regex=False).astype(float) * 3.0
     penalty += why.str.contains("low_vol_persist", case=False, regex=False).astype(float) * 3.0
     penalty += why.str.contains("bias_conflict", case=False, regex=False).astype(float) * 3.0
 
@@ -2682,8 +3078,8 @@ def compute_watch_scores(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     ranked = ranked.assign(_lane_pri=lane_pri.values, _vwap_abs=vwap_dist_abs.values)
 
     ranked = ranked.sort_values(
-        by=["action_tier", "watch_score", "_lane_pri", "vol_expansion", "compression_score", "vol_persist_60d", "_vwap_abs"],
-        ascending=[False, False, False, False, False, False, False],
+        by=["action_tier", "class_priority", "quality_score", "watch_score", "_lane_pri", "vol_expansion", "vol_persist_60d", "_vwap_abs"],
+        ascending=[False, False, False, False, False, False, False, False],
         kind="mergesort",
     )
 
@@ -2711,10 +3107,20 @@ def compute_and_rank_subset(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     """Compute watch_score/watch_rank on a subset and return sorted best-first."""
     if df is None or len(df) == 0:
         return df
-    d2 = compute_watch_scores(df, p)
+    d2 = df.copy()
+    if "watch_score" not in d2.columns or "action_tier" not in d2.columns:
+        d2 = compute_watch_scores(d2, p)
+    if "quality_score" not in d2.columns or "signal_class" not in d2.columns:
+        d2 = enrich_quality_and_classes(d2)
+    # Ensure class-driven entry overrides (e.g., converted SKIPs) are reflected in tier/rank.
+    d2 = compute_watch_scores(d2, p)
+    d2 = enrich_quality_and_classes(d2)
     # Best-first ordering within any subset
     tier_col = "action_tier" if "action_tier" in d2.columns else "rank_bucket"
-    d2 = d2.sort_values([tier_col, "watch_score", "watch_rank"], ascending=[False, False, True], kind="mergesort")
+    for c in ["class_priority", "quality_score", "watch_rank"]:
+        if c not in d2.columns:
+            d2[c] = 0
+    d2 = d2.sort_values([tier_col, "class_priority", "quality_score", "watch_score", "watch_rank"], ascending=[False, False, False, False, True], kind="mergesort")
     # Re-assign ranks within subset (best-first)
     d2["watch_rank"] = np.arange(1, len(d2) + 1)
     return d2
@@ -2899,6 +3305,17 @@ def main() -> int:
     run_ts = _now_utc_iso()
 
     uni = load_universe(p)
+    s1_meta = load_step1_metadata(p.step1_csv)
+    if s1_meta is not None and not s1_meta.empty:
+        uni["ticker"] = _norm_ticker_series(uni["ticker"])
+        uni = uni.merge(s1_meta, on="ticker", how="left", suffixes=("", "_s1"))
+        for c in ["step01_history__percentile", "step01_history__z_score", "step01_history__ats_quiet_ok", "step01_history__ats_quiet_strict"]:
+            c_s1 = f"{c}_s1"
+            if c_s1 in uni.columns:
+                uni[c] = pd.to_numeric(uni[c], errors="coerce").where(pd.to_numeric(uni[c], errors="coerce").notna(), pd.to_numeric(uni[c_s1], errors="coerce"))
+                uni = uni.drop(columns=[c_s1], errors="ignore")
+    step4_ctx = load_step4_context(p.step4_csv)
+
     tickers = uni["ticker"].tolist()
     symbols = uni["fetch_symbol"].tolist()
 
@@ -2979,10 +3396,25 @@ def main() -> int:
                 "anomaly_week_end_date": urow.get("anomaly_week_end_date", np.nan),
                 "atr_pct": urow.get("atr_pct", np.nan),
                 "ret_20d": urow.get("ret_20d", np.nan),
+                "ret_60d": urow.get("ret_60d", np.nan),
                 "travel_60d": urow.get("travel_60d", np.nan),
                 "bias_missing_inputs": urow.get("bias_missing_inputs", np.nan),
-                "risk_mult": urow.get("risk_mult", urow.get("step04_risk_mult", urow.get("step04__risk_mult", np.nan))),
-                "regime_score": urow.get("regime_score", urow.get("step04_regime_score", urow.get("step04__regime_score", np.nan))),
+                "latent_score": urow.get("latent_score", np.nan),
+                "latent_tier": urow.get("latent_tier", np.nan),
+                "ret60_good": urow.get("ret60_good", np.nan),
+                "ret60_strong": urow.get("ret60_strong", np.nan),
+                "volpersist_good": urow.get("volpersist_good", np.nan),
+                "volpersist_strong": urow.get("volpersist_strong", np.nan),
+                "step01_history__percentile": urow.get("step01_history__percentile", np.nan),
+                "step01_history__z_score": urow.get("step01_history__z_score", np.nan),
+                "step01_history__ats_quiet_ok": urow.get("step01_history__ats_quiet_ok", np.nan),
+                "step01_history__ats_quiet_strict": urow.get("step01_history__ats_quiet_strict", np.nan),
+                "risk_mult": urow.get("risk_mult", urow.get("step04_risk_mult", step4_ctx.get("market_risk_mult", np.nan))),
+                "regime_score": urow.get("regime_score", urow.get("step04_regime_score", step4_ctx.get("market_regime_score", np.nan))),
+                "market_regime": urow.get("market_regime", step4_ctx.get("market_regime", "")),
+                "market_regime_score": urow.get("market_regime_score", step4_ctx.get("market_regime_score", np.nan)),
+                "market_risk_mult": urow.get("market_risk_mult", step4_ctx.get("market_risk_mult", np.nan)),
+                "is_peak_bull": urow.get("is_peak_bull", step4_ctx.get("is_peak_bull", 0)),
             }
 
             # Compute anomaly age in business days (as-of last available bar after apply_asof)
@@ -3015,14 +3447,34 @@ def main() -> int:
                         "atr_pct",
                         "anomaly_week_end_date",
                         "ret_20d",
+                        "ret_60d",
                         "travel_60d",
                         "bias_missing_inputs",
+                        "latent_score",
+                        "latent_tier",
+                        "ret60_good",
+                        "ret60_strong",
+                        "volpersist_good",
+                        "volpersist_strong",
+                        "step01_history__percentile",
+                        "step01_history__z_score",
+                        "step01_history__ats_quiet_ok",
+                        "step01_history__ats_quiet_strict",
                         "risk_mult",
                         "regime_score",
+                        "market_regime",
+                        "market_regime_score",
+                        "market_risk_mult",
+                        "is_peak_bull",
                         "anomaly_age_bdays",
                     ]
                 }
             )
+            stale_limit_bdays = int(p.max_anomaly_age_bdays) if (p.max_anomaly_age_bdays and int(p.max_anomaly_age_bdays) > 0) else 0
+            age_v = _num_or_nan(meta.get("anomaly_age_bdays"))
+            is_anomaly_stale = int(stale_limit_bdays > 0 and np.isfinite(age_v) and float(age_v) > float(stale_limit_bdays))
+            base["anomaly_stale_limit_bdays"] = stale_limit_bdays
+            base["is_anomaly_stale"] = is_anomaly_stale
 
             # Snapshot features at the (as-of) last bar (regime routed)
             feat = compute_entry_features(df, p, meta)
@@ -3066,24 +3518,10 @@ def main() -> int:
                     base["entry_regime"] = ""
             else:
                 base.update(feat)
-                # If we have an anomaly date, enforce a decay timer to avoid acting on stale positioning.
-                if p.max_anomaly_age_bdays and int(p.max_anomaly_age_bdays) > 0:
-                    try:
-                        age = meta.get("anomaly_age_bdays")
-                        age_v = float(age) if (age is not None and not pd.isna(age)) else float("nan")
-                        if np.isfinite(age_v) and age_v > float(p.max_anomaly_age_bdays):
-                            # Force skip (both entry + watch) to keep pipeline deterministic.
-                            base["entry_direction"] = "SKIP"
-                            base["entry_signal"] = 0
-                            base["watch_direction"] = "SKIP"
-                            base["watch_signal"] = 0
-                            if "final_direction" in base:
-                                base["final_direction"] = "SKIP"
-                            w = str(base.get("why") or "")
-                            tag = f"anomaly_stale({int(age_v)})"
-                            base["why"] = (w + (";" if w else "") + tag)
-                    except Exception:
-                        pass
+                if int(base.get("is_anomaly_stale", 0)) == 1:
+                    w = str(base.get("why") or "")
+                    tag = f"stale_anomaly_flag({int(age_v)})"
+                    base["why"] = (w + (";" if w else "") + tag)
 
             # Add a normalized lane that is consistent with the chosen entry_regime
             base["lane_norm"] = normalize_lane_for_regime(str(base.get("lane") or ""), str(base.get("entry_regime") or ""))
@@ -3139,14 +3577,33 @@ def main() -> int:
                                     "atr_pct",
                                     "anomaly_week_end_date",
                                     "ret_20d",
+                                    "ret_60d",
                                     "travel_60d",
                                     "bias_missing_inputs",
+                                    "latent_score",
+                                    "latent_tier",
+                                    "ret60_good",
+                                    "ret60_strong",
+                                    "volpersist_good",
+                                    "volpersist_strong",
+                                    "step01_history__percentile",
+                                    "step01_history__z_score",
+                                    "step01_history__ats_quiet_ok",
+                                    "step01_history__ats_quiet_strict",
                                     "risk_mult",
                                     "regime_score",
+                                    "market_regime",
+                                    "market_regime_score",
+                                    "market_risk_mult",
+                                    "is_peak_bull",
                                     "anomaly_age_bdays",
                                 ]
                             }
                         )
+                        stale_limit_bdays = int(p.max_anomaly_age_bdays) if (p.max_anomaly_age_bdays and int(p.max_anomaly_age_bdays) > 0) else 0
+                        age_v = _num_or_nan(meta.get("anomaly_age_bdays"))
+                        r["anomaly_stale_limit_bdays"] = stale_limit_bdays
+                        r["is_anomaly_stale"] = int(stale_limit_bdays > 0 and np.isfinite(age_v) and float(age_v) > float(stale_limit_bdays))
                         r.update(fi)
                         r["tier_mode"] = ((p.tier_mode or "").strip().upper() or "UNK")
                         r["entry_regime"] = str(r.get("entry_regime") or "")
@@ -3234,6 +3691,35 @@ def main() -> int:
     if out.empty:
         out = pd.DataFrame(columns=["ticker", "yahoo_symbol", "entry_signal", "entry_direction", "why"])
 
+    # Ensure market regime context columns are present even when failures are returned.
+    for c, v in [
+        ("market_regime", step4_ctx.get("market_regime", "")),
+        ("market_regime_score", step4_ctx.get("market_regime_score", np.nan)),
+        ("market_risk_mult", step4_ctx.get("market_risk_mult", np.nan)),
+        ("is_peak_bull", step4_ctx.get("is_peak_bull", 0)),
+        ("step01_history__percentile", np.nan),
+        ("step01_history__z_score", np.nan),
+        ("step01_history__ats_quiet_ok", np.nan),
+        ("step01_history__ats_quiet_strict", np.nan),
+        ("ret_60d", np.nan),
+        ("latent_score", np.nan),
+        ("latent_tier", np.nan),
+        ("ret60_good", np.nan),
+        ("ret60_strong", np.nan),
+        ("volpersist_good", np.nan),
+        ("volpersist_strong", np.nan),
+    ]:
+        if c not in out.columns:
+            out[c] = v
+    if "market_regime" in out.columns:
+        out["market_regime"] = out["market_regime"].fillna(step4_ctx.get("market_regime", "")).astype(str).str.upper()
+    if "market_regime_score" in out.columns:
+        out["market_regime_score"] = pd.to_numeric(out["market_regime_score"], errors="coerce").fillna(_num_or_nan(step4_ctx.get("market_regime_score")))
+    if "market_risk_mult" in out.columns:
+        out["market_risk_mult"] = pd.to_numeric(out["market_risk_mult"], errors="coerce").fillna(_num_or_nan(step4_ctx.get("market_risk_mult")))
+    if "is_peak_bull" in out.columns:
+        out["is_peak_bull"] = pd.to_numeric(out["is_peak_bull"], errors="coerce").fillna(_num_or_nan(step4_ctx.get("is_peak_bull"))).fillna(0).astype(int)
+
     # Run metadata (same for all rows produced in this execution)
     out["run_id"] = run_id
     out["run_ts"] = run_ts
@@ -3267,16 +3753,33 @@ def main() -> int:
         + "|" + out["entry_direction"].astype(str)
     )
 
-    # Add deterministic scoring/ranking (does NOT change signal logic)
+    # Add deterministic scoring/ranking + class enrichment.
+    # Two-pass keeps quality score aligned with watch_score while allowing class-driven entry overrides
+    # (e.g., converted SKIP tiers) to feed back into final ranking/action_tier.
     out = compute_watch_scores(out, p)
+    out = enrich_quality_and_classes(out)
+    out = compute_watch_scores(out, p)
+    out = enrich_quality_and_classes(out)
+
+    # Rebuild signal_key after class/entry overrides so downstream uses executable direction state.
+    out["signal_key"] = (
+        out["ticker"].astype(str)
+        + "|" + out["signal_date"].astype(str)
+        + "|" + out["tier_mode"].astype(str)
+        + "|" + out["entry_regime"].astype(str)
+        + "|" + out["entry_direction"].astype(str)
+    )
 
     downloaded_ok = int((~out["why"].astype(str).fillna("").str.contains("download_fail", case=False, regex=False)).sum())
 
     # Write the full table best-first (ranked). This fixes the "CSV not ranked" issue.
     tier_col = "action_tier" if "action_tier" in out.columns else "rank_bucket"
+    for c in ["class_priority", "quality_score", "watch_rank"]:
+        if c not in out.columns:
+            out[c] = 0
     out_sorted = out.sort_values(
-        [tier_col, "watch_score", "watch_rank"],
-        ascending=[False, False, True],
+        [tier_col, "class_priority", "quality_score", "watch_score", "watch_rank"],
+        ascending=[False, False, False, False, True],
         kind="mergesort",
     )
 
@@ -3302,6 +3805,8 @@ def main() -> int:
     sig_path = p.out_dir / f"step5_signals_{p.in_csv.stem}.csv"
     if p.scan_days and p.scan_days > 1:
         signals = pd.DataFrame(signal_rows)
+        if not signals.empty:
+            signals = enrich_quality_and_classes(signals)
         signals = compute_and_rank_subset(signals, p)
         # Do NOT re-sort by ticker/date; keep best-first ordering.
         signals.to_csv(sig_path, index=False)
@@ -3344,6 +3849,10 @@ def main() -> int:
                 "factor_v2_p0_long_pass", "factor_v2_p0_short_pass", "factor_v2_p0_score_long", "factor_v2_p0_score_short",
                 "factor_v3_long_pass", "factor_v3_short_pass", "factor_v3_score_long", "factor_v3_score_short",
                 "entry_direction", "entry_signal", "watch_direction", "watch_signal", "watch_score", "watch_rank", "action_tier", "action_rank", "last_date",
+                "market_regime", "market_regime_score", "is_peak_bull",
+                "anomaly_age_bdays", "anomaly_stale_limit_bdays", "is_anomaly_stale",
+                "quality_score", "quality_band", "signal_class", "skip_tier", "is_skip_converted", "is_long_elite_sizeup", "is_coverage_premium", "coverage_premium_tier",
+                "book", "target_hold_bdays", "expected_return_used", "expected_return_source", "rr_expected", "size_mult", "short_allowed",
                 "range_high", "range_low", "range_pct", "atr_pct", "eff_buffer", "buffer_source", "long_trigger", "short_trigger",
                 "last_close", "vol_ma", "last_volume", "vol_expansion",
                 "anchored_vwap", "vwap_dist_pct", "vwap_dist_atr", "vwap_unpinned",
@@ -3363,6 +3872,14 @@ def main() -> int:
         if "lane" in out.columns:
             print("\nSignals by lane:")
             print(out.loc[out["entry_signal"] == 1, "lane"].value_counts().to_string())
+        if "signal_class" in out.columns:
+            print("\nSignals by class:")
+            print(out["signal_class"].value_counts().to_string())
+        if "skip_tier" in out.columns:
+            t = out[out.get("is_skip_converted", 0) == 1]["skip_tier"].astype(str)
+            if len(t) > 0:
+                print("\nConverted SKIP tiers:")
+                print(t.value_counts().to_string())
     except Exception:
         pass
 

@@ -198,12 +198,16 @@ def _resolve_week_for_date(
     target_date: pd.Timestamp,
     available_weeks: List[pd.Timestamp],
     lag_bdays: int = 0,
+    lag_weeks: int = 0,
     ats_asof: Optional[str] = None,
 ) -> Optional[pd.Timestamp]:
     if not available_weeks:
         return None
     anchor = _compute_ats_anchor_date(target_date, lag_bdays=lag_bdays, ats_asof=ats_asof)
     prior = [w for w in available_weeks if w <= anchor]
+    if lag_weeks > 0:
+        floor_dt = (anchor - pd.Timedelta(weeks=max(0, int(lag_weeks)))).normalize()
+        prior = [w for w in prior if w >= floor_dt]
     return prior[-1] if prior else None
 
 
@@ -211,13 +215,23 @@ def _resolve_week_for_date_with_availability(
     target_date: pd.Timestamp,
     week_availability: List[Tuple[pd.Timestamp, pd.Timestamp]],
     lag_bdays: int = 0,
+    lag_weeks: int = 0,
     ats_asof: Optional[str] = None,
 ) -> Optional[pd.Timestamp]:
     if not week_availability:
         return None
     anchor = _compute_ats_anchor_date(target_date, lag_bdays=lag_bdays, ats_asof=ats_asof)
-    prior = [w for (w, available_on) in week_availability if w <= anchor and available_on <= anchor]
-    return prior[-1] if prior else None
+    prior = [(w, available_on) for (w, available_on) in week_availability if w <= anchor and available_on <= anchor]
+    if not prior:
+        return None
+    # In DB availability mode, apply the window over availability timestamps
+    # (i.e., "recent files seen by that date"), then pick the latest ATS week label.
+    if lag_weeks > 0:
+        floor_avail = (anchor - pd.Timedelta(weeks=max(0, int(lag_weeks)))).normalize()
+        prior = [(w, a) for (w, a) in prior if a >= floor_avail]
+    if not prior:
+        return None
+    return max((w for (w, _a) in prior))
 
 
 def _expected_step2_tradable_path(step1_candidates_path: str) -> Path:
@@ -248,7 +262,7 @@ def main():
     parser.add_argument("--start-date", required=True)
     parser.add_argument("--end-date", required=True)
     parser.add_argument("--tier-mode", default="T2", choices=["T1", "T2"])
-    parser.add_argument("--source", default="tiingo", choices=["tiingo", "alphavantage", "yahoo"])
+    parser.add_argument("--source", default="alphavantage", choices=["tiingo", "alphavantage", "yahoo"])
     parser.add_argument(
         "--run-root",
         default="",
@@ -274,6 +288,12 @@ def main():
         type=int,
         default=0,
         help="Business-day lag for ATS week availability mapping (backfill only).",
+    )
+    parser.add_argument(
+        "--ats-lag-weeks",
+        type=int,
+        default=-1,
+        help="ATS week search window. Default: tier-based (T1=2, T2=4). Set 0 to search all prior weeks.",
     )
     parser.add_argument(
         "--ats-asof",
@@ -461,6 +481,34 @@ def main():
         default=0.07,
         help="Step5 factor_v2: hard ATR cap when atr_pct is available.",
     )
+    parser.add_argument(
+        "--skip-step7",
+        action="store_true",
+        help="Skip Step7 allocator during backfill day loop.",
+    )
+    parser.add_argument(
+        "--step7-max-long-positions",
+        type=int,
+        default=0,
+        help="Step7 LONG cap during backfill (0 = no cap).",
+    )
+    parser.add_argument(
+        "--step7-max-short-positions",
+        type=int,
+        default=0,
+        help="Step7 SHORT cap during backfill (0 = no cap).",
+    )
+    parser.add_argument(
+        "--step7-max-positions",
+        type=int,
+        default=0,
+        help="Step7 global cap during backfill (0 = disabled).",
+    )
+    parser.add_argument(
+        "--step7-compact",
+        action="store_true",
+        help="Run Step7 with compact review output (default is full-universe --show-all).",
+    )
     args = parser.parse_args()
     
     start_dt = pd.to_datetime(args.start_date)
@@ -489,6 +537,10 @@ def main():
     ats_source = str(args.ats_source).strip().lower()
     ats_asof = str(args.ats_asof).strip() or None
     ats_lag_bdays = max(0, int(args.ats_lag_bdays))
+    if int(args.ats_lag_weeks) >= 0:
+        ats_lag_weeks = max(0, int(args.ats_lag_weeks))
+    else:
+        ats_lag_weeks = 2 if tier_mode == "T1" else 4
     ats_fixed_week_raw = str(args.ats_fixed_week).strip()
     ats_fixed_week: Optional[pd.Timestamp] = None
     if ats_fixed_week_raw:
@@ -518,7 +570,7 @@ def main():
     else:
         print(
             f"ATS mapping controls: mode={ats_map_mode}, "
-            f"lag_bdays={ats_lag_bdays}, ats_asof={ats_asof or 'None'}"
+            f"lag_weeks={ats_lag_weeks}, lag_bdays={ats_lag_bdays}, ats_asof={ats_asof or 'None'}"
         )
 
     ats_week_availability: List[Tuple[pd.Timestamp, pd.Timestamp]] = []
@@ -558,34 +610,75 @@ def main():
     last_week_used = None
     cached_step1_candidates = None
     step1_runs = 0
+    # Week-level lock to prevent Mon->Fri ATS selection drift inside the same business week.
+    locked_calendar_week = None
+    locked_aligned_week: Optional[pd.Timestamp] = None
+    locked_anchor: Optional[pd.Timestamp] = None
     
     for dt in dates:
         d_str = dt.strftime("%Y-%m-%d")
+        calendar_week = pd.Timestamp(dt).to_period("W-FRI")
+        reused_week_lock = False
         if ats_fixed_week is not None:
             aligned_week = ats_fixed_week
+            anchor = _compute_ats_anchor_date(
+                dt,
+                lag_bdays=ats_lag_bdays,
+                ats_asof=ats_asof,
+            )
+        elif locked_calendar_week == calendar_week and locked_aligned_week is not None:
+            aligned_week = locked_aligned_week
+            anchor = locked_anchor if locked_anchor is not None else _compute_ats_anchor_date(
+                dt,
+                lag_bdays=ats_lag_bdays,
+                ats_asof=ats_asof,
+            )
+            reused_week_lock = True
         elif ats_map_mode == "availability" and ats_week_availability:
+            anchor = _compute_ats_anchor_date(
+                dt,
+                lag_bdays=ats_lag_bdays,
+                ats_asof=ats_asof,
+            )
             aligned_week = _resolve_week_for_date_with_availability(
                 dt,
                 ats_week_availability,
                 lag_bdays=ats_lag_bdays,
+                lag_weeks=ats_lag_weeks,
                 ats_asof=ats_asof,
             )
+            locked_calendar_week = calendar_week
+            locked_aligned_week = aligned_week
+            locked_anchor = anchor
         else:
+            anchor = _compute_ats_anchor_date(
+                dt,
+                lag_bdays=ats_lag_bdays,
+                ats_asof=ats_asof,
+            )
             aligned_week = _resolve_week_for_date(
                 dt,
                 ats_weeks,
                 lag_bdays=ats_lag_bdays,
+                lag_weeks=ats_lag_weeks,
                 ats_asof=ats_asof,
             )
+            locked_calendar_week = calendar_week
+            locked_aligned_week = aligned_week
+            locked_anchor = anchor
         if aligned_week is None:
-            anchor = _compute_ats_anchor_date(dt, lag_bdays=ats_lag_bdays, ats_asof=ats_asof)
             print(f"Processing {d_str} (anchor {anchor.strftime('%Y-%m-%d')})... No ATS week eligible; skipped")
             continue
         week_str = aligned_week.strftime("%Y-%m-%d")
         if ats_fixed_week is not None:
             print(f"Processing {d_str} (fixed ATS week {week_str})...", end=" ", flush=True)
+        elif reused_week_lock:
+            print(
+                f"Processing {d_str} (anchor {anchor.strftime('%Y-%m-%d')} -> ATS week {week_str}, week-lock reuse)...",
+                end=" ",
+                flush=True,
+            )
         else:
-            anchor = _compute_ats_anchor_date(dt, lag_bdays=ats_lag_bdays, ats_asof=ats_asof)
             if ats_map_mode == "availability" and aligned_week in availability_by_week:
                 available_on = availability_by_week[aligned_week].strftime("%Y-%m-%d")
                 print(
@@ -759,7 +852,7 @@ def main():
             "--cache-dir", INDICES_DIR,
             "--source", source,
             "--asof-date", d_str,
-            "--cache-fresh-bdays", "0",
+            "--cache-fresh-bdays", str(args.market_cache_fresh_bdays),
         ]
         if not run_step("step4_market_regime.py", args_s4, show_step_output=args.show_step_output):
             print("Failed at Step 4")
@@ -767,6 +860,7 @@ def main():
         # Step 4 output file is not deterministic here; record latest if present
         step4_latest = Path(OUT_DIR).glob("step4_market_regime_*.csv")
         step4_candidates = sorted(step4_latest, key=lambda p: p.stat().st_mtime, reverse=True)
+        step4_csv_for_step5 = str(step4_candidates[0]) if step4_candidates else ""
         if step4_candidates:
             record_tape("step04", step4_candidates[0], TAPE_DIR, d_str)
 
@@ -789,6 +883,7 @@ def main():
             anom_post = "20"
         args_s5 = [
             "--in-csv", str(s3_out),
+            "--step1-csv", str(s1_out),
             "--out-dir", OUT_DIR,
             "--source", source,
             "--asof-date", d_str,
@@ -839,6 +934,8 @@ def main():
             "--signals-log", str(STEP5_SIGNALS_LOG),
             "--skip-5b"
         ]
+        if step4_csv_for_step5:
+            args_s5.extend(["--step4-csv", step4_csv_for_step5])
         if args.step5_cache_only:
             args_s5.append("--cache-only")
         if not run_step("step5_entry_trigger.py", args_s5, show_step_output=args.show_step_output):
@@ -848,6 +945,41 @@ def main():
         step5_candidates = sorted(step5_latest, key=lambda p: p.stat().st_mtime, reverse=True)
         if step5_candidates:
             record_tape(f"step05_{tier_mode}", step5_candidates[0], TAPE_DIR, d_str)
+
+        # Step 7: Allocator (optional, enabled by default for full backfill flow)
+        if not args.skip_step7:
+            step5_for_step7 = step5_candidates[0] if step5_candidates else Path(OUT_DIR) / f"step5_entry_{s3_out.stem}.csv"
+            if step5_for_step7.exists():
+                args_s7 = [
+                    "--in-csv", str(step5_for_step7),
+                    "--out-dir", OUT_DIR,
+                    "--asof-date", d_str,
+                    "--equity", "50000",
+                    "--side", "BOTH",
+                    "--risk-pct", "0.0075",
+                    "--max-positions", str(int(args.step7_max_positions)),
+                    "--max-long-positions", str(int(args.step7_max_long_positions)),
+                    "--max-short-positions", str(int(args.step7_max_short_positions)),
+                    "--portfolio-risk-pct", "0.04",
+                    "--no-step7b",
+                    "--include-tier0",
+                ]
+                if not args.step7_compact:
+                    args_s7 += ["--show-all", "--top-k", "0"]
+                if step4_csv_for_step5:
+                    args_s7 += ["--regime-csv", step4_csv_for_step5]
+                if not run_step("step7_rank_allocator.py", args_s7, show_step_output=args.show_step_output):
+                    print("Failed at Step 7")
+                    continue
+
+                # Deterministic Step7 artifact paths (asof-date + tier suffix)
+                step7_tier_suffix = f"_{tier_mode}"
+                step7_trade = Path(OUT_DIR) / f"step7_trade_sheet_{d_str}{step7_tier_suffix}.csv"
+                step7_blocked = Path(OUT_DIR) / f"step7_blocked_{d_str}{step7_tier_suffix}.csv"
+                step7_orders = Path(OUT_DIR) / f"step7_orders_{d_str}{step7_tier_suffix}.csv"
+                record_tape(f"step07_trade_{tier_mode}", step7_trade, TAPE_DIR, d_str)
+                record_tape(f"step07_blocked_{tier_mode}", step7_blocked, TAPE_DIR, d_str)
+                record_tape(f"step07_orders_{tier_mode}", step7_orders, TAPE_DIR, d_str)
             
         print("OK")
         success_count += 1

@@ -9,10 +9,50 @@ from datetime import datetime
 import sys
 import subprocess
 from pathlib import Path
-from typing import List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional
 
 import numpy as np
 import pandas as pd
+
+try:
+    from step5_signal_config import (
+        CLASS_PRIORITY as STEP5_CLASS_PRIORITY,
+        KELLY_PRIORS as STEP5_KELLY_PRIORS,
+        RISK_SETTINGS as STEP5_RISK_SETTINGS,
+    )
+except Exception:
+    STEP5_CLASS_PRIORITY = {
+        "LONG_ELITE": 700,
+        "SKIP_TIER_A": 690,
+        "SKIP_TIER_B": 680,
+        "SKIP_TIER_C": 670,
+        "COVERAGE_PREMIUM_B": 660,
+        "COVERAGE_PREMIUM_A": 650,
+        "COVERAGE": 500,
+        "SHORT_PREMIUM": 450,
+        "SHORT_STD": 100,
+        "SKIP": 0,
+        "UNCLASSIFIED": 0,
+    }
+    STEP5_KELLY_PRIORS = {
+        "LONG_ELITE": {"p": 0.919, "avg_win": 0.0634, "avg_loss": 0.0162},
+        "LONG_ELITE_SIZEUP": {"p": 0.919, "avg_win": 0.0751, "avg_loss": 0.0162},
+        "SKIP_TIER_A": {"p": 0.950, "avg_win": 0.0360, "avg_loss": 0.0100},
+        "SKIP_TIER_B": {"p": 0.950, "avg_win": 0.0440, "avg_loss": 0.0100},
+        "SKIP_TIER_C": {"p": 0.900, "avg_win": 0.0470, "avg_loss": 0.0150},
+        "COVERAGE_PREMIUM_A": {"p": 0.917, "avg_win": 0.0617, "avg_loss": 0.0158},
+        "COVERAGE_PREMIUM_B": {"p": 0.941, "avg_win": 0.0673, "avg_loss": 0.0035},
+        "COVERAGE": {"p": 0.587, "avg_win": 0.0950, "avg_loss": 0.0800},
+        "SHORT_PREMIUM": {"p": 0.900, "avg_win": 0.0400, "avg_loss": 0.0200},
+        "SHORT_STD": {"p": 0.600, "avg_win": 0.0118, "avg_loss": 0.0190},
+    }
+    STEP5_RISK_SETTINGS = {
+        "kelly_fraction": 0.25,
+        "kelly_clip_max": 0.15,
+        "default_p": 0.50,
+        "default_avg_win": 0.03,
+        "default_avg_loss": 0.03,
+    }
 
 
 @dataclass
@@ -39,6 +79,10 @@ class Params:
     risk_dollars: float
     regime_csv: Optional[Path]
     strict_regime: bool
+    portfolio_risk_pct: float
+    max_positions: int
+    max_long_positions: int
+    max_short_positions: int
 
     # Readiness
     slippage_cap_pct: float
@@ -84,6 +128,30 @@ REQUIRED_COLS = [
     "range_low",
     "why",
 ]
+
+
+SHIPPING_CLUSTER_TICKERS = {
+    "FRO",
+    "TRMD",
+    "ASC",
+    "STNG",
+    "TNK",
+    "LPG",
+    "EURN",
+    "DHT",
+    "HAFNI",
+}
+
+
+LONG_CLASS_PRIORITY = {
+    "LONG_ELITE",
+    "SKIP_TIER_A",
+    "SKIP_TIER_B",
+    "SKIP_TIER_C",
+    "COVERAGE_PREMIUM_B",
+    "COVERAGE_PREMIUM_A",
+    "COVERAGE",
+}
 
 
 def _safe_float(x, default=np.nan) -> float:
@@ -136,11 +204,15 @@ def parse_args() -> Params:
     ap.add_argument("--fill-risk-mult", default=0.25, type=float, help="When filling (non-tier2), risk budget multiplier (e.g., 0.25 = quarter size).")
     ap.add_argument("--show-all", action="store_true", help="Ignore review caps and output a plan for ALL rows.")
 
-    ap.add_argument("--equity", default=0.0, type=float, help="Account equity; used if risk-dollars is 0")
-    ap.add_argument("--risk-pct", default=0.0, type=float, help="Per-trade risk as fraction of equity (0.01 = 1%)")
+    ap.add_argument("--equity", default=50000.0, type=float, help="Account equity; used if risk-dollars is 0")
+    ap.add_argument("--risk-pct", default=0.0075, type=float, help="Per-trade risk as fraction of equity (0.0075 = 0.75%)")
     ap.add_argument("--risk-dollars", default=0.0, type=float, help="Per-trade fixed risk dollars (overrides equity*risk-pct)")
     ap.add_argument("--regime-csv", default="", type=str, help="Optional Step 4 market regime CSV. If provided, risk budget is scaled by risk_mult.")
     ap.add_argument("--strict-regime", action="store_true", help="If set and --regime-csv is provided but cannot be read, exit with error instead of falling back to risk_mult=1.0")
+    ap.add_argument("--portfolio-risk-pct", default=0.04, type=float, help="Maximum aggregate risk budget as pct of equity.")
+    ap.add_argument("--max-positions", default=5, type=int, help="Legacy global max allocated positions (fallback if side caps not provided).")
+    ap.add_argument("--max-long-positions", default=None, type=int, help="Maximum allocated LONG positions.")
+    ap.add_argument("--max-short-positions", default=None, type=int, help="Maximum allocated SHORT positions.")
 
     ap.add_argument("--slippage-cap-pct", default=0.03, type=float, help="Max allowed trigger distance as pct of last_close")
     ap.add_argument("--slippage-atr-mult", default=1.5, type=float, help="Max allowed trigger distance as atr_mult*atr_pct*last_close")
@@ -214,6 +286,10 @@ def parse_args() -> Params:
         risk_dollars=float(a.risk_dollars),
         regime_csv=Path(a.regime_csv) if str(a.regime_csv).strip() else None,
         strict_regime=bool(a.strict_regime),
+        portfolio_risk_pct=float(a.portfolio_risk_pct),
+        max_positions=int(a.max_positions),
+        max_long_positions=int(a.max_long_positions) if a.max_long_positions is not None else int(a.max_positions),
+        max_short_positions=int(a.max_short_positions) if a.max_short_positions is not None else int(a.max_positions),
         slippage_cap_pct=float(a.slippage_cap_pct),
         slippage_atr_mult=float(a.slippage_atr_mult),
         stop_buffer_atr_mult=float(a.stop_buffer_atr_mult),
@@ -259,6 +335,57 @@ def load_step5(p: Params) -> pd.DataFrame:
     df["lane_norm"] = df["lane_norm"].str.upper().str.strip()
     df["entry_direction"] = df["entry_direction"].str.upper().str.strip()
 
+    # Step5 classing fields (fallback-safe for older files).
+    if "signal_class" not in df.columns:
+        df["signal_class"] = "UNCLASSIFIED"
+    df["signal_class"] = df["signal_class"].astype(str).str.upper().str.strip()
+
+    if "book" not in df.columns:
+        df["book"] = ""
+    df["book"] = df["book"].astype(str).str.upper().str.strip()
+
+    if "quality_score" not in df.columns:
+        df["quality_score"] = np.nan
+    df["quality_score"] = pd.to_numeric(df["quality_score"], errors="coerce")
+
+    if "class_priority" not in df.columns:
+        df["class_priority"] = df["signal_class"].map(STEP5_CLASS_PRIORITY).fillna(0)
+    df["class_priority"] = pd.to_numeric(df["class_priority"], errors="coerce").fillna(0).astype(int)
+
+    if "short_allowed" not in df.columns:
+        # Conservative fallback: only SHORT_PREMIUM is short-eligible.
+        df["short_allowed"] = (df["signal_class"] == "SHORT_PREMIUM").astype(int)
+    df["short_allowed"] = pd.to_numeric(df["short_allowed"], errors="coerce").fillna(0).astype(int)
+
+    if "size_mult" not in df.columns:
+        df["size_mult"] = 1.0
+    df["size_mult"] = pd.to_numeric(df["size_mult"], errors="coerce").fillna(1.0)
+
+    if "target_hold_bdays" not in df.columns:
+        df["target_hold_bdays"] = 0
+    df["target_hold_bdays"] = pd.to_numeric(df["target_hold_bdays"], errors="coerce").fillna(0).astype(int)
+
+    if "rr_expected" not in df.columns:
+        df["rr_expected"] = np.nan
+    df["rr_expected"] = pd.to_numeric(df["rr_expected"], errors="coerce")
+
+    if "market_regime" not in df.columns:
+        df["market_regime"] = df["entry_regime"]
+    df["market_regime"] = df["market_regime"].astype(str).str.upper().str.strip()
+
+    if "market_regime_score" not in df.columns:
+        df["market_regime_score"] = np.nan
+    df["market_regime_score"] = pd.to_numeric(df["market_regime_score"], errors="coerce")
+
+    if "is_peak_bull" not in df.columns:
+        df["is_peak_bull"] = ((df["market_regime"] == "BULL") & (df["market_regime_score"] >= 90)).astype(int)
+    df["is_peak_bull"] = pd.to_numeric(df["is_peak_bull"], errors="coerce").fillna(0).astype(int)
+
+    for c in ["sector", "gics_sector", "industry"]:
+        if c not in df.columns:
+            df[c] = ""
+        df[c] = df[c].astype(str)
+
     # Ensure watch_direction exists and is string
     if "watch_direction" not in df.columns:
         df["watch_direction"] = ""
@@ -270,73 +397,29 @@ def load_step5(p: Params) -> pd.DataFrame:
         df["vwap_dist_pct"] = np.nan
     df["vwap_dist_pct"] = pd.to_numeric(df["vwap_dist_pct"], errors="coerce")
 
-    # Ensure best-first ordering exists even if file is not sorted
-    df = df.sort_values(["action_tier", "watch_score", "watch_rank"], ascending=[False, False, True], kind="mergesort")
+    # Ensure best-first ordering exists even if file is not sorted.
+    # class_priority is the primary driver after Step5 class tagging.
+    df = df.sort_values(
+        ["class_priority", "action_tier", "watch_score", "watch_rank"],
+        ascending=[False, False, False, True],
+        kind="mergesort",
+    )
 
     return df
 
 
 def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
-    # Tier 2 first, then tier 1, then optionally tier 0
-    t2_all = df[df["action_tier"] == 2].copy()
-
-    def _pre_ready(r: pd.Series) -> int:
-        entry_price, side, _ = compute_entry_price(r)
-        last_close = _safe_float(r.get("last_close"))
-        atr_pct = _safe_float(r.get("atr_pct"))
-        vwap_unpinned = _safe_float(r.get("vwap_unpinned"))
-
-        # Tier2 candidates must come from true Step 5 entry signals.
-        if int(r.get("entry_signal", 0)) != 1:
-            return 0
-
-        if side not in {"LONG", "SHORT"}:
-            return 0
-        if int(vwap_unpinned) != 1:
-            return 0
-        if not (np.isfinite(entry_price) and entry_price > 0 and np.isfinite(last_close) and last_close > 0):
-            return 0
-
-        absdiff = abs(entry_price - last_close)
-        cap1 = p.slippage_cap_pct * last_close
-        cap2 = p.slippage_atr_mult * _clip_nonneg(atr_pct) * last_close
-        cap = min(cap1, cap2) if (cap2 and cap2 > 0) else cap1
-        if absdiff > cap:
-            return 0
-        return 1
-
-    pre_ready = t2_all.apply(_pre_ready, axis=1)
-    if isinstance(pre_ready, pd.DataFrame):
-        # Defensive: some malformed inputs can cause row-apply to return frame-like output.
-        pre_ready = pre_ready.iloc[:, 0]
-    pre_ready = pd.to_numeric(pre_ready, errors="coerce").fillna(0).astype(int)
-    tier2_limit = max(0, p.max_tier2)
-
-    t2_ready = t2_all.loc[pre_ready == 1].copy().head(tier2_limit)
-    if len(t2_ready) < tier2_limit:
-        need = tier2_limit - len(t2_ready)
-        remaining = t2_all[~t2_all.index.isin(t2_ready.index)].copy().head(max(0, need))
-        t2 = pd.concat([t2_ready, remaining], axis=0)
-    else:
-        t2 = t2_ready
-
-    t1 = df[df["action_tier"] == 1].copy().head(max(0, p.max_tier1))
-
-    out = pd.concat([t2, t1], axis=0)
-
-    if len(out) < p.total_review and p.include_tier0:
-        need = p.total_review - len(out)
-        t0 = df[df["action_tier"] == 0].copy().head(max(0, need))
-        out = pd.concat([out, t0], axis=0)
-
-    # If still short (no tier0 requested or no rows), keep what we have
-    out = out.drop_duplicates(subset=["ticker"], keep="first")
-    out = out.head(max(0, p.total_review)).copy()
-
-    # Re-rank within the review subset
-    out = out.sort_values(["action_tier", "watch_score", "watch_rank"], ascending=[False, False, True], kind="mergesort")
+    # Step5 now tags executable classes. Review should prioritize class + quality.
+    out = df.copy()
+    out = out.sort_values(
+        ["class_priority", "quality_score", "watch_score", "watch_rank"],
+        ascending=[False, False, False, True],
+        kind="mergesort",
+    )
+    out = out.drop_duplicates(subset=["ticker", "entry_direction"], keep="first")
+    if p.total_review > 0:
+        out = out.head(max(0, p.total_review)).copy()
     out["review_rank"] = np.arange(1, len(out) + 1)
-
     return out
 
 
@@ -407,6 +490,93 @@ def infer_side(row: pd.Series) -> str:
         return "SHORT"
 
     return "SKIP"
+
+
+def _effective_regime(row: pd.Series) -> str:
+    rg = str(row.get("market_regime", "")).upper().strip()
+    if rg:
+        return rg
+    return str(row.get("entry_regime", "")).upper().strip()
+
+
+def _regime_size_mult(row: pd.Series, side: str) -> float:
+    # Requested long sizing policy: NEUTRAL=1.00, BULL=0.80, peak bull=0.65.
+    # Shorts are already heavily filtered and keep 1.0 budget here.
+    if str(side).upper().strip() != "LONG":
+        return 1.0
+    regime = _effective_regime(row)
+    is_peak = int(pd.to_numeric(row.get("is_peak_bull"), errors="coerce")) == 1
+    if regime == "BULL":
+        return 0.65 if is_peak else 0.80
+    return 1.0
+
+
+def _sector_bucket(row: pd.Series) -> str:
+    t = str(row.get("ticker", "")).upper().strip()
+    if t in SHIPPING_CLUSTER_TICKERS:
+        return "SHIPPING_CLUSTER"
+    for c in ("gics_sector", "sector", "industry"):
+        v = str(row.get(c, "")).strip().upper()
+        if v and v not in {"NAN", "NONE"}:
+            return v
+    return ""
+
+
+def _kelly_metrics_for_class(signal_class: str) -> Tuple[float, float, float, float, float]:
+    sc = str(signal_class or "").upper().strip()
+    pri = STEP5_KELLY_PRIORS.get(sc, {})
+    p = _safe_float(pri.get("p"), default=_safe_float(STEP5_RISK_SETTINGS.get("default_p"), default=0.5))
+    avg_win = _safe_float(pri.get("avg_win"), default=_safe_float(STEP5_RISK_SETTINGS.get("default_avg_win"), default=0.03))
+    avg_loss = _safe_float(pri.get("avg_loss"), default=_safe_float(STEP5_RISK_SETTINGS.get("default_avg_loss"), default=0.03))
+
+    if not np.isfinite(p):
+        p = 0.5
+    if not np.isfinite(avg_win) or avg_win <= 0:
+        avg_win = 0.03
+    if not np.isfinite(avg_loss) or avg_loss <= 0:
+        avg_loss = 0.03
+
+    b = float(avg_win / avg_loss) if avg_loss > 0 else 1.0
+    f_star = float(p - ((1.0 - p) / b)) if b > 0 else 0.0
+    deploy = _safe_float(STEP5_RISK_SETTINGS.get("kelly_fraction"), default=0.25)
+    clip_max = _safe_float(STEP5_RISK_SETTINGS.get("kelly_clip_max"), default=0.15)
+    frac_raw = float(max(0.0, deploy) * max(0.0, f_star))
+    frac = float(min(max(0.0, frac_raw), max(0.0, clip_max)))
+    return float(p), float(avg_win), float(avg_loss), float(f_star), float(frac)
+
+
+def compute_alloc_risk_budget(
+    row: pd.Series,
+    p: Params,
+    side: str,
+    market_risk_mult: float,
+) -> Dict[str, float]:
+    equity = float(max(0.0, _safe_float(p.equity, default=0.0)))
+    # Per-position hard cap remains the existing risk budget from CLI defaults.
+    pos_risk_cap = float(max(0.0, per_trade_risk_budget(p)))
+    signal_class = str(row.get("signal_class", "")).upper().strip()
+    class_mult = float(pd.to_numeric(row.get("size_mult"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("size_mult"), errors="coerce")) else 1.0
+    regime_mult = float(max(0.0, _regime_size_mult(row, side))) * float(max(0.0, market_risk_mult))
+
+    p_prior, avg_win, avg_loss, f_star, kelly_fraction = _kelly_metrics_for_class(signal_class)
+    kelly_dollar_raw = float(kelly_fraction) * float(equity) * float(max(0.0, class_mult)) * float(max(0.0, regime_mult))
+
+    # Keep legacy fixed-risk cap as hard clip for safety.
+    alloc_risk = min(float(pos_risk_cap), float(kelly_dollar_raw))
+    alloc_risk = float(max(0.0, alloc_risk))
+    return {
+        "signal_class": signal_class,
+        "p_prior": float(p_prior),
+        "avg_win_prior": float(avg_win),
+        "avg_loss_prior": float(avg_loss),
+        "kelly_f_star": float(f_star),
+        "kelly_fraction": float(kelly_fraction),
+        "kelly_dollar_raw": float(kelly_dollar_raw),
+        "position_risk_cap_dollars": float(pos_risk_cap),
+        "class_mult": float(class_mult),
+        "regime_mult": float(regime_mult),
+        "alloc_risk_budget_dollars": float(alloc_risk),
+    }
 
 
 def compute_entry_price(row: pd.Series) -> Tuple[float, str, str]:
@@ -502,11 +672,48 @@ def compute_stop_price(row: pd.Series, p: Params, side: str) -> Tuple[float, str
     return float("nan"), "stop_bad_side"
 
 
+def policy_gate_check(row: pd.Series, side: str) -> Tuple[int, str]:
+    """Hard policy gates owned by Step7 (Step5 only tags)."""
+    signal_class = str(row.get("signal_class", "")).upper().strip()
+    book = str(row.get("book", "")).upper().strip()
+    regime = _effective_regime(row)
+    lane = str(row.get("lane_norm", "")).upper().strip() or str(row.get("lane", "")).upper().strip()
+    quality_score = _safe_float(row.get("quality_score"), default=np.nan)
+    short_allowed = int(pd.to_numeric(row.get("short_allowed"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("short_allowed"), errors="coerce")) else 0
+
+    # Watch-only rows never become executable orders.
+    if book == "WATCH":
+        return 0, "watch_only"
+
+    if int(row.get("entry_signal", 0)) != 1:
+        return 0, "not_entry_signal"
+
+    if side == "SHORT":
+        if short_allowed != 1:
+            return 0, "short_policy_block"
+        if signal_class != "SHORT_PREMIUM":
+            return 0, "short_non_premium"
+        if regime != "BULL":
+            return 0, "short_regime_not_bull"
+        if lane and lane != "MID":
+            return 0, "short_lane_not_mid"
+    elif side == "LONG":
+        if np.isfinite(quality_score) and quality_score <= 2:
+            return 0, "quality_le_2"
+        if signal_class in {"LONG_ELITE", "SKIP_TIER_A", "SKIP_TIER_B", "SKIP_TIER_C"}:
+            if lane and lane != "B_LATENT":
+                return 0, "precision_lane_not_b_latent"
+    else:
+        return 0, "bad_direction"
+
+    return 1, ""
+
+
 def readiness_check(row: pd.Series, p: Params, entry_price: float, side: str, *, enforce_side_filter: bool = True) -> Tuple[int, str]:
     # Hard filters for trade-now rows. We still output all rows for review.
     if str(row.get("why", "")).strip().lower() == "download_fail":
         return 0, "download_fail"
-    if int(row.get("action_tier", 0)) == 2 and int(row.get("entry_signal", 0)) != 1:
+    if int(row.get("entry_signal", 0)) != 1:
         return 0, "not_entry_signal"
 
     # Must have basic fields
@@ -565,27 +772,32 @@ def compute_targets(entry_price: float, stop_price: float, side: str) -> Tuple[f
 def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     base_risk_budget = per_trade_risk_budget(p)
     market_risk_mult, market_risk_src = load_market_risk_mult(p)
-    effective_risk_budget = float(base_risk_budget) * float(market_risk_mult)
-    fill_risk_budget = float(effective_risk_budget) * float(max(0.0, p.fill_risk_mult))
-
     rows = []
     for _, row in df.iterrows():
         entry_price, side, entry_price_source = compute_entry_price(row)
         stop_price, stop_rule = compute_stop_price(row, p, side)
-
         rps, tp1, tp2, tp3 = compute_targets(entry_price, stop_price, side)
 
+        policy_pass, policy_reason = policy_gate_check(row, side)
         readiness_pass, readiness_fail_reason = readiness_check(row, p, entry_price, side, enforce_side_filter=True)
+        gate_pass = int(policy_pass == 1 and readiness_pass == 1)
+        blocked_reason = str(policy_reason or readiness_fail_reason or "")
 
+        rr_computed = np.nan
+        if np.isfinite(rps) and rps > 0 and np.isfinite(tp2) and np.isfinite(entry_price):
+            rr_computed = abs(float(tp2) - float(entry_price)) / float(rps)
+        rr_expected = _safe_float(row.get("rr_expected"), default=np.nan)
+        rr_final = rr_expected if np.isfinite(rr_expected) else rr_computed
+
+        kelly = compute_alloc_risk_budget(row=row, p=p, side=side, market_risk_mult=float(market_risk_mult))
+        regime_mult = float(kelly.get("regime_mult", 1.0))
+        class_mult = float(kelly.get("class_mult", 1.0))
+        alloc_risk = float(kelly.get("alloc_risk_budget_dollars", 0.0))
         shares = 0
         notional = 0.0
-        alloc_risk = float(effective_risk_budget)
-
-        # Default: only allocate to trade-now (tier2) rows that pass readiness.
-        if int(row.get("action_tier", 0)) == 2 and np.isfinite(rps) and rps > 0 and readiness_pass == 1:
-            shares = int(np.floor(alloc_risk / rps))
-            shares = max(0, shares)
-            if np.isfinite(entry_price):
+        if gate_pass == 1 and np.isfinite(rps) and rps > 0 and alloc_risk > 0:
+            shares = max(0, int(np.floor(alloc_risk / rps)))
+            if shares > 0 and np.isfinite(entry_price):
                 notional = float(shares * entry_price)
 
         rows.append(
@@ -600,94 +812,152 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
                 "risk_per_share": float(rps) if np.isfinite(rps) else np.nan,
                 "risk_budget_dollars": float(base_risk_budget),
                 "market_risk_mult": float(market_risk_mult),
-                "effective_risk_budget_dollars": float(effective_risk_budget),
-                "alloc_risk_budget_dollars": float(effective_risk_budget),
+                "regime_size_mult": float(_regime_size_mult(row, side)),
+                "class_size_mult": float(class_mult),
+                "kelly_p_prior": float(kelly.get("p_prior", np.nan)),
+                "kelly_avg_win_prior": float(kelly.get("avg_win_prior", np.nan)),
+                "kelly_avg_loss_prior": float(kelly.get("avg_loss_prior", np.nan)),
+                "kelly_f_star": float(kelly.get("kelly_f_star", np.nan)),
+                "kelly_fraction": float(kelly.get("kelly_fraction", np.nan)),
+                "kelly_dollar_raw": float(kelly.get("kelly_dollar_raw", np.nan)),
+                "position_risk_cap_dollars": float(kelly.get("position_risk_cap_dollars", base_risk_budget)),
+                "effective_risk_budget_dollars": float(alloc_risk),
+                "alloc_risk_budget_dollars": float(alloc_risk),
                 "shares": int(shares),
                 "notional": float(notional),
                 "tp1": float(tp1) if np.isfinite(tp1) else np.nan,
                 "tp2": float(tp2) if np.isfinite(tp2) else np.nan,
                 "tp3": float(tp3) if np.isfinite(tp3) else np.nan,
-                "time_stop_days": int(p.time_stop_days),
-                "regime": str(row.get("entry_regime", "")).upper().strip(),
+                "time_stop_days": int(row.get("target_hold_bdays", p.time_stop_days) or p.time_stop_days),
+                "target_hold_bdays": int(pd.to_numeric(row.get("target_hold_bdays"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("target_hold_bdays"), errors="coerce")) else int(p.time_stop_days),
+                "regime": _effective_regime(row),
                 "lane_norm": str(row.get("lane_norm", "")).upper().strip(),
                 "watch_score": float(_safe_float(row.get("watch_score"), 0.0)),
                 "action_tier": int(row.get("action_tier", 0)),
                 "review_rank": int(row.get("review_rank", 0)),
-                "readiness_pass": int(readiness_pass),
-                "readiness_fail_reason": str(readiness_fail_reason),
+                "signal_class": str(row.get("signal_class", "")).upper().strip(),
+                "book": str(row.get("book", "")).upper().strip(),
+                "quality_score": float(_safe_float(row.get("quality_score"), default=np.nan)),
+                "quality_band": str(row.get("quality_band", "")),
+                "class_priority": int(pd.to_numeric(row.get("class_priority"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("class_priority"), errors="coerce")) else 0,
+                "rr_expected": float(rr_expected) if np.isfinite(rr_expected) else np.nan,
+                "rr_final": float(rr_final) if np.isfinite(rr_final) else np.nan,
+                "short_allowed": int(pd.to_numeric(row.get("short_allowed"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("short_allowed"), errors="coerce")) else 0,
+                "readiness_pass": int(gate_pass),
+                "readiness_fail_reason": str(blocked_reason),
+                "policy_pass": int(policy_pass),
+                "policy_fail_reason": str(policy_reason),
+                "execution_pass": int(readiness_pass),
+                "execution_fail_reason": str(readiness_fail_reason),
+                "blocked_reason_code": str(blocked_reason),
+                "sector_bucket": _sector_bucket(row),
                 "why": str(row.get("why", "")),
                 "fill_reason": "",
             }
         )
 
     out = pd.DataFrame(rows)
-    # Best-first ordering: action_tier desc, watch_score desc, review_rank asc
-    out = out.sort_values(["action_tier", "watch_score", "review_rank"], ascending=[False, False, True], kind="mergesort")
+    if out.empty:
+        return out
 
-    # Action-ready subset ordering within file
-    out["action_ready_rank"] = 0
-    m = (out["action_tier"] == 2) & (out["readiness_pass"] == 1) & (out["shares"] > 0)
-    if m.any():
-        out.loc[m, "action_ready_rank"] = np.arange(1, int(m.sum()) + 1)
+    # Best-first ordering for allocation.
+    out = out.sort_values(
+        ["readiness_pass", "class_priority", "rr_final", "quality_score", "watch_score", "review_rank"],
+        ascending=[False, False, False, False, False, True],
+        kind="mergesort",
+    )
 
-    # Optional: ensure at least N allocated trades by filling from WATCH or RESEARCH.
-    # This is opt-in and sizes smaller via fill_risk_mult.
-    min_trades = int(max(0, p.min_trades))
-    fill_from = str(p.fill_min_trades_from or "NONE").upper().strip()
-    side_filter = str(p.side or "BOTH").upper().strip()
+    # Portfolio-level controls and final allocation pass.
+    max_positions = max(0, int(p.max_positions))
+    max_long_positions = max(0, int(getattr(p, "max_long_positions", max_positions)))
+    max_short_positions = max(0, int(getattr(p, "max_short_positions", max_positions)))
+    portfolio_cap = float(max(0.0, p.equity) * max(0.0, p.portfolio_risk_pct))
+    used_risk = 0.0
+    used_positions = 0
+    used_long_positions = 0
+    used_short_positions = 0
+    sector_counts: Dict[str, int] = {}
+    action_rank = 0
 
-    def _eligible_fill_mask(frame: pd.DataFrame) -> pd.Series:
-        m0 = frame["shares"].fillna(0).astype(int) == 0
-        m0 = m0 & frame["readiness_pass"].fillna(0).astype(int).eq(1)
-        m0 = m0 & frame["side"].isin(["LONG", "SHORT"])
-        if side_filter in {"LONG", "SHORT"}:
-            m0 = m0 & frame["side"].eq(side_filter)
-        # Never fill rows that have no computed plan
-        m0 = m0 & pd.to_numeric(frame["entry_price"], errors="coerce").notna()
-        m0 = m0 & pd.to_numeric(frame["stop_price"], errors="coerce").notna()
-        m0 = m0 & pd.to_numeric(frame["risk_per_share"], errors="coerce").gt(0)
-        return m0
+    for idx, r in out.iterrows():
+        if int(r.get("readiness_pass", 0)) != 1:
+            out.at[idx, "shares"] = 0
+            out.at[idx, "notional"] = 0.0
+            if not str(r.get("blocked_reason_code", "")).strip():
+                out.at[idx, "blocked_reason_code"] = "blocked"
+            continue
 
-    # Count currently allocated trades (tier2 only by default)
-    allocated_mask = (out["shares"].fillna(0).astype(int) > 0)
-    allocated_count = int(allocated_mask.sum())
-
-    if min_trades > 0 and allocated_count < min_trades and fill_from in {"WATCH", "RESEARCH"}:
-        need = min_trades - allocated_count
-
-        if fill_from == "WATCH":
-            pool = out[out["action_tier"].astype(int) == 1].copy()
-            fill_tag = "FILL_WATCH"
-        else:
-            pool = out[out["action_tier"].astype(int) == 0].copy()
-            fill_tag = "FILL_RESEARCH"
-
-        pool = pool[_eligible_fill_mask(pool)].copy()
-        # Best-first by same ordering already present
-        pool = pool.sort_values(["watch_score", "review_rank"], ascending=[False, True], kind="mergesort")
-
-        to_fill = pool.head(max(0, need))
-
-        # Apply reduced-risk sizing to fills
-        for idx, r in to_fill.iterrows():
-            rps = float(pd.to_numeric(r.get("risk_per_share"), errors="coerce"))
-            ep = float(pd.to_numeric(r.get("entry_price"), errors="coerce"))
-            if not (np.isfinite(rps) and rps > 0 and np.isfinite(ep) and ep > 0):
+        # Sector cap (max 2 per sector bucket/day when known).
+        bucket = str(r.get("sector_bucket", "")).upper().strip()
+        if bucket:
+            if sector_counts.get(bucket, 0) >= 2:
+                out.at[idx, "shares"] = 0
+                out.at[idx, "notional"] = 0.0
+                out.at[idx, "readiness_pass"] = 0
+                out.at[idx, "blocked_reason_code"] = "sector_cap"
                 continue
-            alloc_risk = float(fill_risk_budget)
-            sh = int(np.floor(alloc_risk / rps))
-            sh = max(0, sh)
-            out.loc[idx, "shares"] = sh
-            out.loc[idx, "notional"] = float(sh * ep) if sh > 0 else 0.0
-            out.loc[idx, "alloc_risk_budget_dollars"] = alloc_risk
-            out.loc[idx, "fill_reason"] = fill_tag
 
-        # Recompute action_ready_rank including fills (still best-first)
+        if max_positions > 0 and used_positions >= max_positions:
+            out.at[idx, "shares"] = 0
+            out.at[idx, "notional"] = 0.0
+            out.at[idx, "readiness_pass"] = 0
+            out.at[idx, "blocked_reason_code"] = "max_positions"
+            continue
+        side = str(r.get("side", "")).upper().strip()
+        if side == "LONG" and max_long_positions > 0 and used_long_positions >= max_long_positions:
+            out.at[idx, "shares"] = 0
+            out.at[idx, "notional"] = 0.0
+            out.at[idx, "readiness_pass"] = 0
+            out.at[idx, "blocked_reason_code"] = "max_long_positions"
+            continue
+        if side == "SHORT" and max_short_positions > 0 and used_short_positions >= max_short_positions:
+            out.at[idx, "shares"] = 0
+            out.at[idx, "notional"] = 0.0
+            out.at[idx, "readiness_pass"] = 0
+            out.at[idx, "blocked_reason_code"] = "max_short_positions"
+            continue
+
+        alloc_risk = float(pd.to_numeric(r.get("alloc_risk_budget_dollars"), errors="coerce"))
+        if not np.isfinite(alloc_risk) or alloc_risk <= 0:
+            out.at[idx, "shares"] = 0
+            out.at[idx, "notional"] = 0.0
+            out.at[idx, "readiness_pass"] = 0
+            out.at[idx, "blocked_reason_code"] = "no_risk_budget"
+            continue
+
+        if portfolio_cap > 0 and (used_risk + alloc_risk) > portfolio_cap:
+            out.at[idx, "shares"] = 0
+            out.at[idx, "notional"] = 0.0
+            out.at[idx, "readiness_pass"] = 0
+            out.at[idx, "blocked_reason_code"] = "portfolio_risk_cap"
+            continue
+
+        shares = int(pd.to_numeric(r.get("shares"), errors="coerce"))
+        if shares <= 0:
+            out.at[idx, "readiness_pass"] = 0
+            out.at[idx, "blocked_reason_code"] = "zero_shares"
+            continue
+
+        used_positions += 1
+        if side == "LONG":
+            used_long_positions += 1
+        elif side == "SHORT":
+            used_short_positions += 1
+        used_risk += alloc_risk
+        if bucket:
+            sector_counts[bucket] = sector_counts.get(bucket, 0) + 1
+        action_rank += 1
+        out.at[idx, "action_ready_rank"] = action_rank
+
+    if "action_ready_rank" not in out.columns:
         out["action_ready_rank"] = 0
-        m2 = (out["readiness_pass"].fillna(0).astype(int) == 1) & (out["shares"].fillna(0).astype(int) > 0)
-        if m2.any():
-            out.loc[m2, "action_ready_rank"] = np.arange(1, int(m2.sum()) + 1)
-
+    out["action_ready_rank"] = pd.to_numeric(out["action_ready_rank"], errors="coerce").fillna(0).astype(int)
+    out["portfolio_risk_cap_dollars"] = float(portfolio_cap)
+    out["portfolio_risk_used_dollars"] = float(used_risk)
+    out["max_long_positions"] = int(max_long_positions)
+    out["max_short_positions"] = int(max_short_positions)
+    out["used_long_positions"] = int(used_long_positions)
+    out["used_short_positions"] = int(used_short_positions)
     return out
 
 
@@ -817,9 +1087,12 @@ def main() -> int:
 
     trade_path = p.out_dir / f"step7_trade_sheet_{p.asof_date}{tier}.csv"
     orders_path = p.out_dir / f"step7_orders_{p.asof_date}{tier}.csv"
+    blocked_path = p.out_dir / f"step7_blocked_{p.asof_date}{tier}.csv"
 
     trade_sheet.to_csv(trade_path, index=False)
     orders.to_csv(orders_path, index=False)
+    blocked = trade_sheet[trade_sheet["readiness_pass"].fillna(0).astype(int) == 0].copy()
+    blocked.to_csv(blocked_path, index=False)
 
     # Optional: auto-run Step 7b post-processing
     maybe_run_step7b(p, trade_path=trade_path)
@@ -831,16 +1104,20 @@ def main() -> int:
         base_rb = per_trade_risk_budget(p)
         print(f"Market risk_mult: {market_risk_mult} (source: {market_risk_src})")
         print(f"Per-trade risk budget: base={base_rb:.2f} effective={base_rb * market_risk_mult:.2f}")
-        n_ready = int(((trade_sheet["action_tier"] == 2) & (trade_sheet["readiness_pass"] == 1) & (trade_sheet["shares"] > 0)).sum())
+        n_ready = int(((trade_sheet["readiness_pass"] == 1) & (trade_sheet["shares"] > 0)).sum())
         print(f"Trade-now rows ready: {n_ready}")
         print(f"Trade sheet written: {trade_path}")
         print(f"Orders written: {orders_path}")
+        print(f"Blocked written: {blocked_path}")
 
         cols = [
             "ticker",
             "side",
             "action_tier",
             "watch_score",
+            "signal_class",
+            "quality_score",
+            "rr_final",
             "entry_price",
             "stop_price",
             "shares",
@@ -851,6 +1128,7 @@ def main() -> int:
             "fill_reason",
             "entry_price_source",
             "readiness_pass",
+            "blocked_reason_code",
             "readiness_fail_reason",
             "why",
         ]

@@ -16,6 +16,78 @@ if str(REPO_ROOT) not in sys.path:
 
 from utilities.data_access.ohlcv_daily import get_ohlcv_daily
 
+RETURN_COLS = ["1d_ret", "2d_ret", "3d_ret", "4d_ret", "5d_ret", "10d_ret"]
+SMA_WINDOWS = (20, 50, 200)
+SMA_COLS = [f"sma_{w}" for w in SMA_WINDOWS]
+SMA_REL_COLS = [f"close_vs_sma_{w}" for w in SMA_WINDOWS]
+SMA_ANALYSIS_COLS = SMA_COLS + SMA_REL_COLS + ["sma_ready_200"]
+W52_ANALYSIS_COLS = [
+    "high_52w",
+    "low_52w",
+    "price_vs_52w_high",
+    "price_vs_52w_low",
+    "price_vs_52w_ready",
+    "price_vs_52w_band_ok",
+]
+POST_SIGNAL_ANALYSIS_COLS = [
+    "post_latest_date",
+    "post_window_bdays",
+    "post_peak_ret_to_latest",
+    "post_peak_date",
+    "post_peak_bdays",
+    "post_trough_ret_to_latest",
+    "post_trough_date",
+    "post_trough_bdays",
+]
+OHLCV_ANALYSIS_COLS = SMA_ANALYSIS_COLS + W52_ANALYSIS_COLS + POST_SIGNAL_ANALYSIS_COLS
+GATE_ANALYSIS_COLS = [
+    "gate_ret60_ret20_overextended",
+    "gate_ret60_ret20_ok",
+]
+ATS_PHASE_ANALYSIS_COLS = [
+    "ats_phase_tier",
+    "ats_phase_anchor_week",
+    "ats_phase_week_used",
+    "ats_phase_age_days",
+    "ats_high_streak_weeks",
+    "ats_quiet_streak_weeks",
+    "ats_pos_z_streak_weeks",
+    "ats_pct_slope_4w",
+    "ats_z_slope_4w",
+    "ats_pct_off_peak_12w",
+    "ats_shares_ratio_prev8",
+    "ats_saturated_flag",
+    "ats_phase_label",
+]
+LONG_ML_ANALYSIS_COLS = [
+    "long_quality_target_gt5_5d",
+    "long_quality_prob",
+    "long_quality_prob_oof",
+    "long_quality_tier",
+    "long_quality_train_row",
+    "long_quality_model_name",
+    "long_quality_model_auc_cv",
+    "long_quality_model_n_train",
+    "long_quality_model_n_features",
+    "long_quality_spec_mode",
+    "long_quality_hard_kill",
+    "long_quality_hard_kill_reason",
+    "long_quality_slope_dual_confirm",
+    "long_quality_rule_score",
+    "long_quality_action",
+    "long_quality_take_p038",
+    "long_quality_take_p040",
+]
+NO_REPEAT_WINDOWS_DAYS = (25, 30, 35)
+NO_REPEAT_ANALYSIS_COLS = [
+    "current_long_prev_gap_days",
+    "legacy_long_prev_gap_days",
+] + [
+    f"gate_current_long_norepeat_{w}d_pass" for w in NO_REPEAT_WINDOWS_DAYS
+] + [
+    f"gate_legacy_long_norepeat_{w}d_pass" for w in NO_REPEAT_WINDOWS_DAYS
+]
+
 def get_default_parameters():
     """
     Returns a dictionary of all default parameters for the HoneyDew pipeline.
@@ -187,7 +259,10 @@ def _discover_latest_run_root() -> Path | None:
     if LATEST_BACKFILL_RUN_PTR.exists():
         try:
             pointed = Path(LATEST_BACKFILL_RUN_PTR.read_text(encoding="utf-8").strip()).expanduser()
-            if pointed.exists() and (pointed / "signals" / "step5_universe_history.parquet").exists():
+            if pointed.exists() and (
+                (pointed / "signals" / "step5_universe_history.parquet").exists()
+                or (pointed / "signals" / "step5_universe_history.csv").exists()
+            ):
                 return pointed.resolve()
         except Exception:
             pass
@@ -198,7 +273,10 @@ def _discover_latest_run_root() -> Path | None:
     for child in RESEARCH_HONEYDEW_DIR.iterdir():
         if not child.is_dir():
             continue
-        if (child / "signals" / "step5_universe_history.parquet").exists():
+        if (
+            (child / "signals" / "step5_universe_history.parquet").exists()
+            or (child / "signals" / "step5_universe_history.csv").exists()
+        ):
             candidates.append(child)
     if not candidates:
         return None
@@ -255,13 +333,42 @@ def _dedupe_signals(signals_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _load_base_signals(step05_path: Path) -> pd.DataFrame:
-    if not step05_path.exists():
-        raise FileNotFoundError(f"Base signals parquet not found: {step05_path}")
-    s = pd.read_parquet(step05_path).copy()
-    required = {"ticker", "signal_date", "signal_key"}
-    missing = sorted(required - set(s.columns))
-    if missing:
-        raise ValueError(f"Base signals parquet missing required columns: {missing}")
+    load_path = step05_path
+    if not load_path.exists():
+        if str(step05_path).lower().endswith(".parquet"):
+            alt = step05_path.with_suffix(".csv")
+            if alt.exists():
+                load_path = alt
+            else:
+                raise FileNotFoundError(f"Base signals file not found: {step05_path}")
+        else:
+            raise FileNotFoundError(f"Base signals file not found: {step05_path}")
+
+    if load_path.suffix.lower() == ".csv":
+        s = pd.read_csv(load_path).copy()
+    else:
+        s = pd.read_parquet(load_path).copy()
+
+    if "ticker" not in s.columns and "issueSymbolIdentifier" in s.columns:
+        s["ticker"] = s["issueSymbolIdentifier"]
+    if "ticker" not in s.columns:
+        raise ValueError(f"Base signals missing required column: ticker ({load_path})")
+
+    if "signal_date" not in s.columns:
+        for c in ["last_date", "asof_date", "date", "week"]:
+            if c in s.columns:
+                s["signal_date"] = s[c]
+                break
+    if "signal_date" not in s.columns:
+        raise ValueError(f"Base signals missing required date column (signal_date/last_date/asof_date/date/week): {load_path}")
+
+    # Build signal_key if absent (e.g., direct step5_signals/step5_entry CSV input).
+    if "signal_key" not in s.columns:
+        for c in ["tier_mode", "entry_regime", "entry_direction"]:
+            if c not in s.columns:
+                s[c] = ""
+        s["signal_key"] = s.apply(_build_signal_key, axis=1)
+
     s["ticker"] = s["ticker"].astype(str).str.upper().str.strip()
     s["signal_date"] = _normalize_dt_col(s["signal_date"])
     s = s.dropna(subset=["ticker", "signal_date"])
@@ -294,6 +401,268 @@ def _load_histories(tape_dir: Path) -> list[tuple[str, pd.DataFrame]]:
             continue
         histories.append((p.name, _prepare_history_df(raw)))
     return histories
+
+
+def _load_step1_weekly_history(selected_run_root: Path | None, repo_root: Path, tier_mode: str) -> pd.DataFrame:
+    tier = str(tier_mode).strip().upper()
+    stem = f"step1_weekly_agg_history_{tier}"
+    candidates: list[Path] = []
+    if selected_run_root is not None:
+        candidates.extend(
+            [
+                selected_run_root / "outputs" / f"{stem}.csv",
+                selected_run_root / "outputs" / f"{stem}.parquet",
+            ]
+        )
+    candidates.extend(
+        [
+            repo_root / "HoneyDew" / "data" / "outputs" / "core" / f"{stem}.csv",
+            repo_root / "HoneyDew" / "data" / "outputs" / "core" / f"{stem}.parquet",
+        ]
+    )
+
+    for p in candidates:
+        if not p.exists():
+            continue
+        try:
+            if p.suffix.lower() == ".csv":
+                h = pd.read_csv(p)
+            else:
+                h = pd.read_parquet(p)
+        except Exception as exc:
+            print(f"Warning: failed to read {p}: {exc}")
+            continue
+        if "ticker" not in h.columns and "issueSymbolIdentifier" in h.columns:
+            h["ticker"] = h["issueSymbolIdentifier"]
+        if "ticker" not in h.columns or "week" not in h.columns:
+            continue
+        out = h.copy()
+        out["ticker"] = out["ticker"].astype(str).str.upper().str.strip()
+        out["week"] = _normalize_dt_col(out["week"])
+        for c in ["percentile", "z_score", "ats_weekly_shares"]:
+            if c in out.columns:
+                out[c] = pd.to_numeric(out[c], errors="coerce")
+            else:
+                out[c] = pd.NA
+        out = out[["ticker", "week", "percentile", "z_score", "ats_weekly_shares"]].dropna(subset=["ticker", "week"])
+        out = out.sort_values(["ticker", "week"]).reset_index(drop=True)
+        print(f"Loaded {tier} weekly ATS history from {p}: {len(out)} rows")
+        return out
+    return pd.DataFrame(columns=["ticker", "week", "percentile", "z_score", "ats_weekly_shares"])
+
+
+def _consecutive_true_counts(mask: pd.Series) -> pd.Series:
+    b = mask.fillna(False).astype(bool)
+    grp = (~b).cumsum()
+    cnt = b.groupby(grp).cumcount() + 1
+    return cnt.where(b, 0).astype("Int64")
+
+
+def _prepare_ats_phase_history(step1_hist: pd.DataFrame) -> pd.DataFrame:
+    if step1_hist.empty:
+        return pd.DataFrame(
+            columns=[
+                "ticker",
+                "week",
+                "ats_high_streak_weeks",
+                "ats_quiet_streak_weeks",
+                "ats_pos_z_streak_weeks",
+                "ats_pct_slope_4w",
+                "ats_z_slope_4w",
+                "ats_pct_off_peak_12w",
+                "ats_shares_ratio_prev8",
+                "ats_saturated_flag",
+                "ats_phase_label",
+            ]
+        )
+
+    frames: list[pd.DataFrame] = []
+    for _, grp in step1_hist.groupby("ticker", sort=False):
+        g = grp.sort_values("week").copy()
+        pct = pd.to_numeric(g["percentile"], errors="coerce")
+        z = pd.to_numeric(g["z_score"], errors="coerce")
+        sh = pd.to_numeric(g["ats_weekly_shares"], errors="coerce")
+
+        g["ats_high_streak_weeks"] = _consecutive_true_counts(pct >= 0.75)
+        g["ats_quiet_streak_weeks"] = _consecutive_true_counts(pct < 0.583)
+        g["ats_pos_z_streak_weeks"] = _consecutive_true_counts(z > 0.0)
+        g["ats_pct_slope_4w"] = pct - pct.shift(4)
+        g["ats_z_slope_4w"] = z - z.shift(4)
+
+        pct_peak_12 = pct.rolling(window=12, min_periods=1).max()
+        g["ats_pct_off_peak_12w"] = pct_peak_12 - pct
+
+        sh_prev8 = sh.shift(1).rolling(window=8, min_periods=4).median()
+        g["ats_shares_ratio_prev8"] = sh / sh_prev8
+
+        saturated = pd.to_numeric(g["ats_high_streak_weeks"], errors="coerce") >= 4
+        g["ats_saturated_flag"] = saturated
+
+        label = pd.Series("MIXED", index=g.index, dtype="object")
+        label.loc[saturated.fillna(False)] = "SATURATED_HIGH"
+        label.loc[(g["ats_pct_off_peak_12w"] > 0.20) & (g["ats_pct_slope_4w"] > 0)] = "REACCEL"
+        label.loc[pd.to_numeric(g["ats_quiet_streak_weeks"], errors="coerce") >= 3] = "QUIET_ACCUM"
+        label.loc[g["ats_pct_slope_4w"] > 0] = "BUILDING"
+        label.loc[g["ats_pct_slope_4w"] < 0] = "FADING"
+        label.loc[saturated.fillna(False)] = "SATURATED_HIGH"
+        g["ats_phase_label"] = label
+
+        frames.append(
+            g[
+                [
+                    "ticker",
+                    "week",
+                    "ats_high_streak_weeks",
+                    "ats_quiet_streak_weeks",
+                    "ats_pos_z_streak_weeks",
+                    "ats_pct_slope_4w",
+                    "ats_z_slope_4w",
+                    "ats_pct_off_peak_12w",
+                    "ats_shares_ratio_prev8",
+                    "ats_saturated_flag",
+                    "ats_phase_label",
+                ]
+            ]
+        )
+
+    return pd.concat(frames, axis=0, ignore_index=True)
+
+
+def _compute_ats_phase_features(base: pd.DataFrame, selected_run_root: Path | None, repo_root: Path) -> pd.DataFrame:
+    cols = ["signal_key"] + ATS_PHASE_ANALYSIS_COLS
+    out = base[["signal_key"]].copy()
+    for c in ATS_PHASE_ANALYSIS_COLS:
+        out[c] = pd.NA
+    if base.empty:
+        return out[cols]
+
+    work = base[["signal_key", "ticker", "signal_date"]].copy()
+    work["ticker"] = work["ticker"].astype(str).str.upper().str.strip()
+    work["signal_date"] = _normalize_dt_col(work["signal_date"])
+
+    tier_col = "step05__tier_mode" if "step05__tier_mode" in base.columns else None
+    tier = base[tier_col].astype(str).str.upper().str.strip() if tier_col else pd.Series("T2", index=base.index)
+    work["ats_phase_tier"] = tier.where(tier.isin(["T1", "T2"]), "T2")
+    lag_weeks = work["ats_phase_tier"].map({"T1": 2, "T2": 4}).fillna(4).astype(int)
+    anchor = work["signal_date"] - pd.to_timedelta(7 * lag_weeks, unit="D")
+    anchor = anchor - pd.to_timedelta(anchor.dt.weekday.fillna(0).astype(int), unit="D")
+    work["ats_phase_anchor_week"] = anchor.dt.normalize()
+
+    merged_parts: list[pd.DataFrame] = []
+    for tier_mode in ["T1", "T2"]:
+        left = work[work["ats_phase_tier"] == tier_mode].copy()
+        left = left.dropna(subset=["ticker", "ats_phase_anchor_week"])
+        if left.empty:
+            continue
+        hist = _load_step1_weekly_history(selected_run_root=selected_run_root, repo_root=repo_root, tier_mode=tier_mode)
+        hist_phase = _prepare_ats_phase_history(hist)
+        if hist_phase.empty:
+            merged_parts.append(left)
+            continue
+
+        left = left.sort_values(["ticker", "ats_phase_anchor_week"])
+        right = hist_phase.sort_values(["ticker", "week"])
+        joined_parts: list[pd.DataFrame] = []
+        for ticker, left_t in left.groupby("ticker", sort=False):
+            right_t = right[right["ticker"] == ticker]
+            if right_t.empty:
+                joined_parts.append(left_t.copy())
+                continue
+            j = pd.merge_asof(
+                left_t.sort_values("ats_phase_anchor_week"),
+                right_t.sort_values("week"),
+                left_on="ats_phase_anchor_week",
+                right_on="week",
+                direction="backward",
+                allow_exact_matches=True,
+            )
+            j["ticker"] = ticker
+            joined_parts.append(j)
+        joined = pd.concat(joined_parts, axis=0, ignore_index=True) if joined_parts else left.copy()
+        joined = joined.rename(columns={"week": "ats_phase_week_used"})
+        joined["ats_phase_age_days"] = (joined["signal_date"] - joined["ats_phase_week_used"]).dt.days
+        merged_parts.append(joined)
+
+    if not merged_parts:
+        return out[cols]
+
+    merged = pd.concat(merged_parts, axis=0, ignore_index=True)
+    payload_cols = ["signal_key"] + [c for c in ATS_PHASE_ANALYSIS_COLS if c in merged.columns]
+    payload = merged[payload_cols].copy()
+    out = out.drop(columns=[c for c in ATS_PHASE_ANALYSIS_COLS if c in out.columns], errors="ignore").merge(
+        payload, on="signal_key", how="left"
+    )
+    for c in ATS_PHASE_ANALYSIS_COLS:
+        if c not in out.columns:
+            out[c] = pd.NA
+    return out[cols]
+
+
+def _compute_long_norepeat_features(base: pd.DataFrame) -> pd.DataFrame:
+    cols = ["signal_key"] + NO_REPEAT_ANALYSIS_COLS
+    out = pd.DataFrame({"signal_key": base.get("signal_key", pd.Series(dtype=str))})
+    if "signal_key" not in base.columns:
+        for c in NO_REPEAT_ANALYSIS_COLS:
+            out[c] = pd.NA
+        return out.reindex(columns=cols)
+
+    work = base[["signal_key"]].copy()
+    work["ticker"] = base.get("ticker", pd.Series(index=base.index, dtype=object)).astype(str).str.upper().str.strip()
+    work["signal_date"] = _normalize_dt_col(base.get("signal_date", pd.Series(index=base.index, dtype=object)))
+
+    current_dir = base.get("step05__final_direction", base.get("final_direction"))
+    legacy_dir = base.get("step05__legacy_direction", base.get("legacy_direction"))
+    if current_dir is None:
+        current_dir = pd.Series(index=base.index, dtype=object)
+    if legacy_dir is None:
+        legacy_dir = pd.Series(index=base.index, dtype=object)
+    work["current_is_long"] = current_dir.astype(str).str.upper().eq("LONG")
+    work["legacy_is_long"] = legacy_dir.astype(str).str.upper().eq("LONG")
+
+    valid = work["signal_date"].notna() & work["ticker"].ne("") & work["ticker"].ne("NAN")
+    valid_idx = work.index[valid]
+    if len(valid_idx) == 0:
+        for c in NO_REPEAT_ANALYSIS_COLS:
+            out[c] = pd.NA
+        return out.reindex(columns=cols)
+
+    work_valid = work.loc[valid_idx].copy()
+
+    def _gap_by_direction(long_col: str) -> pd.Series:
+        gaps = pd.Series(index=work.index, dtype="float64")
+        subset = work_valid.loc[work_valid[long_col], ["ticker", "signal_date"]].copy()
+        if subset.empty:
+            return gaps
+        subset = subset.sort_values(["ticker", "signal_date"])
+        prev = subset.groupby("ticker")["signal_date"].shift(1)
+        g = (subset["signal_date"] - prev).dt.days.astype("float64")
+        gaps.loc[subset.index] = g.values
+        return gaps
+
+    current_gap = _gap_by_direction("current_is_long")
+    legacy_gap = _gap_by_direction("legacy_is_long")
+
+    out["current_long_prev_gap_days"] = pd.Series(pd.NA, index=base.index, dtype="Int64")
+    out.loc[current_gap.index, "current_long_prev_gap_days"] = pd.to_numeric(current_gap, errors="coerce").round().astype("Int64")
+    out["legacy_long_prev_gap_days"] = pd.Series(pd.NA, index=base.index, dtype="Int64")
+    out.loc[legacy_gap.index, "legacy_long_prev_gap_days"] = pd.to_numeric(legacy_gap, errors="coerce").round().astype("Int64")
+
+    for w in NO_REPEAT_WINDOWS_DAYS:
+        ccol = f"gate_current_long_norepeat_{w}d_pass"
+        lcol = f"gate_legacy_long_norepeat_{w}d_pass"
+        out[ccol] = pd.Series(pd.NA, index=base.index, dtype="boolean")
+        out[lcol] = pd.Series(pd.NA, index=base.index, dtype="boolean")
+
+        c_ok_mask = valid & work["current_is_long"]
+        l_ok_mask = valid & work["legacy_is_long"]
+        # Pass if first signal for ticker or prior LONG signal is older than window.
+        out.loc[c_ok_mask, ccol] = current_gap.loc[c_ok_mask].isna() | (current_gap.loc[c_ok_mask] > w)
+        out.loc[l_ok_mask, lcol] = legacy_gap.loc[l_ok_mask].isna() | (legacy_gap.loc[l_ok_mask] > w)
+
+    for c in NO_REPEAT_ANALYSIS_COLS:
+        if c not in out.columns:
+            out[c] = pd.NA
+    return out.reindex(columns=cols)
 
 
 def _latest_by_ticker(hist: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
@@ -411,7 +780,7 @@ def _build_step05_features_from_base(base_signals: pd.DataFrame) -> tuple[pd.Dat
     return payload, list(rename.values())
 
 
-def _get_forward_returns(signals: pd.DataFrame) -> pd.DataFrame:
+def _get_forward_returns_and_sma(signals: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return_horizons = {
         "1d_ret": 1,
         "2d_ret": 2,
@@ -420,21 +789,28 @@ def _get_forward_returns(signals: pd.DataFrame) -> pd.DataFrame:
         "5d_ret": 5,
         "10d_ret": 10,
     }
-    ret_cols = ["signal_key"] + list(return_horizons.keys())
-    out = signals[["signal_key", "ticker", "signal_date"]].copy()
-    for col in return_horizons:
-        out[col] = pd.NA
+    ret_cols = ["signal_key"] + RETURN_COLS
+    sma_cols = ["signal_key"] + OHLCV_ANALYSIS_COLS
+    out = signals[["signal_key", "ticker", "signal_date"]].copy().reset_index(drop=True)
+    rets = out[["signal_key"]].copy()
+    smas = out[["signal_key"]].copy()
+    for col in RETURN_COLS:
+        rets[col] = pd.NA
+    for col in OHLCV_ANALYSIS_COLS:
+        smas[col] = pd.NA
     if out.empty:
-        return out[ret_cols]
+        return rets[ret_cols], smas[sma_cols]
 
     tickers = sorted(set(out["ticker"].dropna().astype(str).str.upper().str.strip()))
     min_date = pd.to_datetime(out["signal_date"], errors="coerce").min()
     max_date = pd.to_datetime(out["signal_date"], errors="coerce").max()
     if pd.isna(min_date) or pd.isna(max_date) or not tickers:
-        return out[ret_cols]
+        return rets[ret_cols], smas[sma_cols]
 
-    start_date = (min_date - pd.Timedelta(days=10)).date()
-    end_date = (max_date + pd.Timedelta(days=60)).date()
+    # Include enough history for SMA200 (calendar days buffer for holidays/weekends).
+    start_date = (min_date - pd.Timedelta(days=420)).date()
+    # Pull through today so we can measure post-signal peak/trough timing to latest bar.
+    end_date = max((max_date + pd.Timedelta(days=60)).date(), datetime.now().date())
 
     bars = get_ohlcv_daily(
         tickers=tickers,
@@ -445,38 +821,468 @@ def _get_forward_returns(signals: pd.DataFrame) -> pd.DataFrame:
     )
     if bars.empty:
         print("Warning: no OHLCV returned from Postgres; return columns will be blank.")
-        return out[ret_cols]
+        return rets[ret_cols], smas[sma_cols]
 
     bars["ticker"] = bars["ticker"].astype(str).str.upper().str.strip()
     bars["date"] = _normalize_dt_col(bars["date"])
     bars["close"] = pd.to_numeric(bars["close"], errors="coerce")
-    bars = bars.dropna(subset=["date", "close"]).sort_values(["ticker", "date"])
+    bars["high"] = pd.to_numeric(bars["high"], errors="coerce")
+    bars["low"] = pd.to_numeric(bars["low"], errors="coerce")
+    bars = bars.dropna(subset=["date", "close", "high", "low"]).sort_values(["ticker", "date"])
 
-    by_ticker: dict[str, pd.DataFrame] = {t: g.reset_index(drop=True) for t, g in bars.groupby("ticker")}
+    by_ticker: dict[str, pd.DataFrame] = {}
+    for t, grp in bars.groupby("ticker"):
+        g = grp.reset_index(drop=True).copy()
+        for w in SMA_WINDOWS:
+            g[f"sma_{w}"] = g["close"].rolling(window=w, min_periods=w).mean()
+        # 52-week extrema are shifted to avoid lookahead bias on signal day.
+        g["high_52w"] = g["high"].rolling(window=252, min_periods=200).max().shift(1)
+        g["low_52w"] = g["low"].rolling(window=252, min_periods=200).min().shift(1)
+        by_ticker[t] = g
 
-    def compute_ret(ticker: str, signal_date: Any, horizon: int) -> Any:
+    def resolve_idx(ticker: str, signal_date: Any) -> tuple[pd.DataFrame | None, int]:
         b = by_ticker.get(str(ticker).upper())
         if b is None or b.empty:
-            return pd.NA
+            return None, -1
         sdt = pd.to_datetime(signal_date, errors="coerce")
         if pd.isna(sdt):
-            return pd.NA
+            return b, -1
         dates = b["date"].values
         idx = dates.searchsorted(pd.Timestamp(sdt).to_datetime64(), side="left")
         if idx >= len(b):
-            return pd.NA
-        target_idx = idx + horizon
-        if target_idx >= len(b):
-            return pd.NA
-        entry_px = float(b.iloc[idx]["close"])
-        exit_px = float(b.iloc[target_idx]["close"])
-        if entry_px == 0.0:
-            return pd.NA
-        return (exit_px / entry_px) - 1.0
+            return b, -1
+        return b, int(idx)
 
-    for col, horizon in return_horizons.items():
-        out[col] = out.apply(lambda r: compute_ret(r["ticker"], r["signal_date"], horizon), axis=1)
-    return out[ret_cols]
+    for i, row in out.iterrows():
+        b, idx = resolve_idx(row["ticker"], row["signal_date"])
+        if b is None or idx < 0:
+            continue
+        entry_px = float(b.iloc[idx]["close"])
+        if entry_px == 0.0:
+            continue
+
+        for col, horizon in return_horizons.items():
+            target_idx = idx + horizon
+            if target_idx >= len(b):
+                continue
+            exit_px = float(b.iloc[target_idx]["close"])
+            rets.at[i, col] = (exit_px / entry_px) - 1.0
+
+        for w in SMA_WINDOWS:
+            sma_v = b.iloc[idx][f"sma_{w}"]
+            if pd.isna(sma_v) or float(sma_v) == 0.0:
+                continue
+            smas.at[i, f"sma_{w}"] = float(sma_v)
+            smas.at[i, f"close_vs_sma_{w}"] = (entry_px / float(sma_v)) - 1.0
+
+        h52 = b.iloc[idx]["high_52w"]
+        l52 = b.iloc[idx]["low_52w"]
+        if not pd.isna(h52) and float(h52) != 0.0 and not pd.isna(l52) and float(l52) != 0.0:
+            h52f = float(h52)
+            l52f = float(l52)
+            pvh = (entry_px / h52f) if h52f != 0.0 else pd.NA
+            pvl = (entry_px / l52f) if l52f != 0.0 else pd.NA
+            smas.at[i, "high_52w"] = h52f
+            smas.at[i, "low_52w"] = l52f
+            smas.at[i, "price_vs_52w_high"] = pvh
+            smas.at[i, "price_vs_52w_low"] = pvl
+            smas.at[i, "price_vs_52w_ready"] = True
+            if pd.isna(pvh):
+                smas.at[i, "price_vs_52w_band_ok"] = pd.NA
+            else:
+                # Requested gate: skip if >0.92 or <0.60.
+                smas.at[i, "price_vs_52w_band_ok"] = bool((pvh <= 0.92) and (pvh >= 0.60))
+        else:
+            smas.at[i, "price_vs_52w_ready"] = False
+
+        # Post-signal path stats (day+1 onward) to latest available bar.
+        future = b.iloc[idx + 1 :].reset_index(drop=True)
+        if not future.empty:
+            highs = pd.to_numeric(future["high"], errors="coerce")
+            lows = pd.to_numeric(future["low"], errors="coerce")
+            latest_date = pd.to_datetime(future.iloc[-1]["date"], errors="coerce")
+            smas.at[i, "post_latest_date"] = latest_date.date().isoformat() if pd.notna(latest_date) else pd.NA
+            smas.at[i, "post_window_bdays"] = int(len(future))
+
+            if highs.notna().any():
+                peak_pos = int(highs.fillna(float("-inf")).values.argmax())
+                peak_px = float(highs.iloc[peak_pos])
+                peak_date = pd.to_datetime(future.iloc[peak_pos]["date"], errors="coerce")
+                smas.at[i, "post_peak_ret_to_latest"] = (peak_px / entry_px) - 1.0
+                smas.at[i, "post_peak_bdays"] = peak_pos + 1
+                smas.at[i, "post_peak_date"] = peak_date.date().isoformat() if pd.notna(peak_date) else pd.NA
+
+            if lows.notna().any():
+                trough_pos = int(lows.fillna(float("inf")).values.argmin())
+                trough_px = float(lows.iloc[trough_pos])
+                trough_date = pd.to_datetime(future.iloc[trough_pos]["date"], errors="coerce")
+                smas.at[i, "post_trough_ret_to_latest"] = (trough_px / entry_px) - 1.0
+                smas.at[i, "post_trough_bdays"] = trough_pos + 1
+                smas.at[i, "post_trough_date"] = trough_date.date().isoformat() if pd.notna(trough_date) else pd.NA
+
+    smas["sma_ready_200"] = pd.to_numeric(smas["sma_200"], errors="coerce").notna().astype(int)
+    return rets[ret_cols], smas[sma_cols]
+
+
+def _score_long_quality_prob(
+    output_df: pd.DataFrame,
+    *,
+    spec_mode: str = "claude",
+    cv_folds: int = 5,
+    min_train_rows: int = 300,
+    apply_hard_kills: bool | None = None,
+    core_threshold: float = 0.35,
+    elite_threshold: float = 0.40,
+    starter_threshold: float = 0.30,
+    rule_watch_min_prob: float = 0.28,
+    hard_kill_ret20_max: float = 0.25,
+    hard_kill_range_max: float = 0.35,
+    hard_kill_compression_min: float = 15.0,
+    hard_kill_earnings_bdays: int = 7,
+    random_state: int = 42,
+) -> pd.DataFrame:
+    """
+    Train/score LONG quality probabilities in-place.
+    Target: 5d_ret > 5%.
+    """
+    out = output_df.copy()
+    for c in LONG_ML_ANALYSIS_COLS:
+        if c not in out.columns:
+            out[c] = pd.NA
+
+    spec_mode = str(spec_mode).strip().lower()
+    if spec_mode not in {"generic", "claude"}:
+        spec_mode = "claude"
+    if apply_hard_kills is None:
+        apply_hard_kills = (spec_mode == "claude")
+
+    def _first_numeric(candidates: list[str]) -> tuple[pd.Series, str | None]:
+        for c in candidates:
+            if c not in out.columns:
+                continue
+            s = pd.to_numeric(out[c], errors="coerce")
+            if s.notna().any():
+                return s, c
+        return pd.Series(float("nan"), index=out.index, dtype="float64"), None
+
+    direction_col = None
+    for c in ["step05__entry_direction", "step05__final_direction", "entry_direction", "final_direction"]:
+        if c in out.columns:
+            direction_col = c
+            break
+    if direction_col is None:
+        print("Warning: could not find direction column; long_quality_prob not computed.")
+        return out
+
+    long_mask = out[direction_col].astype(str).str.upper().eq("LONG")
+    if not long_mask.any():
+        print("Info: no LONG rows found; long_quality_prob columns left blank.")
+        return out
+
+    # Claude decision-tree helper signals (computed for all rows for transparency).
+    z_score, _ = _first_numeric(["step05__step01_history__z_score", "step01_history__z_score", "step03__step01_history__z_score"])
+    ret20, _ = _first_numeric(["step05__ret_20d", "step03__ret_20d"])
+    ret60, _ = _first_numeric(["step05__ret_60d", "step03__ret_60d"])
+    atr_pct, _ = _first_numeric(["step05__atr_pct", "step02__atr_pct", "step03__atr_pct"])
+    range_pct, _ = _first_numeric(["step05__range_pct"])
+    compression, _ = _first_numeric(["step05__compression_score", "step03__compression_score"])
+    absorption_count, _ = _first_numeric(["step05__absorption_count", "step03__absorption_count"])
+    pattern_score, _ = _first_numeric(["step03__pattern_score", "step05__pattern_score"])
+    travel_60d, _ = _first_numeric(["step05__travel_60d", "step03__travel_60d"])
+    slope_mom, _ = _first_numeric(["step05__avwap_slope_mom_norm", "step03__avwap_slope_mom_norm"])
+    slope_norm, _ = _first_numeric(["step05__avwap_slope_norm", "step03__avwap_slope_norm"])
+    vwap_dist, _ = _first_numeric(["step05__vwap_dist_pct", "step03__vwap_dist_pct"])
+    days_to_earnings, _ = _first_numeric(
+        [
+            "step05__days_to_earnings",
+            "step03__days_to_earnings",
+            "days_to_earnings",
+        ]
+    )
+
+    slope_dual_raw = (slope_norm > 0.0) & (slope_mom > 0.0) & (vwap_dist > -0.01)
+    slope_dual_ready = slope_norm.notna() & slope_mom.notna() & vwap_dist.notna()
+    slope_dual = pd.Series(pd.NA, index=out.index, dtype="boolean")
+    slope_dual.loc[slope_dual_ready] = slope_dual_raw.loc[slope_dual_ready].astype(bool)
+    out.loc[long_mask, "long_quality_slope_dual_confirm"] = slope_dual.loc[long_mask]
+
+    rule_score = pd.Series(0, index=out.index, dtype="int64")
+    rule_score += (atr_pct > 0.04).fillna(False).astype(int) * 2
+    rule_score += (compression > 20.0).fillna(False).astype(int) * 2
+    rule_score += (pattern_score > 30.0).fillna(False).astype(int) * 2
+    rule_score += (z_score > -0.30).fillna(False).astype(int)
+    rule_score += (ret20 < 0.10).fillna(False).astype(int)
+    rule_score += (ret60 < 0.25).fillna(False).astype(int)
+    rule_score += (travel_60d > 0.35).fillna(False).astype(int)
+    rule_score += (slope_mom > 0.0).fillna(False).astype(int)
+    out.loc[long_mask, "long_quality_rule_score"] = rule_score.loc[long_mask].astype("Int64")
+
+    hard_kill_conditions: dict[str, pd.Series] = {
+        "z_below_-0.50": (z_score < -0.50).fillna(False),
+        "ret20_overextended": (ret20 > hard_kill_ret20_max).fillna(False),
+        "atr_too_low": (atr_pct < 0.02).fillna(False),
+        "range_noise": ((range_pct > hard_kill_range_max) & (compression < hard_kill_compression_min)).fillna(False),
+        "absorption_gt0": (absorption_count > 0).fillna(False),
+    }
+    if days_to_earnings.notna().any():
+        hard_kill_conditions["earnings_blackout"] = (days_to_earnings <= float(hard_kill_earnings_bdays)).fillna(False)
+
+    hard_kill = pd.Series(False, index=out.index, dtype="bool")
+    reason = pd.Series("", index=out.index, dtype="object")
+    for label, cond in hard_kill_conditions.items():
+        hard_kill = hard_kill | cond
+        first = cond & reason.eq("")
+        add = cond & reason.ne("")
+        reason.loc[first] = label
+        reason.loc[add] = reason.loc[add] + ";" + label
+    out.loc[long_mask, "long_quality_hard_kill"] = hard_kill.loc[long_mask]
+    out.loc[long_mask, "long_quality_hard_kill_reason"] = reason.loc[long_mask].replace("", pd.NA)
+    out.loc[long_mask, "long_quality_spec_mode"] = spec_mode
+    pre_action = pd.Series(pd.NA, index=out.index, dtype="object")
+    pre_action.loc[long_mask & hard_kill] = "SKIP_HARD_KILL"
+    out.loc[long_mask, "long_quality_action"] = pre_action.loc[long_mask]
+
+    try:
+        from sklearn.compose import ColumnTransformer
+        from sklearn.ensemble import HistGradientBoostingClassifier
+        from sklearn.impute import SimpleImputer
+        from sklearn.metrics import roc_auc_score
+        from sklearn.model_selection import StratifiedKFold, cross_val_predict
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import OneHotEncoder
+    except Exception as exc:
+        print(f"Warning: sklearn unavailable ({exc}); long_quality_prob not computed.")
+        return out
+
+    if spec_mode == "claude":
+        numeric_candidates = [
+            "step03__pattern_score",
+            "step05__step01_history__z_score",
+            "step01_history__z_score",
+            "step05__rr_expected",
+            "step05__atr_pct",
+            "step05__travel_60d",
+            "step05__vol_persist_60d",
+            "step05__bias_long_avwap_dist_pct",
+            "step05__avwap_slope_mom_norm",
+            "step05__avwap_slope_norm",
+            "step05__vwap_dist_pct",
+            "step05__ret_20d",
+            "step05__ret_60d",
+            "step05__compression_score",
+            "step05__absorption_count",
+            "step05__latent_score",
+            "step05__watch_score",
+            "step05__vol_expansion",
+            "step05__range_pct",
+            "step05__risk_mult",
+            "step05__regime_score",
+            "step04__regime_score",
+            "step02__capability",
+            "step02__range_eff",
+            "step02__adv_usd",
+            "step02__atr_pct",
+            "step05__factor_v3_score_long",
+            "close_vs_sma_20",
+            "close_vs_sma_50",
+            "close_vs_sma_200",
+            "price_vs_52w_high",
+            "price_vs_52w_low",
+            "sma_ready_200",
+            "gate_ret60_ret20_ok",
+            "step05__quality_score",
+            "long_quality_slope_dual_confirm",
+            "long_quality_rule_score",
+        ]
+        categorical_candidates = [
+            "step05__lane",
+            "step05__entry_regime",
+            "step05__signal_class",
+            "step05__quality_band",
+            "step04__regime",
+            "step05__market_regime",
+        ]
+    else:
+        numeric_candidates = [
+            "step03__pattern_score",
+            "step05__step01_history__z_score",
+            "step01_history__z_score",
+            "step05__rr_expected",
+            "step05__atr_pct",
+            "step05__travel_60d",
+            "step03__travel_60d",
+            "step05__vol_persist_60d",
+            "step05__bias_long_avwap_dist_pct",
+            "step05__avwap_slope_mom_norm",
+            "step05__avwap_slope_norm",
+            "step05__ret_20d",
+            "step03__ret_20d",
+            "step05__ret_60d",
+            "step03__ret_60d",
+            "step05__compression_score",
+            "step05__latent_score",
+            "step05__watch_score",
+            "step05__vol_expansion",
+            "step05__range_pct",
+            "step05__vwap_dist_pct",
+            "step05__risk_mult",
+            "step05__regime_score",
+            "step02__capability",
+            "step02__range_eff",
+            "step02__adv_usd",
+            "step02__atr_pct",
+            "step04__regime_score",
+            "close_vs_sma_20",
+            "close_vs_sma_50",
+            "close_vs_sma_200",
+            "price_vs_52w_high",
+            "price_vs_52w_low",
+            "sma_ready_200",
+            "gate_ret60_ret20_ok",
+        ]
+        categorical_candidates = [
+            "step05__lane",
+            "step03__lane",
+            "step05__entry_regime",
+            "step05__signal_class",
+            "step05__quality_band",
+            "step04__regime",
+            "step05__market_regime",
+        ]
+    num_cols = [c for c in numeric_candidates if c in out.columns]
+    cat_cols = [c for c in categorical_candidates if c in out.columns]
+    if not num_cols and not cat_cols:
+        print("Warning: no LONG ML feature columns available; long_quality_prob not computed.")
+        return out
+
+    block_mask = hard_kill if apply_hard_kills else pd.Series(False, index=out.index, dtype="bool")
+    target_mask = long_mask & out["5d_ret"].notna() & (~block_mask)
+    y = (pd.to_numeric(out.loc[target_mask, "5d_ret"], errors="coerce") > 0.05).astype(int)
+    n_train = int(y.shape[0])
+    n_pos = int(y.sum())
+    n_neg = int(n_train - n_pos)
+
+    out.loc[target_mask, "long_quality_target_gt5_5d"] = y.astype(int).values
+    out.loc[target_mask, "long_quality_train_row"] = 1
+    out.loc[long_mask, "long_quality_model_name"] = "HistGradientBoostingClassifier"
+
+    if n_train < min_train_rows or n_pos < 10 or n_neg < 10:
+        print(
+            "Warning: insufficient LONG training rows for ML "
+            f"(n={n_train}, pos={n_pos}, neg={n_neg}, min_rows={min_train_rows})."
+        )
+        return out
+
+    X_train = out.loc[target_mask, num_cols + cat_cols].copy()
+    score_mask = long_mask & (~block_mask)
+    X_all_long = out.loc[score_mask, num_cols + cat_cols].copy()
+
+    keep_num: list[str] = []
+    for c in num_cols:
+        train_num = pd.to_numeric(X_train[c], errors="coerce")
+        if train_num.notna().any():
+            keep_num.append(c)
+    keep_cat: list[str] = []
+    for c in cat_cols:
+        if X_train[c].notna().any():
+            keep_cat.append(c)
+    num_cols = keep_num
+    cat_cols = keep_cat
+    if not num_cols and not cat_cols:
+        print("Warning: LONG ML features were all-null in training window; scoring skipped.")
+        return out
+
+    X_train = X_train[num_cols + cat_cols].copy()
+    X_all_long = X_all_long[num_cols + cat_cols].copy()
+
+    for c in num_cols:
+        X_train[c] = pd.to_numeric(X_train[c], errors="coerce")
+        X_all_long[c] = pd.to_numeric(X_all_long[c], errors="coerce")
+    for c in cat_cols:
+        X_train[c] = X_train[c].astype("string")
+        X_all_long[c] = X_all_long[c].astype("string")
+
+    num_pipe = Pipeline(
+        steps=[
+            ("imputer", SimpleImputer(strategy="median")),
+        ]
+    )
+    try:
+        onehot = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
+    except TypeError:
+        onehot = OneHotEncoder(handle_unknown="ignore", sparse=False)
+    cat_pipe = Pipeline(
+        steps=[
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("onehot", onehot),
+        ]
+    )
+    prep = ColumnTransformer(
+        transformers=[
+            ("num", num_pipe, num_cols),
+            ("cat", cat_pipe, cat_cols),
+        ],
+        sparse_threshold=0.0,
+    )
+    model = HistGradientBoostingClassifier(
+        learning_rate=0.05,
+        max_leaf_nodes=31,
+        max_depth=4,
+        min_samples_leaf=20,
+        l2_regularization=0.1,
+        random_state=random_state,
+    )
+    clf = Pipeline(steps=[("prep", prep), ("model", model)])
+
+    folds = min(max(2, int(cv_folds)), n_pos, n_neg)
+    cv = StratifiedKFold(n_splits=folds, shuffle=True, random_state=random_state)
+    oof_prob = cross_val_predict(clf, X_train, y, cv=cv, method="predict_proba")[:, 1]
+    auc_cv = float(roc_auc_score(y, oof_prob))
+    out.loc[target_mask, "long_quality_prob_oof"] = oof_prob
+
+    clf.fit(X_train, y)
+    pred_prob = clf.predict_proba(X_all_long)[:, 1]
+    out.loc[score_mask, "long_quality_prob"] = pred_prob
+
+    p = pd.to_numeric(out["long_quality_prob"], errors="coerce")
+    tiers = pd.Series(pd.NA, index=out.index, dtype="object")
+    tiers.loc[long_mask & hard_kill] = "HARD_KILL"
+    tiers.loc[p >= 0.50] = "ULTRA"
+    tiers.loc[(p >= elite_threshold) & (p < 0.50)] = "ELITE"
+    tiers.loc[(p >= core_threshold) & (p < elite_threshold)] = "CORE"
+    tiers.loc[(p >= starter_threshold) & (p < core_threshold)] = "STARTER"
+    tiers.loc[p < starter_threshold] = "LOW"
+    out["long_quality_tier"] = tiers
+
+    take_p038 = pd.Series(pd.NA, index=out.index, dtype="boolean")
+    take_p040 = pd.Series(pd.NA, index=out.index, dtype="boolean")
+    take_p038.loc[score_mask] = (p.loc[score_mask] >= 0.38)
+    take_p040.loc[score_mask] = (p.loc[score_mask] >= 0.40)
+    out["long_quality_take_p038"] = take_p038
+    out["long_quality_take_p040"] = take_p040
+
+    action = pd.Series(pd.NA, index=out.index, dtype="object")
+    action.loc[long_mask & hard_kill] = "SKIP_HARD_KILL"
+    can_act = score_mask & p.notna()
+    action.loc[can_act & (p >= elite_threshold)] = "TAKE"
+    slope_true = slope_dual.fillna(False).astype(bool)
+    action.loc[can_act & (p >= core_threshold) & (p < elite_threshold) & slope_true] = "TAKE"
+    action.loc[can_act & (p >= core_threshold) & (p < elite_threshold) & (~slope_true)] = "WATCH_NEEDS_SLOPE"
+    action.loc[can_act & (p < core_threshold) & (p >= rule_watch_min_prob) & (rule_score >= 9)] = "WATCH_RULE9"
+    action.loc[can_act & action.isna()] = "SKIP_LOW_PROB"
+    out.loc[long_mask, "long_quality_action"] = action.loc[long_mask]
+
+    out.loc[long_mask, "long_quality_model_auc_cv"] = auc_cv
+    out.loc[long_mask, "long_quality_model_n_train"] = n_train
+    out.loc[long_mask, "long_quality_model_n_features"] = len(num_cols) + len(cat_cols)
+    out.loc[long_mask, "long_quality_spec_mode"] = spec_mode
+    print(
+        "LONG ML quality scoring complete: "
+        f"train_n={n_train}, pos={n_pos}, neg={n_neg}, folds={folds}, "
+        f"features={len(num_cols)+len(cat_cols)}, auc_cv={auc_cv:.4f}, "
+        f"spec={spec_mode}, hard_kills={'on' if apply_hard_kills else 'off'}, blocked={int((long_mask & hard_kill).sum())}"
+    )
+    return out
 
 
 def main():
@@ -493,7 +1299,7 @@ def main():
         type=str,
         default="",
         help=(
-            "Base Step5 signal history parquet. "
+            "Base Step5 signal history file (parquet/csv). "
             "Default auto-detects latest research run; falls back to HoneyDew/data/signals/step5_universe_history.parquet."
         ),
     )
@@ -517,6 +1323,61 @@ def main():
         type=str,
         default="",
         help="Optional output CSV override. Default uses run-root/hd_parameter_analysis.csv when available.",
+    )
+    parser.add_argument(
+        "--disable-long-ml-quality",
+        action="store_true",
+        help="Disable LONG ML probability scoring (long_quality_prob columns).",
+    )
+    parser.add_argument(
+        "--long-ml-spec",
+        type=str,
+        default="claude",
+        choices=["claude", "generic"],
+        help="LONG ML scoring protocol. 'claude' applies doc-aligned hard-kill + action logic.",
+    )
+    parser.add_argument(
+        "--long-ml-cv-folds",
+        type=int,
+        default=5,
+        help="Cross-validation folds for LONG ML out-of-fold probabilities (default: 5).",
+    )
+    parser.add_argument(
+        "--long-ml-min-train-rows",
+        type=int,
+        default=300,
+        help="Minimum labeled LONG rows required to train LONG ML model (default: 300).",
+    )
+    parser.add_argument(
+        "--long-ml-core-threshold",
+        type=float,
+        default=0.35,
+        help="Core probability threshold (default: 0.35).",
+    )
+    parser.add_argument(
+        "--long-ml-elite-threshold",
+        type=float,
+        default=0.40,
+        help="Elite probability threshold (default: 0.40).",
+    )
+    parser.add_argument(
+        "--long-ml-rule-watch-min",
+        type=float,
+        default=0.28,
+        help="Rule-score watchlist lower prob bound (default: 0.28).",
+    )
+    parser.add_argument(
+        "--long-ml-hard-kills",
+        type=str,
+        default="auto",
+        choices=["auto", "on", "off"],
+        help="Hard-kill mode for LONG ML scoring (default: auto; on for claude spec, off for generic).",
+    )
+    parser.add_argument(
+        "--long-ml-hardkill-ret20-max",
+        type=float,
+        default=0.25,
+        help="Hard-kill threshold for ret_20d (default: 0.25; set 0.30 for SMA doc variant).",
     )
     args = parser.parse_args()
     days = args.days
@@ -544,7 +1405,14 @@ def main():
     if str(args.base_signals_parquet).strip():
         base_signals_path = _resolve_path(args.base_signals_parquet, repo_root)
     elif selected_run_root is not None:
-        base_signals_path = selected_run_root / "signals" / "step5_universe_history.parquet"
+        run_parq = selected_run_root / "signals" / "step5_universe_history.parquet"
+        run_csv = selected_run_root / "signals" / "step5_universe_history.csv"
+        if run_parq.exists():
+            base_signals_path = run_parq
+        elif run_csv.exists():
+            base_signals_path = run_csv
+        else:
+            base_signals_path = repo_root / "HoneyDew/data/signals/step5_universe_history.parquet"
     else:
         base_signals_path = repo_root / "HoneyDew/data/signals/step5_universe_history.parquet"
 
@@ -581,8 +1449,25 @@ def main():
         header_cols = list(pd.read_csv(output_csv_path, nrows=0).columns) if output_csv_path.exists() else []
         if not args.show_defaults:
             header_cols = [c for c in header_cols if c not in default_param_cols]
-        schema_ret_cols = ["1d_ret", "2d_ret", "3d_ret", "4d_ret", "5d_ret", "10d_ret"]
-        for c in schema_ret_cols:
+        for c in RETURN_COLS:
+            if c not in header_cols:
+                header_cols.append(c)
+        for c in SMA_ANALYSIS_COLS:
+            if c not in header_cols:
+                header_cols.append(c)
+        for c in W52_ANALYSIS_COLS:
+            if c not in header_cols:
+                header_cols.append(c)
+        for c in GATE_ANALYSIS_COLS:
+            if c not in header_cols:
+                header_cols.append(c)
+        for c in ATS_PHASE_ANALYSIS_COLS:
+            if c not in header_cols:
+                header_cols.append(c)
+        for c in LONG_ML_ANALYSIS_COLS:
+            if c not in header_cols:
+                header_cols.append(c)
+        for c in NO_REPEAT_ANALYSIS_COLS:
             if c not in header_cols:
                 header_cols.append(c)
         pd.DataFrame(columns=header_cols).to_csv(output_csv_path, index=False)
@@ -600,7 +1485,7 @@ def main():
     )
     all_step_out_cols = step05_out_cols + history_out_cols
 
-    forward_rets = _get_forward_returns(recent)
+    forward_rets, sma_features = _get_forward_returns_and_sma(recent)
     output_df = recent[["signal_key", "ticker", "signal_date"]].reset_index(drop=True).copy()
     if default_params:
         defaults_df = pd.DataFrame([default_params] * len(recent))
@@ -608,6 +1493,58 @@ def main():
     output_df = output_df.merge(step05_features_df, on="signal_key", how="left")
     output_df = output_df.merge(step_features_df, on="signal_key", how="left")
     output_df = output_df.merge(forward_rets, on="signal_key", how="left")
+    output_df = output_df.merge(sma_features, on="signal_key", how="left")
+    ats_phase_features = _compute_ats_phase_features(
+        base=output_df[["signal_key", "ticker", "signal_date"] + (["step05__tier_mode"] if "step05__tier_mode" in output_df.columns else [])],
+        selected_run_root=selected_run_root,
+        repo_root=repo_root,
+    )
+    output_df = output_df.merge(ats_phase_features, on="signal_key", how="left")
+    no_repeat_features = _compute_long_norepeat_features(
+        output_df[["signal_key", "ticker", "signal_date"] + [c for c in ["step05__final_direction", "final_direction", "step05__legacy_direction", "legacy_direction"] if c in output_df.columns]]
+    )
+    output_df = output_df.merge(no_repeat_features, on="signal_key", how="left")
+
+    # Gate requested for analysis:
+    # NOT (ret_60d > 0.40 AND ret_20d > 0.15)
+    ret60 = pd.to_numeric(output_df.get("step05__ret_60d"), errors="coerce")
+    ret20 = pd.to_numeric(output_df.get("step05__ret_20d"), errors="coerce")
+    if ret60.isna().all() and "step03__ret_60d" in output_df.columns:
+        ret60 = pd.to_numeric(output_df.get("step03__ret_60d"), errors="coerce")
+    if ret20.isna().all() and "step03__ret_20d" in output_df.columns:
+        ret20 = pd.to_numeric(output_df.get("step03__ret_20d"), errors="coerce")
+    ready_ret_gate = ret60.notna() & ret20.notna()
+    overextended = (ret60 > 0.40) & (ret20 > 0.15)
+    gate_overextended = pd.Series(pd.NA, index=output_df.index, dtype="boolean")
+    gate_ok = pd.Series(pd.NA, index=output_df.index, dtype="boolean")
+    gate_overextended.loc[ready_ret_gate] = overextended.loc[ready_ret_gate]
+    gate_ok.loc[ready_ret_gate] = (~overextended.loc[ready_ret_gate])
+    output_df["gate_ret60_ret20_overextended"] = gate_overextended
+    output_df["gate_ret60_ret20_ok"] = gate_ok
+
+    if not args.disable_long_ml_quality:
+        hard_kills_mode = str(args.long_ml_hard_kills).strip().lower()
+        apply_hard_kills = None
+        if hard_kills_mode == "on":
+            apply_hard_kills = True
+        elif hard_kills_mode == "off":
+            apply_hard_kills = False
+        output_df = _score_long_quality_prob(
+            output_df,
+            spec_mode=str(args.long_ml_spec).strip().lower(),
+            cv_folds=max(2, int(args.long_ml_cv_folds)),
+            min_train_rows=max(50, int(args.long_ml_min_train_rows)),
+            apply_hard_kills=apply_hard_kills,
+            core_threshold=float(args.long_ml_core_threshold),
+            elite_threshold=float(args.long_ml_elite_threshold),
+            rule_watch_min_prob=float(args.long_ml_rule_watch_min),
+            hard_kill_ret20_max=float(args.long_ml_hardkill_ret20_max),
+        )
+    else:
+        for c in LONG_ML_ANALYSIS_COLS:
+            if c not in output_df.columns:
+                output_df[c] = pd.NA
+
     output_df = output_df.sort_values(["signal_key", "ticker"]).reset_index(drop=True)
 
     if output_csv_path.exists():
@@ -617,8 +1554,22 @@ def main():
     if not args.show_defaults:
         schema_cols = [c for c in schema_cols if c not in default_param_cols]
     schema_cols = [c for c in schema_cols if c not in {"20d_ret", "30d_ret"}]
-    schema_ret_cols = ["1d_ret", "2d_ret", "3d_ret", "4d_ret", "5d_ret", "10d_ret"]
-    for c in schema_ret_cols:
+    for c in RETURN_COLS:
+        if c not in schema_cols:
+            schema_cols.append(c)
+    for c in OHLCV_ANALYSIS_COLS:
+        if c not in schema_cols:
+            schema_cols.append(c)
+    for c in GATE_ANALYSIS_COLS:
+        if c not in schema_cols:
+            schema_cols.append(c)
+    for c in ATS_PHASE_ANALYSIS_COLS:
+        if c not in schema_cols:
+            schema_cols.append(c)
+    for c in LONG_ML_ANALYSIS_COLS:
+        if c not in schema_cols:
+            schema_cols.append(c)
+    for c in NO_REPEAT_ANALYSIS_COLS:
         if c not in schema_cols:
             schema_cols.append(c)
     for c in all_step_out_cols:
