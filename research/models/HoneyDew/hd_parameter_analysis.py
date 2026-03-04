@@ -15,6 +15,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from utilities.data_access.ohlcv_daily import get_ohlcv_daily
+try:
+    from utilities.postgres import postgres_available, query_postgres_df
+except Exception:
+    postgres_available = None
+    query_postgres_df = None
 
 RETURN_COLS = ["1d_ret", "2d_ret", "3d_ret", "4d_ret", "5d_ret", "10d_ret"]
 SMA_WINDOWS = (20, 50, 200)
@@ -99,6 +104,7 @@ TREND_GUARDRAIL_COLS = [
     "step05__is_clear_uptrend",
     "step05__is_strong_uptrend",
 ]
+INDUSTRY_ANALYSIS_COLS = ["industry"]
 
 def get_default_parameters():
     """
@@ -326,6 +332,241 @@ def _prepare_history_df(df: pd.DataFrame) -> pd.DataFrame:
             out["__asof_date"] = _normalize_dt_col(out[c])
             return out
     out["__asof_date"] = pd.NaT
+    return out
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _normalize_text_series(series: pd.Series) -> pd.Series:
+    s = series.astype("string").str.strip()
+    return s.replace(
+        {
+            "": pd.NA,
+            "nan": pd.NA,
+            "NaN": pd.NA,
+            "None": pd.NA,
+            "NONE": pd.NA,
+            "<NA>": pd.NA,
+        }
+    )
+
+
+def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
+    """Best-effort DB industry lookup keyed by ticker.
+
+    Discovery-based to avoid hard-coding one warehouse table shape.
+    """
+    if not tickers or postgres_available is None or query_postgres_df is None:
+        return {}
+    try:
+        if not postgres_available():
+            return {}
+    except Exception:
+        return {}
+
+    uniq = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
+    if not uniq:
+        return {}
+
+    try:
+        meta = query_postgres_df(
+            """
+            SELECT
+                table_schema,
+                table_name,
+                LOWER(column_name) AS column_name
+            FROM information_schema.columns
+            WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+            """
+        )
+    except Exception:
+        return {}
+    if meta is None or meta.empty:
+        return {}
+
+    grouped: dict[tuple[str, str], set[str]] = {}
+    for _, r in meta.iterrows():
+        sch = str(r.get("table_schema", "")).strip()
+        tbl = str(r.get("table_name", "")).strip()
+        col = str(r.get("column_name", "")).strip().lower()
+        if not sch or not tbl or not col:
+            continue
+        grouped.setdefault((sch, tbl), set()).add(col)
+
+    ticker_cols = ["ticker", "symbol", "yahoo_symbol", "issuesymbolidentifier"]
+    ts_cols = [
+        "knowledge_ts",
+        "snapshot_ts",
+        "asof_date",
+        "price_asof_session_date",
+        "updated_at",
+        "lastupdatedate",
+        "pulled_at",
+        "week",
+        "date",
+    ]
+
+    candidates: list[dict[str, str]] = []
+    for (sch, tbl), cols in grouped.items():
+        if "industry" not in cols:
+            continue
+        ticker_col = next((c for c in ticker_cols if c in cols), "")
+        ts_col = next((c for c in ts_cols if c in cols), "")
+        if ticker_col:
+            candidates.append(
+                {
+                    "schema": sch,
+                    "table": tbl,
+                    "mode": "ticker",
+                    "ticker_col": ticker_col,
+                    "ts_col": ts_col,
+                }
+            )
+        elif "instrument_id" in cols:
+            candidates.append(
+                {
+                    "schema": sch,
+                    "table": tbl,
+                    "mode": "instrument",
+                    "ticker_col": "",
+                    "ts_col": ts_col,
+                }
+            )
+
+    if not candidates:
+        return {}
+
+    # Prefer metadata/profile/overview style tables when present.
+    def _cand_score(c: dict[str, str]) -> tuple[int, int]:
+        name = f"{c.get('schema','')}.{c.get('table','')}".lower()
+        pri = 0
+        for token in ["overview", "profile", "metadata", "fundamental"]:
+            if token in name:
+                pri += 1
+        return (-pri, 0 if c.get("mode") == "ticker" else 1)
+
+    candidates = sorted(candidates, key=_cand_score)
+
+    ph = ",".join(["%s"] * len(uniq))
+    out_map: dict[str, str] = {}
+    for c in candidates:
+        sch = _quote_ident(c["schema"])
+        tbl = _quote_ident(c["table"])
+        ts_col = c.get("ts_col", "")
+        try:
+            if c["mode"] == "ticker":
+                tcol = _quote_ident(c["ticker_col"])
+                if ts_col:
+                    tsq = _quote_ident(ts_col)
+                    q = f"""
+                        WITH ranked AS (
+                            SELECT
+                                UPPER(CAST({tcol} AS text)) AS ticker,
+                                CAST(industry AS text) AS industry,
+                                ROW_NUMBER() OVER (
+                                    PARTITION BY UPPER(CAST({tcol} AS text))
+                                    ORDER BY {tsq} DESC NULLS LAST
+                                ) AS rn
+                            FROM {sch}.{tbl}
+                            WHERE UPPER(CAST({tcol} AS text)) IN ({ph})
+                        )
+                        SELECT ticker, industry
+                        FROM ranked
+                        WHERE rn = 1
+                    """
+                else:
+                    q = f"""
+                        SELECT
+                            UPPER(CAST({tcol} AS text)) AS ticker,
+                            MAX(CAST(industry AS text)) AS industry
+                        FROM {sch}.{tbl}
+                        WHERE UPPER(CAST({tcol} AS text)) IN ({ph})
+                        GROUP BY 1
+                    """
+            else:
+                if ts_col:
+                    tsq = _quote_ident(ts_col)
+                    q = f"""
+                        WITH ranked AS (
+                            SELECT
+                                UPPER(CAST(di.ticker AS text)) AS ticker,
+                                CAST(t.industry AS text) AS industry,
+                                ROW_NUMBER() OVER (
+                                    PARTITION BY UPPER(CAST(di.ticker AS text))
+                                    ORDER BY t.{tsq} DESC NULLS LAST
+                                ) AS rn
+                            FROM {sch}.{tbl} t
+                            JOIN public.dim_instrument di
+                              ON di.instrument_id = t.instrument_id
+                            WHERE UPPER(CAST(di.ticker AS text)) IN ({ph})
+                        )
+                        SELECT ticker, industry
+                        FROM ranked
+                        WHERE rn = 1
+                    """
+                else:
+                    q = f"""
+                        SELECT
+                            UPPER(CAST(di.ticker AS text)) AS ticker,
+                            MAX(CAST(t.industry AS text)) AS industry
+                        FROM {sch}.{tbl} t
+                        JOIN public.dim_instrument di
+                          ON di.instrument_id = t.instrument_id
+                        WHERE UPPER(CAST(di.ticker AS text)) IN ({ph})
+                        GROUP BY 1
+                    """
+
+            got = query_postgres_df(q, params=list(uniq))
+            if got is None or got.empty:
+                continue
+            got["ticker"] = got["ticker"].astype(str).str.upper().str.strip()
+            got["industry"] = _normalize_text_series(got["industry"])
+            got = got.dropna(subset=["ticker", "industry"]).drop_duplicates(subset=["ticker"], keep="first")
+            if got.empty:
+                continue
+            out_map.update(dict(zip(got["ticker"], got["industry"])))
+            if out_map:
+                break
+        except Exception:
+            continue
+
+    return {k: str(v) for k, v in out_map.items() if str(v).strip()}
+
+
+def _attach_industry(
+    output_df: pd.DataFrame,
+    base_signals: pd.DataFrame,
+) -> pd.DataFrame:
+    out = output_df.copy()
+    if "industry" not in out.columns:
+        out["industry"] = pd.NA
+
+    # 1) DB-first lookup by ticker.
+    tickers = out.get("ticker", pd.Series(dtype="object")).astype(str).str.upper().str.strip().tolist()
+    db_map = _query_industry_map_from_db(tickers)
+    if db_map:
+        from_db = out["ticker"].astype(str).str.upper().str.strip().map(db_map)
+        out["industry"] = _normalize_text_series(from_db).combine_first(_normalize_text_series(out["industry"]))
+
+    # 2) Fallback to Step5/Step3 columns if present.
+    for c in ["step05__industry", "step03__industry", "industry"]:
+        if c in out.columns and c != "industry":
+            out["industry"] = _normalize_text_series(out[c]).combine_first(_normalize_text_series(out["industry"]))
+
+    # 3) Fallback to raw base-signals metadata when present.
+    if base_signals is not None and not base_signals.empty and "industry" in base_signals.columns:
+        b = base_signals.copy()
+        b["ticker"] = b["ticker"].astype(str).str.upper().str.strip()
+        b["industry"] = _normalize_text_series(b["industry"])
+        b = b.dropna(subset=["ticker", "industry"]).drop_duplicates(subset=["ticker"], keep="last")
+        if not b.empty:
+            bmap = dict(zip(b["ticker"], b["industry"]))
+            out["industry"] = _normalize_text_series(out["ticker"].astype(str).str.upper().str.strip().map(bmap)).combine_first(
+                _normalize_text_series(out["industry"])
+            )
+
     return out
 
 
@@ -1505,6 +1746,9 @@ def main():
         for c in TREND_GUARDRAIL_COLS:
             if c not in header_cols:
                 header_cols.append(c)
+        for c in INDUSTRY_ANALYSIS_COLS:
+            if c not in header_cols:
+                header_cols.append(c)
         pd.DataFrame(columns=header_cols).to_csv(output_csv_path, index=False)
         print(f"Wrote empty CSV with header to {output_csv_path}")
         return
@@ -1539,6 +1783,7 @@ def main():
         output_df[["signal_key", "ticker", "signal_date"] + [c for c in ["step05__final_direction", "final_direction", "step05__legacy_direction", "legacy_direction"] if c in output_df.columns]]
     )
     output_df = output_df.merge(no_repeat_features, on="signal_key", how="left")
+    output_df = _attach_industry(output_df=output_df, base_signals=recent)
 
     # Gate requested for analysis:
     # NOT (ret_60d > 0.40 AND ret_20d > 0.15)
@@ -1608,6 +1853,9 @@ def main():
         if c not in schema_cols:
             schema_cols.append(c)
     for c in TREND_GUARDRAIL_COLS:
+        if c not in schema_cols:
+            schema_cols.append(c)
+    for c in INDUSTRY_ANALYSIS_COLS:
         if c not in schema_cols:
             schema_cols.append(c)
     for c in all_step_out_cols:
