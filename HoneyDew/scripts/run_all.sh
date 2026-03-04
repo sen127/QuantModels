@@ -629,12 +629,8 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --equity 50000 \
           --side BOTH \
           --risk-pct 0.0075 \
-          --max-positions 0 \
-          --max-long-positions 5 \
-          --max-short-positions 2 \
           --portfolio-risk-pct 0.04 \
           --no-step7b \
-          --include-tier0 \
           --regime-csv "$STEP4_LATEST" \
           --verbose
       fi
@@ -645,12 +641,8 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --equity 50000 \
           --side BOTH \
           --risk-pct 0.0075 \
-          --max-positions 0 \
-          --max-long-positions 5 \
-          --max-short-positions 2 \
           --portfolio-risk-pct 0.04 \
           --no-step7b \
-          --include-tier0 \
           --regime-csv "$STEP4_LATEST" \
           --verbose
       fi
@@ -847,12 +839,9 @@ if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
     --equity 50000
     --risk-pct 0.0075
     --side BOTH
-    --max-positions 0
     --slippage-cap-pct 0.03
     --slippage-atr-mult 1.5
     --fail-windows 2
-    --max-long-positions 5
-    --max-short-positions 2
     --intraday-lookback-hours 6
     --verbose
   )

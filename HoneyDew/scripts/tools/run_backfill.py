@@ -490,24 +490,24 @@ def main():
         "--step7-max-long-positions",
         type=int,
         default=0,
-        help="Step7 LONG cap during backfill (0 = no cap).",
+        help="Deprecated in uncapped Step7 mode (ignored).",
     )
     parser.add_argument(
         "--step7-max-short-positions",
         type=int,
         default=0,
-        help="Step7 SHORT cap during backfill (0 = no cap).",
+        help="Deprecated in uncapped Step7 mode (ignored).",
     )
     parser.add_argument(
         "--step7-max-positions",
         type=int,
         default=0,
-        help="Step7 global cap during backfill (0 = disabled).",
+        help="Deprecated in uncapped Step7 mode (ignored).",
     )
     parser.add_argument(
         "--step7-compact",
         action="store_true",
-        help="Run Step7 with compact review output (default is full-universe --show-all).",
+        help="Deprecated in uncapped Step7 mode (ignored).",
     )
     args = parser.parse_args()
     
@@ -957,15 +957,9 @@ def main():
                     "--equity", "50000",
                     "--side", "BOTH",
                     "--risk-pct", "0.0075",
-                    "--max-positions", str(int(args.step7_max_positions)),
-                    "--max-long-positions", str(int(args.step7_max_long_positions)),
-                    "--max-short-positions", str(int(args.step7_max_short_positions)),
                     "--portfolio-risk-pct", "0.04",
                     "--no-step7b",
-                    "--include-tier0",
                 ]
-                if not args.step7_compact:
-                    args_s7 += ["--show-all", "--top-k", "0"]
                 if step4_csv_for_step5:
                     args_s7 += ["--regime-csv", step4_csv_for_step5]
                 if not run_step("step7_rank_allocator.py", args_s7, show_step_output=args.show_step_output):
