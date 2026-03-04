@@ -370,13 +370,50 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
     if not uniq:
         return {}
 
+    # Explicit first-pass lookup from security_master as requested.
+    # security_master does not always carry a text "industry" field; use the
+    # most granular GICS-style code available as "industry".
+    try:
+        q_sm = """
+            WITH ranked AS (
+                SELECT
+                    UPPER(CAST(tic AS text)) AS ticker,
+                    COALESCE(
+                        NULLIF(BTRIM(CAST(gsubind AS text)), ''),
+                        NULLIF(BTRIM(CAST(gind AS text)), ''),
+                        NULLIF(BTRIM(CAST(ggroup AS text)), ''),
+                        NULLIF(BTRIM(CAST(gsector AS text)), '')
+                    ) AS industry,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY UPPER(CAST(tic AS text))
+                        ORDER BY instrument_id DESC NULLS LAST
+                    ) AS rn
+                FROM public.security_master
+                WHERE tic IS NOT NULL
+                  AND UPPER(CAST(tic AS text)) = ANY(%s)
+            )
+            SELECT ticker, industry
+            FROM ranked
+            WHERE rn = 1
+        """
+        got_sm = query_postgres_df(q_sm, params=[list(uniq)])
+        if got_sm is not None and not got_sm.empty:
+            got_sm["ticker"] = got_sm["ticker"].astype(str).str.upper().str.strip()
+            got_sm["industry"] = _normalize_text_series(got_sm["industry"])
+            got_sm = got_sm.dropna(subset=["ticker", "industry"]).drop_duplicates(subset=["ticker"], keep="first")
+            if not got_sm.empty:
+                return {str(k): str(v) for k, v in zip(got_sm["ticker"], got_sm["industry"])}
+    except Exception:
+        pass
+
     try:
         meta = query_postgres_df(
             """
             SELECT
                 table_schema,
                 table_name,
-                LOWER(column_name) AS column_name
+                column_name,
+                LOWER(column_name) AS column_name_lower
             FROM information_schema.columns
             WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
             """
@@ -386,14 +423,15 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
     if meta is None or meta.empty:
         return {}
 
-    grouped: dict[tuple[str, str], set[str]] = {}
+    grouped: dict[tuple[str, str], dict[str, str]] = {}
     for _, r in meta.iterrows():
         sch = str(r.get("table_schema", "")).strip()
         tbl = str(r.get("table_name", "")).strip()
-        col = str(r.get("column_name", "")).strip().lower()
-        if not sch or not tbl or not col:
+        col_raw = str(r.get("column_name", "")).strip()
+        col = str(r.get("column_name_lower", "")).strip().lower()
+        if not sch or not tbl or not col or not col_raw:
             continue
-        grouped.setdefault((sch, tbl), set()).add(col)
+        grouped.setdefault((sch, tbl), {})[col] = col_raw
 
     ticker_cols = ["ticker", "symbol", "yahoo_symbol", "issuesymbolidentifier"]
     ts_cols = [
@@ -409,7 +447,8 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
     ]
 
     candidates: list[dict[str, str]] = []
-    for (sch, tbl), cols in grouped.items():
+    for (sch, tbl), cols_lut in grouped.items():
+        cols = set(cols_lut.keys())
         if "industry" not in cols:
             continue
         ticker_col = next((c for c in ticker_cols if c in cols), "")
@@ -420,8 +459,9 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
                     "schema": sch,
                     "table": tbl,
                     "mode": "ticker",
-                    "ticker_col": ticker_col,
-                    "ts_col": ts_col,
+                    "ticker_col": cols_lut.get(ticker_col, ticker_col),
+                    "ts_col": cols_lut.get(ts_col, ts_col) if ts_col else "",
+                    "industry_col": cols_lut.get("industry", "industry"),
                 }
             )
         elif "instrument_id" in cols:
@@ -431,7 +471,8 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
                     "table": tbl,
                     "mode": "instrument",
                     "ticker_col": "",
-                    "ts_col": ts_col,
+                    "ts_col": cols_lut.get(ts_col, ts_col) if ts_col else "",
+                    "industry_col": cols_lut.get("industry", "industry"),
                 }
             )
 
@@ -455,6 +496,7 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
         sch = _quote_ident(c["schema"])
         tbl = _quote_ident(c["table"])
         ts_col = c.get("ts_col", "")
+        ind_col = _quote_ident(c.get("industry_col", "industry"))
         try:
             if c["mode"] == "ticker":
                 tcol = _quote_ident(c["ticker_col"])
@@ -464,7 +506,7 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
                         WITH ranked AS (
                             SELECT
                                 UPPER(CAST({tcol} AS text)) AS ticker,
-                                CAST(industry AS text) AS industry,
+                                CAST({ind_col} AS text) AS industry,
                                 ROW_NUMBER() OVER (
                                     PARTITION BY UPPER(CAST({tcol} AS text))
                                     ORDER BY {tsq} DESC NULLS LAST
@@ -480,7 +522,7 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
                     q = f"""
                         SELECT
                             UPPER(CAST({tcol} AS text)) AS ticker,
-                            MAX(CAST(industry AS text)) AS industry
+                            MAX(CAST({ind_col} AS text)) AS industry
                         FROM {sch}.{tbl}
                         WHERE UPPER(CAST({tcol} AS text)) IN ({ph})
                         GROUP BY 1
@@ -492,7 +534,7 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
                         WITH ranked AS (
                             SELECT
                                 UPPER(CAST(di.ticker AS text)) AS ticker,
-                                CAST(t.industry AS text) AS industry,
+                                CAST(t.{ind_col} AS text) AS industry,
                                 ROW_NUMBER() OVER (
                                     PARTITION BY UPPER(CAST(di.ticker AS text))
                                     ORDER BY t.{tsq} DESC NULLS LAST
@@ -510,7 +552,7 @@ def _query_industry_map_from_db(tickers: list[str]) -> dict[str, str]:
                     q = f"""
                         SELECT
                             UPPER(CAST(di.ticker AS text)) AS ticker,
-                            MAX(CAST(t.industry AS text)) AS industry
+                            MAX(CAST(t.{ind_col} AS text)) AS industry
                         FROM {sch}.{tbl} t
                         JOIN public.dim_instrument di
                           ON di.instrument_id = t.instrument_id
