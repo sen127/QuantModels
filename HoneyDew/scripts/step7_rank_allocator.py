@@ -186,23 +186,23 @@ def parse_args() -> Params:
         help="YYYY-MM-DD for filenames and reference (default: today)",
     )
 
-    ap.add_argument("--total-review", default=10, type=int, help="Total rows to output for manual review")
+    ap.add_argument("--total-review", default=10, type=int, help="Deprecated in uncapped mode (ignored).")
     ap.add_argument(
         "--top-k",
         type=int,
         default=None,
-        help="Number of rows to keep for review/output (0 = keep all). Overrides --total-review if set.",
+        help="Deprecated in uncapped mode (ignored).",
     )
-    ap.add_argument("--max-tier2", default=8, type=int, help="Cap on action_tier=2 rows")
-    ap.add_argument("--max-tier1", default=5, type=int, help="Cap on action_tier=1 rows")
-    ap.add_argument("--include-tier0", action="store_true", help="Include tier0 to fill total-review")
+    ap.add_argument("--max-tier2", default=8, type=int, help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--max-tier1", default=5, type=int, help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--include-tier0", action="store_true", help="Deprecated in uncapped mode (ignored).")
 
     # Side filtering and minimum-trades logic
     ap.add_argument("--side", default="BOTH", choices=["LONG", "SHORT", "BOTH"], help="Filter allocation by side. STILL computes plans for all rows.")
     ap.add_argument("--min-trades", default=0, type=int, help="If >0, ensure at least this many allocated trades (optionally filled from WATCH/RESEARCH).")
     ap.add_argument("--fill-min-trades-from", default="NONE", choices=["NONE", "WATCH", "RESEARCH"], help="If allocated trades < min-trades, optionally fill from WATCH (tier1) or RESEARCH (tier0).")
     ap.add_argument("--fill-risk-mult", default=0.25, type=float, help="When filling (non-tier2), risk budget multiplier (e.g., 0.25 = quarter size).")
-    ap.add_argument("--show-all", action="store_true", help="Ignore review caps and output a plan for ALL rows.")
+    ap.add_argument("--show-all", action="store_true", help="Deprecated in uncapped mode (always full review universe).")
 
     ap.add_argument("--equity", default=50000.0, type=float, help="Account equity; used if risk-dollars is 0")
     ap.add_argument("--risk-pct", default=0.0075, type=float, help="Per-trade risk as fraction of equity (0.0075 = 0.75%)")
@@ -210,9 +210,9 @@ def parse_args() -> Params:
     ap.add_argument("--regime-csv", default="", type=str, help="Optional Step 4 market regime CSV. If provided, risk budget is scaled by risk_mult.")
     ap.add_argument("--strict-regime", action="store_true", help="If set and --regime-csv is provided but cannot be read, exit with error instead of falling back to risk_mult=1.0")
     ap.add_argument("--portfolio-risk-pct", default=0.04, type=float, help="Maximum aggregate risk budget as pct of equity.")
-    ap.add_argument("--max-positions", default=5, type=int, help="Legacy global max allocated positions (fallback if side caps not provided).")
-    ap.add_argument("--max-long-positions", default=None, type=int, help="Maximum allocated LONG positions.")
-    ap.add_argument("--max-short-positions", default=None, type=int, help="Maximum allocated SHORT positions.")
+    ap.add_argument("--max-positions", default=5, type=int, help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--max-long-positions", default=None, type=int, help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--max-short-positions", default=None, type=int, help="Deprecated in uncapped mode (ignored).")
 
     ap.add_argument("--slippage-cap-pct", default=0.03, type=float, help="Max allowed trigger distance as pct of last_close")
     ap.add_argument("--slippage-atr-mult", default=1.5, type=float, help="Max allowed trigger distance as atr_mult*atr_pct*last_close")
@@ -419,7 +419,7 @@ def load_step5(p: Params) -> pd.DataFrame:
 
 
 def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
-    # Step5 now tags executable classes. Review should prioritize class + quality.
+    # Step5 now tags executable classes. Keep uncapped review universe.
     out = df.copy()
     out = out.sort_values(
         ["class_priority", "quality_score", "watch_score", "watch_rank"],
@@ -427,8 +427,6 @@ def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         kind="mergesort",
     )
     out = out.drop_duplicates(subset=["ticker", "entry_direction"], keep="first")
-    if p.total_review > 0:
-        out = out.head(max(0, p.total_review)).copy()
     out["review_rank"] = np.arange(1, len(out) + 1)
     return out
 
@@ -892,15 +890,11 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     )
 
     # Portfolio-level controls and final allocation pass.
-    max_positions = max(0, int(p.max_positions))
-    max_long_positions = max(0, int(getattr(p, "max_long_positions", max_positions)))
-    max_short_positions = max(0, int(getattr(p, "max_short_positions", max_positions)))
     portfolio_cap = float(max(0.0, p.equity) * max(0.0, p.portfolio_risk_pct))
     used_risk = 0.0
     used_positions = 0
     used_long_positions = 0
     used_short_positions = 0
-    sector_counts: Dict[str, int] = {}
     action_rank = 0
 
     for idx, r in out.iterrows():
@@ -911,35 +905,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
                 out.at[idx, "blocked_reason_code"] = "blocked"
             continue
 
-        # Sector cap (max 2 per sector bucket/day when known).
-        bucket = str(r.get("sector_bucket", "")).upper().strip()
-        if bucket:
-            if sector_counts.get(bucket, 0) >= 2:
-                out.at[idx, "shares"] = 0
-                out.at[idx, "notional"] = 0.0
-                out.at[idx, "readiness_pass"] = 0
-                out.at[idx, "blocked_reason_code"] = "sector_cap"
-                continue
-
-        if max_positions > 0 and used_positions >= max_positions:
-            out.at[idx, "shares"] = 0
-            out.at[idx, "notional"] = 0.0
-            out.at[idx, "readiness_pass"] = 0
-            out.at[idx, "blocked_reason_code"] = "max_positions"
-            continue
         side = str(r.get("side", "")).upper().strip()
-        if side == "LONG" and max_long_positions > 0 and used_long_positions >= max_long_positions:
-            out.at[idx, "shares"] = 0
-            out.at[idx, "notional"] = 0.0
-            out.at[idx, "readiness_pass"] = 0
-            out.at[idx, "blocked_reason_code"] = "max_long_positions"
-            continue
-        if side == "SHORT" and max_short_positions > 0 and used_short_positions >= max_short_positions:
-            out.at[idx, "shares"] = 0
-            out.at[idx, "notional"] = 0.0
-            out.at[idx, "readiness_pass"] = 0
-            out.at[idx, "blocked_reason_code"] = "max_short_positions"
-            continue
 
         alloc_risk = float(pd.to_numeric(r.get("alloc_risk_budget_dollars"), errors="coerce"))
         if not np.isfinite(alloc_risk) or alloc_risk <= 0:
@@ -968,8 +934,6 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         elif side == "SHORT":
             used_short_positions += 1
         used_risk += alloc_risk
-        if bucket:
-            sector_counts[bucket] = sector_counts.get(bucket, 0) + 1
         action_rank += 1
         out.at[idx, "action_ready_rank"] = action_rank
 
@@ -978,8 +942,8 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     out["action_ready_rank"] = pd.to_numeric(out["action_ready_rank"], errors="coerce").fillna(0).astype(int)
     out["portfolio_risk_cap_dollars"] = float(portfolio_cap)
     out["portfolio_risk_used_dollars"] = float(used_risk)
-    out["max_long_positions"] = int(max_long_positions)
-    out["max_short_positions"] = int(max_short_positions)
+    out["max_long_positions"] = 0
+    out["max_short_positions"] = 0
     out["used_long_positions"] = int(used_long_positions)
     out["used_short_positions"] = int(used_short_positions)
     return out
@@ -1100,10 +1064,7 @@ def main() -> int:
         tier = "_T2"
 
     df = load_step5(p)
-    review = df.copy() if (p.show_all or p.total_review <= 0) else select_review_universe(df, p)
-    if p.show_all or p.total_review <= 0:
-        review = review.copy()
-        review["review_rank"] = np.arange(1, len(review) + 1)
+    review = select_review_universe(df, p)
 
     market_risk_mult, market_risk_src = load_market_risk_mult(p)
     trade_sheet = build_trade_sheet(review, p)

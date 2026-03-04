@@ -635,15 +635,7 @@ def _apply_rechecks(
             continue
         kept.append(pos_u)
 
-    # 2) Open new entries (1-pass entry) with optional guarded replacement.
-    rp_enabled = bool(REPLACEMENT_POLICY.get("enabled", True))
-    rp_min_age = int(REPLACEMENT_POLICY.get("min_age_bdays", 3))
-    rp_rr_edge = float(REPLACEMENT_POLICY.get("min_rr_edge", 0.5))
-    rp_score_edge = int(REPLACEMENT_POLICY.get("min_score_edge", 2))
-    rp_same_side = bool(REPLACEMENT_POLICY.get("same_side_only", True))
-    rp_allowed = {str(x).upper().strip() for x in REPLACEMENT_POLICY.get("incoming_allowed_classes", [])}
-    rp_elite_protect = {str(x).upper().strip() for x in REPLACEMENT_POLICY.get("long_elite_protect_classes", [])}
-    rp_reason = str(REPLACEMENT_POLICY.get("reason_code", "REP_ELITE_UPGRADE")).strip() or "REP_ELITE_UPGRADE"
+    # 2) Open new entries in uncapped mode (no slot-cap replacement path).
 
     def _open_candidate(cand_row: pd.Series, reason: str) -> None:
         key_local = (str(cand_row.get("ticker", "")).upper(), str(cand_row.get("side", "")).upper())
@@ -668,9 +660,6 @@ def _apply_rechecks(
 
     active_keys = {(str(r.get("ticker", "")).upper(), str(r.get("side", "")).upper()) for r in kept}
 
-    def _active_side_count(side: str) -> int:
-        s = str(side).upper().strip()
-        return sum(1 for _k in active_keys if str(_k[1]).upper().strip() == s)
     openable = candidates[candidates["candidate_pass"].eq(1)].copy()
     openable = openable.sort_values(
         ["class_priority", "side_score", "quality_score", "watch_score"],
@@ -683,82 +672,8 @@ def _apply_rechecks(
             continue
         if key in active_keys:
             continue
-
-        # Direct open if there is capacity.
-        cand_side = str(cand.get("side", "")).upper().strip()
-        global_ok = int(max_positions) <= 0 or len(active_keys) < int(max_positions)
-        side_ok = True
-        if cand_side == "LONG":
-            side_ok = int(max_long_positions) <= 0 or _active_side_count("LONG") < int(max_long_positions)
-        elif cand_side == "SHORT":
-            side_ok = int(max_short_positions) <= 0 or _active_side_count("SHORT") < int(max_short_positions)
-        if global_ok and side_ok:
-            _open_candidate(cand, reason="ready_1x_15m")
-            continue
-
-        # Capacity full: try guarded replacement.
-        if not rp_enabled:
-            continue
-        inc_class = str(cand.get("signal_class", "")).upper().strip()
-        if rp_allowed and inc_class not in rp_allowed:
-            continue
-
-        inc_rr = float(pd.to_numeric(cand.get("rr_final"), errors="coerce"))
-        if not np.isfinite(inc_rr):
-            inc_rr = float(pd.to_numeric(cand.get("rr_expected"), errors="coerce"))
-        inc_q = float(pd.to_numeric(cand.get("quality_score"), errors="coerce"))
-        if not np.isfinite(inc_q):
-            inc_q = -999.0
-
-        replace_idx = None
-        replace_rank = None
-        for i, pos_u in enumerate(kept):
-            pos_t = str(pos_u.get("ticker", "")).upper().strip()
-            pos_s = str(pos_u.get("side", "")).upper().strip()
-            if rp_same_side and pos_s != str(cand.get("side", "")).upper().strip():
-                continue
-            if int(_safe_int(pos_u.get("age_bdays"), 0)) < rp_min_age:
-                continue
-
-            pos_class = str(pos_u.get("signal_class", "")).upper().strip()
-            if pos_class == "LONG_ELITE" and inc_class not in rp_elite_protect:
-                continue
-
-            pos_rr = float(pd.to_numeric(pos_u.get("rr_final"), errors="coerce"))
-            if not np.isfinite(pos_rr):
-                pos_rr = float(pd.to_numeric(pos_u.get("rr_expected"), errors="coerce"))
-            if not np.isfinite(pos_rr):
-                pos_rr = float(pd.to_numeric(pos_u.get("last_score"), errors="coerce"))
-            if not np.isfinite(pos_rr):
-                pos_rr = 0.0
-
-            pos_q = float(pd.to_numeric(pos_u.get("quality_score"), errors="coerce"))
-            if not np.isfinite(pos_q):
-                pos_q = -999.0
-
-            if not np.isfinite(inc_rr):
-                continue
-            if (inc_rr - pos_rr) < rp_rr_edge:
-                continue
-            if (inc_q - pos_q) < rp_score_edge:
-                continue
-
-            pos_pri = int(_safe_int(pos_u.get("class_priority"), 0))
-            rank = (pos_pri, pos_rr, pos_q, str(pos_t))
-            if replace_rank is None or rank < replace_rank:
-                replace_rank = rank
-                replace_idx = i
-
-        if replace_idx is None:
-            continue
-
-        victim = kept.pop(replace_idx)
-        victim_key = (str(victim.get("ticker", "")).upper().strip(), str(victim.get("side", "")).upper().strip())
-        if victim_key in active_keys:
-            active_keys.remove(victim_key)
-        exits.append(_close_position_row(pd.Series(victim), asof_dt, asof_date, asof_hhmm, rp_reason))
-        closed_keys.add(victim_key)
-        _open_candidate(cand, reason=rp_reason)
+        # Uncapped mode: every passable candidate can open.
+        _open_candidate(cand, reason="ready_1x_15m")
 
     return pd.DataFrame(kept), pd.DataFrame(entries), pd.DataFrame(exits)
 
@@ -781,9 +696,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stop-buffer-atr-mult", type=float, default=0.5)
     ap.add_argument("--stop-buffer-min-pct", type=float, default=0.002)
     ap.add_argument("--time-stop-days", type=int, default=10)
-    ap.add_argument("--max-positions", type=int, default=5, help="Legacy global maximum concurrent active positions (fallback).")
-    ap.add_argument("--max-long-positions", type=int, default=5, help="Maximum concurrent LONG active positions.")
-    ap.add_argument("--max-short-positions", type=int, default=2, help="Maximum concurrent SHORT active positions.")
+    ap.add_argument("--max-positions", type=int, default=5, help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--max-long-positions", type=int, default=5, help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--max-short-positions", type=int, default=2, help="Deprecated in uncapped mode (ignored).")
     ap.add_argument("--fail-windows", type=int, default=2, help="Consecutive recheck fails required before EXIT.")
     ap.add_argument("--intraday-lookback-hours", type=int, default=6)
     ap.add_argument(
