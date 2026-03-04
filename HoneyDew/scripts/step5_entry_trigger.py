@@ -64,6 +64,11 @@ try:
     from utilities.data_access.ohlcv_daily import get_ohlcv_daily
 except Exception:
     get_ohlcv_daily = None
+try:
+    from utilities.postgres import postgres_available, query_postgres_df_readonly
+except Exception:
+    postgres_available = None
+    query_postgres_df_readonly = None
 
 if load_env is not None:
     load_env()
@@ -406,11 +411,107 @@ def _new_run_id() -> str:
     return f"{ts}_{uuid.uuid4().hex[:8]}"
 
 
+def _normalize_text_series(series: pd.Series) -> pd.Series:
+    s = series.astype("string").str.strip()
+    return s.replace(
+        {
+            "": pd.NA,
+            "nan": pd.NA,
+            "NaN": pd.NA,
+            "None": pd.NA,
+            "NONE": pd.NA,
+            "<NA>": pd.NA,
+        }
+    )
+
+
+def _query_security_master_classification(tickers: List[str]) -> pd.DataFrame:
+    cols = ["ticker", "industry", "sector", "gics_sector"]
+    if not tickers or postgres_available is None or query_postgres_df_readonly is None:
+        return pd.DataFrame(columns=cols)
+    try:
+        if not postgres_available():
+            return pd.DataFrame(columns=cols)
+    except Exception:
+        return pd.DataFrame(columns=cols)
+
+    uniq = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
+    if not uniq:
+        return pd.DataFrame(columns=cols)
+
+    q = """
+        WITH ranked AS (
+            SELECT
+                UPPER(CAST(tic AS text)) AS ticker,
+                COALESCE(
+                    NULLIF(BTRIM(CAST(gsubind AS text)), ''),
+                    NULLIF(BTRIM(CAST(gind AS text)), ''),
+                    NULLIF(BTRIM(CAST(ggroup AS text)), ''),
+                    NULLIF(BTRIM(CAST(gsector AS text)), '')
+                ) AS industry,
+                NULLIF(BTRIM(CAST(gsector AS text)), '') AS gics_sector,
+                ROW_NUMBER() OVER (
+                    PARTITION BY UPPER(CAST(tic AS text))
+                    ORDER BY instrument_id DESC NULLS LAST
+                ) AS rn
+            FROM public.security_master
+            WHERE tic IS NOT NULL
+              AND UPPER(CAST(tic AS text)) = ANY(%s)
+        )
+        SELECT ticker, industry, gics_sector
+        FROM ranked
+        WHERE rn = 1
+    """
+    try:
+        got = query_postgres_df_readonly(q, params=[list(uniq)])
+    except Exception:
+        return pd.DataFrame(columns=cols)
+    if got is None or got.empty:
+        return pd.DataFrame(columns=cols)
+
+    out = got.copy()
+    out["ticker"] = out["ticker"].astype(str).str.upper().str.strip()
+    out["industry"] = _normalize_text_series(out.get("industry", pd.Series(dtype=object)))
+    out["gics_sector"] = _normalize_text_series(out.get("gics_sector", pd.Series(dtype=object)))
+    # Keep a generic sector alias for downstream compatibility.
+    out["sector"] = _normalize_text_series(out["gics_sector"])
+    out = out.dropna(subset=["ticker"]).drop_duplicates(subset=["ticker"], keep="first")
+    out = out[["ticker", "industry", "sector", "gics_sector"]].copy()
+    return out
+
+
+def _attach_security_master_classification(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    if out.empty or "ticker" not in out.columns:
+        return out
+
+    out["ticker"] = _norm_ticker_series(out["ticker"])
+    tickers = out["ticker"].dropna().astype(str).str.upper().str.strip().tolist()
+    sm = _query_security_master_classification(tickers)
+    if sm.empty:
+        # Ensure columns exist even if DB lookup is unavailable.
+        for c in ["industry", "sector", "gics_sector"]:
+            if c not in out.columns:
+                out[c] = ""
+        return out
+
+    merged = out.merge(sm, on="ticker", how="left", suffixes=("", "_sm"))
+    for c in ["industry", "sector", "gics_sector"]:
+        left = _normalize_text_series(merged.get(c, pd.Series(index=merged.index, dtype=object)))
+        right = _normalize_text_series(merged.get(f"{c}_sm", pd.Series(index=merged.index, dtype=object)))
+        merged[c] = right.combine_first(left).fillna("").astype(str)
+        merged = merged.drop(columns=[f"{c}_sm"], errors="ignore")
+    return merged
+
+
 def load_universe(p: Params) -> pd.DataFrame:
     cols = [
         "ticker",
         "fetch_symbol",
         "yahoo_symbol",
+        "industry",
+        "sector",
+        "gics_sector",
         "lane",
         "latent_ok",
         "compression_score",
@@ -458,6 +559,9 @@ def load_universe(p: Params) -> pd.DataFrame:
     df["ticker"] = df.get("ticker", df["fetch_symbol"]).astype(str)
     # Preserve Step 3 / Step 2 metadata if present (used for regime routing)
     for c in [
+        "industry",
+        "sector",
+        "gics_sector",
         "lane",
         "latent_ok",
         "compression_score",
@@ -500,7 +604,7 @@ def load_universe(p: Params) -> pd.DataFrame:
     df["bias_missing_inputs"] = np.where(missing_ret_travel | bias_missing_prior, 1, 0)
     df["ret_20d"] = ret_20d_raw
     df["travel_60d"] = travel_60d_raw
-    return df
+    return _attach_security_master_classification(df)
 
 
 def _norm_ticker_series(s: pd.Series) -> pd.Series:
@@ -3517,6 +3621,9 @@ def main() -> int:
             # Carry Step 3 metadata forward (if present)
             urow = uni_meta.get(t, {})
             meta = {
+                "industry": urow.get("industry", ""),
+                "sector": urow.get("sector", ""),
+                "gics_sector": urow.get("gics_sector", ""),
                 "lane": urow.get("lane", np.nan),
                 "latent_ok": urow.get("latent_ok", np.nan),
                 "compression_score": urow.get("compression_score", np.nan),
@@ -3569,6 +3676,9 @@ def main() -> int:
                 {
                     k: meta[k]
                     for k in [
+                        "industry",
+                        "sector",
+                        "gics_sector",
                         "lane",
                         "latent_ok",
                         "compression_score",
@@ -3699,6 +3809,9 @@ def main() -> int:
                             {
                                 k: meta[k]
                                 for k in [
+                                    "industry",
+                                    "sector",
+                                    "gics_sector",
                                     "lane",
                                     "latent_ok",
                                     "compression_score",
@@ -3830,6 +3943,9 @@ def main() -> int:
 
     # Ensure market regime context columns are present even when failures are returned.
     for c, v in [
+        ("industry", ""),
+        ("sector", ""),
+        ("gics_sector", ""),
         ("market_regime", step4_ctx.get("market_regime", "")),
         ("market_regime_score", step4_ctx.get("market_regime_score", np.nan)),
         ("market_risk_mult", step4_ctx.get("market_risk_mult", np.nan)),
