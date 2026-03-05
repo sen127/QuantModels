@@ -3,8 +3,8 @@
 
 Sends one HTML+text email summarizing:
 - allowed executable orders,
-- blocked candidates with reasons,
-- class/book and risk context.
+- top blocked (hard-block) signals from V5 gate,
+- top cooldown signals from V5 gate.
 """
 
 from __future__ import annotations
@@ -123,12 +123,75 @@ def _load_latest_step7_tables(out_dir: Path) -> pd.DataFrame:
     return df
 
 
-def _render_text(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -> str:
+def _load_latest_v5_blocked_tables(out_dir: Path) -> pd.DataFrame:
+    tables: list[pd.DataFrame] = []
+    for tier in ("T1", "T2"):
+        blocked = _latest(out_dir.glob(f"step5_entry_*_{tier}_v5_blocked.csv"))
+        if blocked is None:
+            continue
+        try:
+            d = pd.read_csv(blocked)
+        except Exception:
+            continue
+        if d.empty:
+            continue
+        d["source_tier"] = tier
+        d["source_file"] = str(blocked)
+        tables.append(d)
+
+    if not tables:
+        return pd.DataFrame()
+
+    df = pd.concat(tables, ignore_index=True)
+    for c in ["class_priority", "quality_score", "watch_score", "rr_final", "rr_expected", "shares"]:
+        df[c] = pd.to_numeric(df.get(c), errors="coerce")
+    df["ticker"] = df.get("ticker", "").astype(str).str.upper().str.strip()
+    df["side"] = (
+        df.get("v5_direction", df.get("side", df.get("entry_direction", "")))
+        .astype(str)
+        .str.upper()
+        .str.strip()
+    )
+    df["signal_class"] = df.get("signal_class", "").astype(str).str.upper().str.strip()
+    df["book"] = df.get("book", "").astype(str).str.upper().str.strip()
+    df["track"] = df.get("v5_track", "").astype(str).str.upper().str.strip()
+    df["block_reason"] = (
+        df.get("v5_block_reason", df.get("blocked_reason_code", ""))
+        .astype(str)
+        .str.strip()
+    )
+    return df
+
+
+def _pick_top(df: pd.DataFrame, n: int = 5) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame(columns=getattr(df, "columns", []))
+    out = df.copy()
+    out = out.sort_values(
+        ["class_priority", "quality_score", "watch_score", "rr_final", "rr_expected"],
+        ascending=[False, False, False, False, False],
+        kind="mergesort",
+    )
+    return out.head(int(max(0, n))).copy()
+
+
+def _split_v5_blocked(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    if df is None or df.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    out = df.copy()
+    rs = out["block_reason"].fillna("").astype(str).str.lower().str.strip()
+    cooldown = out[rs.str.contains("cooldown", regex=False)].copy()
+    blocked = out[~rs.str.contains("cooldown", regex=False)].copy()
+    return blocked, cooldown
+
+
+def _render_text(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame, cooldown: pd.DataFrame) -> str:
     lines = []
     lines.append(f"HoneyDew Core Orders Report ({asof_date})")
     lines.append("")
     lines.append(f"Allowed orders: {len(allowed)}")
-    lines.append(f"Blocked signals: {len(blocked)}")
+    lines.append(f"Blocked (hard): {len(blocked)}")
+    lines.append(f"Cooldown: {len(cooldown)}")
     lines.append("")
 
     if not allowed.empty:
@@ -151,28 +214,49 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
         lines.append("Allowed Orders: None")
         lines.append("")
 
-    if not blocked.empty:
-        lines.append("Blocked Signals (top by class/score):")
-        show = blocked.sort_values(
-            ["class_priority", "quality_score", "watch_score"],
-            ascending=[False, False, False],
-            kind="mergesort",
-        ).head(80)
-        for i, (_, r) in enumerate(show.iterrows(), 1):
+    top_blocked = _pick_top(blocked, n=5)
+    top_cooldown = _pick_top(cooldown, n=5)
+
+    if not top_blocked.empty:
+        lines.append("Top 5 Blocked (hard-block):")
+        for i, (_, r) in enumerate(top_blocked.iterrows(), 1):
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
-                f"reason={r.get('blocked_reason_code','')} | Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} "
-                f"Shares={int(r.get('shares') or 0)}"
+                f"reason={r.get('block_reason','')} track={r.get('track','')} | "
+                f"Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} W={_fmt_num(r.get('watch_score'))}"
             )
         lines.append("")
-        rc = blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
+    else:
+        lines.append("Top 5 Blocked (hard-block): None")
+        lines.append("")
+
+    if not top_cooldown.empty:
+        lines.append("Top 5 Cooldown:")
+        for i, (_, r) in enumerate(top_cooldown.iterrows(), 1):
+            lines.append(
+                f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
+                f"reason={r.get('block_reason','')} track={r.get('track','')} | "
+                f"Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} W={_fmt_num(r.get('watch_score'))}"
+            )
+        lines.append("")
+    else:
+        lines.append("Top 5 Cooldown: None")
+        lines.append("")
+
+    if not blocked.empty:
+        rc = blocked["block_reason"].fillna("").astype(str).str.strip()
         rc = rc[rc != ""]
         if len(rc) > 0:
             lines.append("Blocked Reason Breakdown:")
             for k, v in rc.value_counts().items():
                 lines.append(f"- {k}: {int(v)}")
-    else:
-        lines.append("Blocked Signals: None")
+    if not cooldown.empty:
+        rc = cooldown["block_reason"].fillna("").astype(str).str.strip()
+        rc = rc[rc != ""]
+        if len(rc) > 0:
+            lines.append("Cooldown Reason Breakdown:")
+            for k, v in rc.value_counts().items():
+                lines.append(f"- {k}: {int(v)}")
     return "\n".join(lines)
 
 
@@ -185,7 +269,7 @@ def _badge(side: str) -> str:
     return f"<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#f2f2f2;color:#333;font-weight:700;font-size:11px;'>{html.escape(s)}</span>"
 
 
-def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -> str:
+def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame, cooldown: pd.DataFrame) -> str:
     out: list[str] = []
     out.append("<html><head><meta charset='utf-8'>")
     out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
@@ -198,7 +282,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
     out.append(f"<div style='color:#334155;'>Date: <b>{html.escape(asof_date)}</b></div>")
     out.append(
         f"<div style='margin-top:6px;color:#334155;'>Allowed Orders: <b>{len(allowed)}</b> | "
-        f"Blocked Signals: <b>{len(blocked)}</b></div>"
+        f"Blocked (hard): <b>{len(blocked)}</b> | Cooldown: <b>{len(cooldown)}</b></div>"
     )
     out.append("</section>")
 
@@ -231,44 +315,60 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
             out.append("</div>")
     out.append("</section>")
 
-    # Blocked signals
+    # Top 5 blocked signals
+    top_blocked = _pick_top(blocked, n=5)
     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
-    out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Blocked Signals</h2>")
-    if blocked.empty:
+    out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Top 5 Blocked (Hard)</h2>")
+    if top_blocked.empty:
         out.append("<div>None.</div>")
     else:
-        show = blocked.sort_values(
-            ["class_priority", "quality_score", "watch_score"],
-            ascending=[False, False, False],
-            kind="mergesort",
-        ).head(120)
         out.append("<div style='overflow-x:auto;'>")
         out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;'>")
         out.append("<thead><tr>")
-        for h in ["Ticker", "Side", "Class", "Book", "Reason", "Q", "RR", "Shares"]:
+        for h in ["Ticker", "Side", "Class", "Book", "Track", "Reason", "Q", "RR", "Watch"]:
             out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 4px;color:#334155;'>{h}</th>")
         out.append("</tr></thead><tbody>")
-        for _, r in show.iterrows():
+        for _, r in top_blocked.iterrows():
             out.append("<tr>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('ticker','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('side','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('signal_class','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('book','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('blocked_reason_code','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('track','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('block_reason','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('quality_score'))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('rr_final'))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{int(r.get('shares') or 0)}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('watch_score'))}</td>")
             out.append("</tr>")
         out.append("</tbody></table></div>")
+    out.append("</section>")
 
-        rc = blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
-        rc = rc[rc != ""]
-        if len(rc) > 0:
-            out.append("<div style='margin-top:10px;color:#334155;'><b>Blocked Reason Breakdown</b></div>")
-            out.append("<ul style='margin:6px 0 0 18px;padding:0;'>")
-            for k, v in rc.value_counts().items():
-                out.append(f"<li>{html.escape(str(k))}: <b>{int(v)}</b></li>")
-            out.append("</ul>")
+    # Top 5 cooldown signals
+    top_cooldown = _pick_top(cooldown, n=5)
+    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+    out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Top 5 Cooldown</h2>")
+    if top_cooldown.empty:
+        out.append("<div>None.</div>")
+    else:
+        out.append("<div style='overflow-x:auto;'>")
+        out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;'>")
+        out.append("<thead><tr>")
+        for h in ["Ticker", "Side", "Class", "Book", "Track", "Reason", "Q", "RR", "Watch"]:
+            out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 4px;color:#334155;'>{h}</th>")
+        out.append("</tr></thead><tbody>")
+        for _, r in top_cooldown.iterrows():
+            out.append("<tr>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('ticker','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('side','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('signal_class','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('book','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('track','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('block_reason','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('quality_score'))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('rr_final'))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('watch_score'))}</td>")
+            out.append("</tr>")
+        out.append("</tbody></table></div>")
     out.append("</section>")
 
     out.append("</div></div></body></html>")
@@ -334,19 +434,30 @@ def main() -> int:
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", asof_date):
         asof_date = dt.date.today().isoformat()
 
-    df = _load_latest_step7_tables(out_dir)
-    if df.empty:
+    trade_df = _load_latest_step7_tables(out_dir)
+    v5_blocked_df = _load_latest_v5_blocked_tables(out_dir)
+    if trade_df.empty and v5_blocked_df.empty:
         if args.verbose:
-            print(f"[core-report] no Step7 trade sheet files found in {out_dir}")
+            print(f"[core-report] no Step7/V5 files found in {out_dir}")
         return 0
 
-    allowed = df[(df["readiness_pass"].fillna(0).astype(int) == 1) & (df["shares"].fillna(0).astype(int) > 0)].copy()
-    blocked = df[~df.index.isin(allowed.index)].copy()
+    allowed = pd.DataFrame()
+    if not trade_df.empty:
+        allowed = trade_df[(trade_df["shares"].fillna(0).astype(int) > 0)].copy()
 
-    txt = _render_text(asof_date=asof_date, allowed=allowed, blocked=blocked)
-    html_body = _render_html(asof_date=asof_date, allowed=allowed, blocked=blocked)
+    if not v5_blocked_df.empty:
+        blocked, cooldown = _split_v5_blocked(v5_blocked_df)
+    else:
+        blocked = pd.DataFrame()
+        cooldown = pd.DataFrame()
 
-    subject = f"{asof_date} | HoneyDew Core Orders | Allowed {len(allowed)} | Blocked {len(blocked)}"
+    txt = _render_text(asof_date=asof_date, allowed=allowed, blocked=blocked, cooldown=cooldown)
+    html_body = _render_html(asof_date=asof_date, allowed=allowed, blocked=blocked, cooldown=cooldown)
+
+    subject = (
+        f"{asof_date} | HoneyDew Core Orders | Allowed {len(allowed)} | "
+        f"Blocked {len(blocked)} | Cooldown {len(cooldown)}"
+    )
     if args.dry_run:
         if args.verbose:
             print(f"[core-report] dry-run subject: {subject}")

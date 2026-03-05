@@ -80,6 +80,9 @@ class Params:
     regime_csv: Optional[Path]
     strict_regime: bool
     portfolio_risk_pct: float
+    enforce_policy_gates: bool
+    enforce_slippage_cap: bool
+    enforce_portfolio_risk_cap: bool
     max_positions: int
     max_long_positions: int
     max_short_positions: int
@@ -205,11 +208,31 @@ def parse_args() -> Params:
     ap.add_argument("--show-all", action="store_true", help="Deprecated in uncapped mode (always full review universe).")
 
     ap.add_argument("--equity", default=50000.0, type=float, help="Account equity; used if risk-dollars is 0")
-    ap.add_argument("--risk-pct", default=0.0075, type=float, help="Per-trade risk as fraction of equity (0.0075 = 0.75%)")
+    ap.add_argument("--risk-pct", default=0.0075, type=float, help="Per-trade risk as fraction of equity (0.0075 = 0.75%%)")
     ap.add_argument("--risk-dollars", default=0.0, type=float, help="Per-trade fixed risk dollars (overrides equity*risk-pct)")
     ap.add_argument("--regime-csv", default="", type=str, help="Optional Step 4 market regime CSV. If provided, risk budget is scaled by risk_mult.")
     ap.add_argument("--strict-regime", action="store_true", help="If set and --regime-csv is provided but cannot be read, exit with error instead of falling back to risk_mult=1.0")
     ap.add_argument("--portfolio-risk-pct", default=0.04, type=float, help="Maximum aggregate risk budget as pct of equity.")
+    ap.add_argument(
+        "--disable-policy-gates",
+        action="store_true",
+        help="Disable Step7 policy gates (quality/lane/regime/short-class checks).",
+    )
+    ap.add_argument(
+        "--disable-slippage-cap",
+        action="store_true",
+        help="Disable Step7 slippage-cap readiness check.",
+    )
+    ap.add_argument(
+        "--disable-portfolio-risk-cap",
+        action="store_true",
+        help="Disable Step7 portfolio aggregate risk cap.",
+    )
+    ap.add_argument(
+        "--disable-all-caps",
+        action="store_true",
+        help="Disable policy/slippage/portfolio caps together.",
+    )
     ap.add_argument("--max-positions", default=5, type=int, help="Deprecated in uncapped mode (ignored).")
     ap.add_argument("--max-long-positions", default=None, type=int, help="Deprecated in uncapped mode (ignored).")
     ap.add_argument("--max-short-positions", default=None, type=int, help="Deprecated in uncapped mode (ignored).")
@@ -287,6 +310,9 @@ def parse_args() -> Params:
         regime_csv=Path(a.regime_csv) if str(a.regime_csv).strip() else None,
         strict_regime=bool(a.strict_regime),
         portfolio_risk_pct=float(a.portfolio_risk_pct),
+        enforce_policy_gates=not bool(a.disable_all_caps or a.disable_policy_gates),
+        enforce_slippage_cap=not bool(a.disable_all_caps or a.disable_slippage_cap),
+        enforce_portfolio_risk_cap=not bool(a.disable_all_caps or a.disable_portfolio_risk_cap),
         max_positions=int(a.max_positions),
         max_long_positions=int(a.max_long_positions) if a.max_long_positions is not None else int(a.max_positions),
         max_short_positions=int(a.max_short_positions) if a.max_short_positions is not None else int(a.max_positions),
@@ -680,8 +706,13 @@ def compute_stop_price(row: pd.Series, p: Params, side: str) -> Tuple[float, str
     return float("nan"), "stop_bad_side"
 
 
-def policy_gate_check(row: pd.Series, side: str) -> Tuple[int, str]:
+def policy_gate_check(row: pd.Series, side: str, *, enforce_policy: bool = True) -> Tuple[int, str]:
     """Hard policy gates owned by Step7 (Step5 only tags)."""
+    if side not in {"LONG", "SHORT"}:
+        return 0, "bad_direction"
+    if not bool(enforce_policy):
+        return 1, ""
+
     signal_class = str(row.get("signal_class", "")).upper().strip()
     book = str(row.get("book", "")).upper().strip()
     regime = _effective_regime(row)
@@ -721,13 +752,18 @@ def policy_gate_check(row: pd.Series, side: str) -> Tuple[int, str]:
         if signal_class in {"LONG_ELITE", "SKIP_TIER_A", "SKIP_TIER_B", "SKIP_TIER_C"}:
             if lane and lane != "B_LATENT":
                 return 0, "precision_lane_not_b_latent"
-    else:
-        return 0, "bad_direction"
-
     return 1, ""
 
 
-def readiness_check(row: pd.Series, p: Params, entry_price: float, side: str, *, enforce_side_filter: bool = True) -> Tuple[int, str]:
+def readiness_check(
+    row: pd.Series,
+    p: Params,
+    entry_price: float,
+    side: str,
+    *,
+    enforce_side_filter: bool = True,
+    enforce_slippage_cap: bool = True,
+) -> Tuple[int, str]:
     # Hard filters for trade-now rows. We still output all rows for review.
     if str(row.get("why", "")).strip().lower() == "download_fail":
         return 0, "download_fail"
@@ -755,14 +791,15 @@ def readiness_check(row: pd.Series, p: Params, entry_price: float, side: str, *,
         if sf in {"LONG", "SHORT"} and side != sf:
             return 0, "side_filter"
 
-    # Slippage cap
-    absdiff = abs(entry_price - last_close)
-    cap1 = p.slippage_cap_pct * last_close
-    cap2 = p.slippage_atr_mult * _clip_nonneg(atr_pct) * last_close
+    if bool(enforce_slippage_cap):
+        # Slippage cap
+        absdiff = abs(entry_price - last_close)
+        cap1 = p.slippage_cap_pct * last_close
+        cap2 = p.slippage_atr_mult * _clip_nonneg(atr_pct) * last_close
 
-    cap = min(cap1, cap2) if (cap2 and cap2 > 0) else cap1
-    if absdiff > cap:
-        return 0, "slippage_cap"
+        cap = min(cap1, cap2) if (cap2 and cap2 > 0) else cap1
+        if absdiff > cap:
+            return 0, "slippage_cap"
 
     return 1, ""
 
@@ -796,8 +833,15 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         stop_price, stop_rule = compute_stop_price(row, p, side)
         rps, tp1, tp2, tp3 = compute_targets(entry_price, stop_price, side)
 
-        policy_pass, policy_reason = policy_gate_check(row, side)
-        readiness_pass, readiness_fail_reason = readiness_check(row, p, entry_price, side, enforce_side_filter=True)
+        policy_pass, policy_reason = policy_gate_check(row, side, enforce_policy=p.enforce_policy_gates)
+        readiness_pass, readiness_fail_reason = readiness_check(
+            row,
+            p,
+            entry_price,
+            side,
+            enforce_side_filter=True,
+            enforce_slippage_cap=p.enforce_slippage_cap,
+        )
         gate_pass = int(policy_pass == 1 and readiness_pass == 1)
         blocked_reason = str(policy_reason or readiness_fail_reason or "")
 
@@ -890,7 +934,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     )
 
     # Portfolio-level controls and final allocation pass.
-    portfolio_cap = float(max(0.0, p.equity) * max(0.0, p.portfolio_risk_pct))
+    portfolio_cap = float(max(0.0, p.equity) * max(0.0, p.portfolio_risk_pct)) if p.enforce_portfolio_risk_cap else 0.0
     used_risk = 0.0
     used_positions = 0
     used_long_positions = 0
@@ -915,7 +959,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
             out.at[idx, "blocked_reason_code"] = "no_risk_budget"
             continue
 
-        if portfolio_cap > 0 and (used_risk + alloc_risk) > portfolio_cap:
+        if p.enforce_portfolio_risk_cap and portfolio_cap > 0 and (used_risk + alloc_risk) > portfolio_cap:
             out.at[idx, "shares"] = 0
             out.at[idx, "notional"] = 0.0
             out.at[idx, "readiness_pass"] = 0

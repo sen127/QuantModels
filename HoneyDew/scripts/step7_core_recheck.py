@@ -250,6 +250,10 @@ def _ensure_dirs(root: Path) -> Dict[str, Path]:
 
 def _build_params(args: argparse.Namespace, in_csv: Path) -> Step7Params:
     regime_csv = Path(args.regime_csv) if str(args.regime_csv).strip() else None
+    disable_all_caps = bool(getattr(args, "disable_all_caps", False))
+    disable_policy_gates = bool(getattr(args, "disable_policy_gates", False))
+    disable_slippage_cap = bool(getattr(args, "disable_slippage_cap", False))
+    disable_portfolio_risk_cap = bool(getattr(args, "disable_portfolio_risk_cap", False))
     return Step7Params(
         in_csv=in_csv,
         out_dir=Path(args.output_root),
@@ -268,6 +272,9 @@ def _build_params(args: argparse.Namespace, in_csv: Path) -> Step7Params:
         regime_csv=regime_csv,
         strict_regime=False,
         portfolio_risk_pct=0.04,
+        enforce_policy_gates=not bool(disable_all_caps or disable_policy_gates),
+        enforce_slippage_cap=not bool(disable_all_caps or disable_slippage_cap),
+        enforce_portfolio_risk_cap=not bool(disable_all_caps or disable_portfolio_risk_cap),
         max_positions=int(args.max_positions),
         max_long_positions=int(args.max_long_positions) if args.max_long_positions is not None else int(args.max_positions),
         max_short_positions=int(args.max_short_positions) if args.max_short_positions is not None else int(args.max_positions),
@@ -382,7 +389,11 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
         stop_price, stop_rule = compute_stop_price(row_live, params_for_first, side)
         rps, tp1, tp2, _tp3 = compute_targets(entry_price, stop_price, side)
         lane_norm = str(row_live.get("lane_norm", "")).upper().strip()
-        policy_pass, policy_reason = policy_gate_check(row_live, side)
+        policy_pass, policy_reason = policy_gate_check(
+            row_live,
+            side,
+            enforce_policy=bool(params_for_first.enforce_policy_gates),
+        )
         if lane_guard_enabled and side == "LONG" and lane_norm != lane_guard_target:
             policy_pass, policy_reason = 0, f"lane_guard_long_not_{lane_guard_target.lower()}"
 
@@ -392,6 +403,7 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
             entry_price,
             side,
             enforce_side_filter=True,
+            enforce_slippage_cap=bool(params_for_first.enforce_slippage_cap),
         )
         gate_pass = int(policy_pass == 1 and readiness_pass == 1)
 
@@ -691,6 +703,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--regime-csv", default="", help="Optional Step4 CSV for risk_mult scaling.")
 
     ap.add_argument("--side", choices=["LONG", "SHORT", "BOTH"], default="BOTH")
+    ap.add_argument("--disable-policy-gates", action="store_true", help="Disable Step7 policy gates for intraday recheck.")
+    ap.add_argument("--disable-slippage-cap", action="store_true", help="Disable Step7 slippage-cap check for intraday recheck.")
+    ap.add_argument("--disable-portfolio-risk-cap", action="store_true", help="Disable Step7 portfolio risk cap settings for intraday recheck.")
+    ap.add_argument("--disable-all-caps", action="store_true", help="Disable policy/slippage/portfolio caps together for intraday recheck.")
     ap.add_argument("--slippage-cap-pct", type=float, default=0.03)
     ap.add_argument("--slippage-atr-mult", type=float, default=1.5)
     ap.add_argument("--stop-buffer-atr-mult", type=float, default=0.5)
@@ -803,6 +819,10 @@ def main() -> int:
             "max_positions": int(args.max_positions),
             "max_long_positions": int(args.max_long_positions),
             "max_short_positions": int(args.max_short_positions),
+            "disable_policy_gates": bool(args.disable_policy_gates),
+            "disable_slippage_cap": bool(args.disable_slippage_cap),
+            "disable_portfolio_risk_cap": bool(args.disable_portfolio_risk_cap),
+            "disable_all_caps": bool(args.disable_all_caps),
         },
     }
     _append_csv(dirs["ledger"] / "run_summary.csv", pd.DataFrame([summary]))
