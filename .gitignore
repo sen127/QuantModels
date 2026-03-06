@@ -78,3 +78,6 @@ __pycache__/
 HoneyDew/data/
 market_data/processed/
 utilities/cache/
+
+# Keep research workspace artifacts out of git for now.
+research/

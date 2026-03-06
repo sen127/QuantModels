@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 # Make repo-local imports work when script is run directly.
@@ -25,7 +26,9 @@ RETURN_COLS = ["1d_ret", "2d_ret", "3d_ret", "4d_ret", "5d_ret", "10d_ret"]
 SMA_WINDOWS = (20, 50, 200)
 SMA_COLS = [f"sma_{w}" for w in SMA_WINDOWS]
 SMA_REL_COLS = [f"close_vs_sma_{w}" for w in SMA_WINDOWS]
-SMA_ANALYSIS_COLS = SMA_COLS + SMA_REL_COLS + ["sma_ready_200"]
+RSI_PERIOD = 14
+RSI_ANALYSIS_COLS = [f"rsi_{RSI_PERIOD}"]
+SMA_ANALYSIS_COLS = SMA_COLS + SMA_REL_COLS + RSI_ANALYSIS_COLS + ["sma_ready_200"]
 W52_ANALYSIS_COLS = [
     "high_52w",
     "low_52w",
@@ -44,7 +47,15 @@ POST_SIGNAL_ANALYSIS_COLS = [
     "post_trough_date",
     "post_trough_bdays",
 ]
-OHLCV_ANALYSIS_COLS = SMA_ANALYSIS_COLS + W52_ANALYSIS_COLS + POST_SIGNAL_ANALYSIS_COLS
+PRE_SIGNAL_RET_COLS = [
+    "t_ret",
+    "t_minus_1_ret",
+    "t_minus_2_ret",
+    "t_minus_3_ret",
+    "t_minus_4_ret",
+    "t_minus_5_ret",
+]
+OHLCV_ANALYSIS_COLS = SMA_ANALYSIS_COLS + W52_ANALYSIS_COLS + PRE_SIGNAL_RET_COLS + POST_SIGNAL_ANALYSIS_COLS
 GATE_ANALYSIS_COLS = [
     "gate_ret60_ret20_overextended",
     "gate_ret60_ret20_ok",
@@ -1075,6 +1086,58 @@ def _build_step05_features_from_base(base_signals: pd.DataFrame) -> tuple[pd.Dat
     return payload, list(rename.values())
 
 
+def _compute_rsi_wilder(close: pd.Series, period: int = RSI_PERIOD) -> pd.Series:
+    """Compute RSI using Wilder smoothing (Finviz-style RSI(14))."""
+    c = pd.to_numeric(close, errors="coerce").astype(float)
+    n = max(1, int(period))
+    out = pd.Series(np.nan, index=c.index, dtype="float64")
+    if len(c) <= n:
+        return out
+
+    delta = c.diff().to_numpy(dtype=float)
+    gains = np.where(delta > 0.0, delta, 0.0)
+    losses = np.where(delta < 0.0, -delta, 0.0)
+
+    # Wilder seed: simple averages over first `n` deltas (rows 1..n).
+    seed_g = gains[1 : n + 1]
+    seed_l = losses[1 : n + 1]
+    if seed_g.size < n or seed_l.size < n:
+        return out
+    avg_gain = float(np.nanmean(seed_g))
+    avg_loss = float(np.nanmean(seed_l))
+    if not np.isfinite(avg_gain) or not np.isfinite(avg_loss):
+        return out
+
+    if avg_loss == 0.0 and avg_gain == 0.0:
+        out.iloc[n] = 50.0
+    elif avg_loss == 0.0:
+        out.iloc[n] = 100.0
+    elif avg_gain == 0.0:
+        out.iloc[n] = 0.0
+    else:
+        rs = avg_gain / avg_loss
+        out.iloc[n] = 100.0 - (100.0 / (1.0 + rs))
+
+    for i in range(n + 1, len(c)):
+        g = float(gains[i])
+        l = float(losses[i])
+        if not np.isfinite(g) or not np.isfinite(l):
+            continue
+        avg_gain = ((avg_gain * (n - 1)) + g) / n
+        avg_loss = ((avg_loss * (n - 1)) + l) / n
+        if avg_loss == 0.0 and avg_gain == 0.0:
+            out.iloc[i] = 50.0
+        elif avg_loss == 0.0:
+            out.iloc[i] = 100.0
+        elif avg_gain == 0.0:
+            out.iloc[i] = 0.0
+        else:
+            rs = avg_gain / avg_loss
+            out.iloc[i] = 100.0 - (100.0 / (1.0 + rs))
+
+    return out
+
+
 def _get_forward_returns_and_sma(signals: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return_horizons = {
         "1d_ret": 1,
@@ -1120,6 +1183,7 @@ def _get_forward_returns_and_sma(signals: pd.DataFrame) -> tuple[pd.DataFrame, p
 
     bars["ticker"] = bars["ticker"].astype(str).str.upper().str.strip()
     bars["date"] = _normalize_dt_col(bars["date"])
+    bars["open"] = pd.to_numeric(bars["open"], errors="coerce")
     bars["close"] = pd.to_numeric(bars["close"], errors="coerce")
     bars["high"] = pd.to_numeric(bars["high"], errors="coerce")
     bars["low"] = pd.to_numeric(bars["low"], errors="coerce")
@@ -1130,6 +1194,7 @@ def _get_forward_returns_and_sma(signals: pd.DataFrame) -> tuple[pd.DataFrame, p
         g = grp.reset_index(drop=True).copy()
         for w in SMA_WINDOWS:
             g[f"sma_{w}"] = g["close"].rolling(window=w, min_periods=w).mean()
+        g[f"rsi_{RSI_PERIOD}"] = _compute_rsi_wilder(g["close"], period=RSI_PERIOD)
         # 52-week extrema are shifted to avoid lookahead bias on signal day.
         g["high_52w"] = g["high"].rolling(window=252, min_periods=200).max().shift(1)
         g["low_52w"] = g["low"].rolling(window=252, min_periods=200).min().shift(1)
@@ -1152,31 +1217,55 @@ def _get_forward_returns_and_sma(signals: pd.DataFrame) -> tuple[pd.DataFrame, p
         b, idx = resolve_idx(row["ticker"], row["signal_date"])
         if b is None or idx < 0:
             continue
-        entry_px = float(b.iloc[idx]["close"])
-        if entry_px == 0.0:
+        signal_close_px = float(b.iloc[idx]["close"])
+        if signal_close_px == 0.0:
             continue
+
+        # Execution assumption: signal is generated after close(t), order enters at open(t+1).
+        entry_idx = idx + 1
+        if entry_idx >= len(b):
+            continue
+        entry_open = pd.to_numeric(pd.Series([b.iloc[entry_idx].get("open", pd.NA)]), errors="coerce").iloc[0]
+        if pd.isna(entry_open) or float(entry_open) == 0.0:
+            continue
+        entry_open_px = float(entry_open)
 
         for col, horizon in return_horizons.items():
             target_idx = idx + horizon
             if target_idx >= len(b):
                 continue
             exit_px = float(b.iloc[target_idx]["close"])
-            rets.at[i, col] = (exit_px / entry_px) - 1.0
+            rets.at[i, col] = (exit_px / entry_open_px) - 1.0
 
         for w in SMA_WINDOWS:
             sma_v = b.iloc[idx][f"sma_{w}"]
             if pd.isna(sma_v) or float(sma_v) == 0.0:
                 continue
             smas.at[i, f"sma_{w}"] = float(sma_v)
-            smas.at[i, f"close_vs_sma_{w}"] = (entry_px / float(sma_v)) - 1.0
+            smas.at[i, f"close_vs_sma_{w}"] = (signal_close_px / float(sma_v)) - 1.0
+        rsi_v = pd.to_numeric(pd.Series([b.iloc[idx].get(f"rsi_{RSI_PERIOD}", pd.NA)]), errors="coerce").iloc[0]
+        if pd.notna(rsi_v):
+            smas.at[i, f"rsi_{RSI_PERIOD}"] = float(rsi_v)
+
+        # Signal-day and pre-signal day returns (open->close) for bias diagnostics.
+        for lag in range(0, 6):
+            lag_idx = idx - lag
+            if lag_idx < 0:
+                continue
+            lag_open = pd.to_numeric(pd.Series([b.iloc[lag_idx].get("open", pd.NA)]), errors="coerce").iloc[0]
+            lag_close = pd.to_numeric(pd.Series([b.iloc[lag_idx].get("close", pd.NA)]), errors="coerce").iloc[0]
+            if pd.isna(lag_open) or pd.isna(lag_close) or float(lag_open) == 0.0:
+                continue
+            col = "t_ret" if lag == 0 else f"t_minus_{lag}_ret"
+            smas.at[i, col] = (float(lag_close) / float(lag_open)) - 1.0
 
         h52 = b.iloc[idx]["high_52w"]
         l52 = b.iloc[idx]["low_52w"]
         if not pd.isna(h52) and float(h52) != 0.0 and not pd.isna(l52) and float(l52) != 0.0:
             h52f = float(h52)
             l52f = float(l52)
-            pvh = (entry_px / h52f) if h52f != 0.0 else pd.NA
-            pvl = (entry_px / l52f) if l52f != 0.0 else pd.NA
+            pvh = (signal_close_px / h52f) if h52f != 0.0 else pd.NA
+            pvl = (signal_close_px / l52f) if l52f != 0.0 else pd.NA
             smas.at[i, "high_52w"] = h52f
             smas.at[i, "low_52w"] = l52f
             smas.at[i, "price_vs_52w_high"] = pvh
@@ -1203,7 +1292,7 @@ def _get_forward_returns_and_sma(signals: pd.DataFrame) -> tuple[pd.DataFrame, p
                 peak_pos = int(highs.fillna(float("-inf")).values.argmax())
                 peak_px = float(highs.iloc[peak_pos])
                 peak_date = pd.to_datetime(future.iloc[peak_pos]["date"], errors="coerce")
-                smas.at[i, "post_peak_ret_to_latest"] = (peak_px / entry_px) - 1.0
+                smas.at[i, "post_peak_ret_to_latest"] = (peak_px / signal_close_px) - 1.0
                 smas.at[i, "post_peak_bdays"] = peak_pos + 1
                 smas.at[i, "post_peak_date"] = peak_date.date().isoformat() if pd.notna(peak_date) else pd.NA
 
@@ -1211,7 +1300,7 @@ def _get_forward_returns_and_sma(signals: pd.DataFrame) -> tuple[pd.DataFrame, p
                 trough_pos = int(lows.fillna(float("inf")).values.argmin())
                 trough_px = float(lows.iloc[trough_pos])
                 trough_date = pd.to_datetime(future.iloc[trough_pos]["date"], errors="coerce")
-                smas.at[i, "post_trough_ret_to_latest"] = (trough_px / entry_px) - 1.0
+                smas.at[i, "post_trough_ret_to_latest"] = (trough_px / signal_close_px) - 1.0
                 smas.at[i, "post_trough_bdays"] = trough_pos + 1
                 smas.at[i, "post_trough_date"] = trough_date.date().isoformat() if pd.notna(trough_date) else pd.NA
 
