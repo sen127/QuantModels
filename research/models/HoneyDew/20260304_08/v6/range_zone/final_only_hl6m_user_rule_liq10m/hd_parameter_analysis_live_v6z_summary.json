@@ -1,0 +1,32 @@
+{
+  "input_rows": 97855,
+  "candidate_rows": 11593,
+  "allowed_rows": 0,
+  "blocked_rows": 11593,
+  "allowed_long": 0,
+  "allowed_short": 0,
+  "direction_mode": "final_only",
+  "direction_col": "step05__final_direction",
+  "entry_col": "step05__entry_signal_effective",
+  "window_bars": 126,
+  "long_low_kill_mult": 1.05,
+  "long_high_kill_low_mult": 0.95,
+  "long_high_kill_high_mult": 1.25,
+  "short_mid_low_mult": 1.1,
+  "short_mid_high_mult": 0.9,
+  "liq_window": 20,
+  "use_liquidity_gate": true,
+  "min_med_dollar_vol": 10000000.0,
+  "block_reason_counts": {
+    "hl6_missing": 11593
+  },
+  "performance_all_allowed": {
+    "rows": 0
+  },
+  "performance_long_allowed": {
+    "rows": 0
+  },
+  "performance_short_allowed": {
+    "rows": 0
+  }
+}

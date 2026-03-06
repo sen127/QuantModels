@@ -1,0 +1,20 @@
+{
+  "input_rows": 97855,
+  "allowed_rows_with_4d_ret": 4851,
+  "long_allowed_with_4d_ret": 3766,
+  "short_allowed_with_4d_ret": 1085,
+  "long_good_4d_ge_7pct": 432,
+  "long_bad_4d_le_0pct": 1747,
+  "short_good_4d_le_-5pct": 230,
+  "short_bad_4d_ge_0pct": 510,
+  "thresholds": {
+    "long_good_min": 0.07,
+    "long_bad_max": 0.0,
+    "short_good_max": -0.05,
+    "short_bad_min": 0.0
+  },
+  "outputs": {
+    "dir": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/final_only_rsi55_30_pattern_subsets",
+    "stats": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/final_only_rsi55_30_pattern_subsets/subset_pattern_stats.csv"
+  }
+}

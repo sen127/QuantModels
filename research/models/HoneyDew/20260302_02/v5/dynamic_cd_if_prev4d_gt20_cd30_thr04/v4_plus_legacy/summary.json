@@ -1,0 +1,53 @@
+{
+  "stream": "v4_plus_legacy",
+  "direction": "LONG",
+  "input_rows": 98916,
+  "candidate_rows": 13007,
+  "allowed_rows": 3731,
+  "allowed_tickers": 477,
+  "blocked_rows_total": 9276,
+  "blocked_rows_cooldown": 211,
+  "permanent_block_tickers": 1343,
+  "cooldown_windows": 77,
+  "rule": {
+    "first_signal_threshold_4d": 0.04,
+    "cooldown_days": 30,
+    "cooldown_trigger": "only_if_prev_allowed_4d_ret_gt_0.20",
+    "cooldown_trigger_threshold": 0.2
+  },
+  "performance_allowed": {
+    "4d": {
+      "trades": 3634,
+      "win_rate": 0.6271326362135388,
+      "avg_ret": 0.029260466737145753,
+      "median_ret": 0.0201608090453071,
+      "min_ret": -0.4535714285714285,
+      "max_ret": 12.941605839416058,
+      "max_drawdown": -0.9999275958743052
+    },
+    "5d": {
+      "trades": 3593,
+      "win_rate": 0.6217645421653215,
+      "avg_ret": 0.026374189632208757,
+      "median_ret": 0.0221518987341771,
+      "min_ret": -0.5235714285714286,
+      "max_ret": 1.8583850931677015,
+      "max_drawdown": -0.9999579866215452
+    },
+    "10d": {
+      "trades": 3334,
+      "win_rate": 0.5833833233353329,
+      "avg_ret": 0.02918891740956956,
+      "median_ret": 0.01820461264877765,
+      "min_ret": -0.5159420289855072,
+      "max_ret": 1.6062111801242236,
+      "max_drawdown": -0.9999912409167259
+    }
+  },
+  "paths": {
+    "signals": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt20_cd30_thr04/v4_plus_legacy/signals.csv",
+    "permanent_blocklist": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt20_cd30_thr04/v4_plus_legacy/permanent_blocklist.csv",
+    "cooldown_blocked": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt20_cd30_thr04/v4_plus_legacy/cooldown_blocked.csv",
+    "cooldown_windows": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt20_cd30_thr04/v4_plus_legacy/cooldown_windows.csv"
+  }
+}

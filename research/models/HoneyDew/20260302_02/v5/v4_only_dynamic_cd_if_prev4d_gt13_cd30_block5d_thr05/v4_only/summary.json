@@ -1,0 +1,41 @@
+{
+  "stream": "v4_only",
+  "direction": "LONG",
+  "candidate_rows": 5472,
+  "allowed_rows": 1140,
+  "allowed_tickers": 282,
+  "blocked_rows_total": 4332,
+  "blocked_rows_cooldown": 126,
+  "permanent_block_tickers": 947,
+  "cooldown_windows": 84,
+  "rule": {
+    "block_perf_col": "5d_ret",
+    "first_signal_threshold": 0.05,
+    "cooldown_days": 30,
+    "cooldown_trigger_col": "4d_ret",
+    "cooldown_trigger_threshold": 0.13
+  },
+  "performance_allowed": {
+    "4d": {
+      "trades": 1093,
+      "win_rate": 0.7291857273559011,
+      "avg_ret": 0.04153034474767223,
+      "max_drawdown": -0.6756265293917499,
+      "max_ret": 2.1180124223602483
+    },
+    "5d": {
+      "trades": 1084,
+      "win_rate": 0.7333948339483395,
+      "avg_ret": 0.04744054139162868,
+      "max_drawdown": -0.7006883774868433,
+      "max_ret": 1.8583850931677015
+    },
+    "10d": {
+      "trades": 911,
+      "win_rate": 0.7047200878155873,
+      "avg_ret": 0.05771102332740437,
+      "max_drawdown": -0.8762016154466279,
+      "max_ret": 1.6062111801242236
+    }
+  }
+}

@@ -1,0 +1,8 @@
+N=194
+win_rate_3d_pct=61.855670
+avg_ret_3d_pct=1.293192
+median_ret_3d_pct=1.378943
+max_return_3d_pct=26.865672
+max_loss_3d_pct=-17.436962
+max_drawdown_trade_sequence_pct=-22.923427
+max_drawdown_daily_agg_pct=-16.620969

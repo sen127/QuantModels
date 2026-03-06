@@ -1,0 +1,32 @@
+[
+  {
+    "run_id":"v5_20260304T133238Z_06619f07",
+    "run_ts":"2026-03-04T13:32:38Z",
+    "input":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/research\/models\/HoneyDew\/20260304_08\/hd_parameter_analysis_live.csv",
+    "asof_date":"2026-03-03",
+    "candidate_mode":"direction",
+    "cooldown_days":30,
+    "perf_threshold":0.07,
+    "block_days":180,
+    "eval_bdays":4,
+    "candidates_total":18665,
+    "allowed_total":2982,
+    "allowed_long":1932,
+    "allowed_short":1050,
+    "blocked_total":15683,
+    "blocked_cooldown":4681,
+    "blocked_180d":11002,
+    "state_rows":2840,
+    "state_pending":134,
+    "state_cooldown_active":870,
+    "state_block_active":2373,
+    "evals_settled_this_run":2706,
+    "outputs":{
+      "combined":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/research\/models\/HoneyDew\/20260304_08\/hd_parameter_analysis_live_v5_dual_track_signals.csv",
+      "long":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/research\/models\/HoneyDew\/20260304_08\/hd_parameter_analysis_live_v5_long_track_signals.csv",
+      "short":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/research\/models\/HoneyDew\/20260304_08\/hd_parameter_analysis_live_v5_short_track_signals.csv",
+      "blocked":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/research\/models\/HoneyDew\/20260304_08\/hd_parameter_analysis_live_v5_cooldown_blocked.csv",
+      "state":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/research\/models\/HoneyDew\/20260304_08\/v5_gate\/state\/v5_dual_track_state.parquet"
+    }
+  }
+]

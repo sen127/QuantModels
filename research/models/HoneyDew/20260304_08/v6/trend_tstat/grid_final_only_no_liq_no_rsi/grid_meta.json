@@ -1,0 +1,30 @@
+{
+  "input": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/hd_parameter_analysis_live.csv",
+  "direction_mode": "final_only",
+  "direction_col": "step05__final_direction",
+  "entry_col": "step05__entry_signal_effective",
+  "rows_input": 97855,
+  "rows_candidates": 11593,
+  "windows": [
+    5,
+    8,
+    10,
+    13,
+    20
+  ],
+  "thresholds": [
+    0.5,
+    1.0,
+    1.5,
+    2.0
+  ],
+  "horizons": [
+    2,
+    3,
+    4
+  ],
+  "run_sign_confirm": true,
+  "slow_window": 20,
+  "output_grid": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/trend_tstat/grid_final_only_no_liq_no_rsi/grid_performance.csv",
+  "output_leaderboard_4d_all": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/trend_tstat/grid_final_only_no_liq_no_rsi/grid_leaderboard_4d_all.csv"
+}

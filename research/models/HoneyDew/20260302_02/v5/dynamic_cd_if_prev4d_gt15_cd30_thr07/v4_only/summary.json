@@ -1,0 +1,53 @@
+{
+  "stream": "v4_only",
+  "direction": "LONG",
+  "input_rows": 98916,
+  "candidate_rows": 5472,
+  "allowed_rows": 540,
+  "allowed_tickers": 164,
+  "blocked_rows_total": 4932,
+  "blocked_rows_cooldown": 64,
+  "permanent_block_tickers": 1065,
+  "cooldown_windows": 56,
+  "rule": {
+    "first_signal_threshold_4d": 0.07,
+    "cooldown_days": 30,
+    "cooldown_trigger": "only_if_prev_allowed_4d_ret_gt_0.15",
+    "cooldown_trigger_threshold": 0.15
+  },
+  "performance_allowed": {
+    "4d": {
+      "trades": 516,
+      "win_rate": 0.7461240310077519,
+      "avg_ret": 0.08818810787824087,
+      "median_ret": 0.060521776129273855,
+      "min_ret": -0.1524249422632795,
+      "max_ret": 12.941605839416058,
+      "max_drawdown": -0.3431170578972269
+    },
+    "5d": {
+      "trades": 510,
+      "win_rate": 0.7450980392156863,
+      "avg_ret": 0.0658193731324677,
+      "median_ret": 0.05708507178903275,
+      "min_ret": -0.2636103151862465,
+      "max_ret": 1.8583850931677015,
+      "max_drawdown": -0.36054844921484686
+    },
+    "10d": {
+      "trades": 408,
+      "win_rate": 0.7426470588235294,
+      "avg_ret": 0.08602499918205105,
+      "median_ret": 0.06979712378017461,
+      "min_ret": -0.1985294117647058,
+      "max_ret": 1.6062111801242236,
+      "max_drawdown": -0.5603907571165777
+    }
+  },
+  "paths": {
+    "signals": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt15_cd30_thr07/v4_only/signals.csv",
+    "permanent_blocklist": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt15_cd30_thr07/v4_only/permanent_blocklist.csv",
+    "cooldown_blocked": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt15_cd30_thr07/v4_only/cooldown_blocked.csv",
+    "cooldown_windows": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt15_cd30_thr07/v4_only/cooldown_windows.csv"
+  }
+}

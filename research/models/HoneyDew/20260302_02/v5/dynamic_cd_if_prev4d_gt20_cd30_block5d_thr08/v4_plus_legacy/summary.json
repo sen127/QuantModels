@@ -1,0 +1,54 @@
+{
+  "stream": "v4_plus_legacy",
+  "direction": "LONG",
+  "input_rows": 98916,
+  "candidate_rows": 13007,
+  "allowed_rows": 1622,
+  "allowed_tickers": 248,
+  "blocked_rows_total": 11385,
+  "blocked_rows_cooldown": 179,
+  "permanent_block_tickers": 1572,
+  "cooldown_windows": 63,
+  "rule": {
+    "block_perf_col": "5d_ret",
+    "first_signal_threshold": 0.08,
+    "cooldown_days": 30,
+    "cooldown_trigger_col": "4d_ret",
+    "cooldown_trigger_threshold": 0.2
+  },
+  "performance_allowed": {
+    "4d": {
+      "trades": 1573,
+      "win_rate": 0.6439923712650986,
+      "avg_ret": 0.03769653215728962,
+      "median_ret": 0.0285171102661596,
+      "min_ret": -0.5055187637969094,
+      "max_ret": 2.1180124223602483,
+      "max_drawdown": -0.9537866979043852
+    },
+    "5d": {
+      "trades": 1552,
+      "win_rate": 0.6423969072164949,
+      "avg_ret": 0.043046068361593935,
+      "median_ret": 0.03234076502838565,
+      "min_ret": -0.4920529750798711,
+      "max_ret": 1.8583850931677015,
+      "max_drawdown": -0.9448189219218103
+    },
+    "10d": {
+      "trades": 1437,
+      "win_rate": 0.5894224077940153,
+      "avg_ret": 0.036614296300325255,
+      "median_ret": 0.0282258064516127,
+      "min_ret": -0.6068432671081678,
+      "max_ret": 1.6062111801242236,
+      "max_drawdown": -0.9999336294098365
+    }
+  },
+  "paths": {
+    "signals": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt20_cd30_block5d_thr08/v4_plus_legacy/signals.csv",
+    "permanent_blocklist": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt20_cd30_block5d_thr08/v4_plus_legacy/permanent_blocklist.csv",
+    "cooldown_blocked": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt20_cd30_block5d_thr08/v4_plus_legacy/cooldown_blocked.csv",
+    "cooldown_windows": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260302_02/v5/dynamic_cd_if_prev4d_gt20_cd30_block5d_thr08/v4_plus_legacy/cooldown_windows.csv"
+  }
+}
