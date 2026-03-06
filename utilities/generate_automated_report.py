@@ -31,6 +31,30 @@ import html
 NEWS_LOOKBACK_HOURS = 72
 EXITS_LOOKBACK_HOURS = 72
 
+# Locked 5D system stats from V6 validation runs (for report context only).
+V6_SYSTEM_STATS_5D = {
+    "S1": {"wr": 1.0000, "avg": 0.064028, "max_win": 0.183607, "max_loss": 0.006410, "stop": 0.05},
+    "S2": {"wr": 0.9444, "avg": 0.071875, "max_win": 0.167203, "max_loss": -0.069149, "stop": 0.08},
+    "S3": {"wr": 0.9231, "avg": 0.117431, "max_win": 0.391045, "max_loss": -0.013624, "stop": 0.05},
+    "S4": {"wr": 0.9167, "avg": 0.038039, "max_win": 0.168750, "max_loss": -0.055901, "stop": 0.07},
+    "S5": {"wr": 1.0000, "avg": 0.036849, "max_win": 0.099839, "max_loss": 0.011722, "stop": 0.04},
+    "S6": {"wr": 0.9091, "avg": 0.030331, "max_win": 0.099839, "max_loss": -0.014493, "stop": 0.04},
+    "S7": {"wr": 0.8889, "avg": 0.076963, "max_win": 0.274074, "max_loss": -0.066795, "stop": 0.08},
+    "S8": {"wr": 0.8800, "avg": 0.076776, "max_win": 0.440401, "max_loss": -0.112288, "stop": 0.08},
+    "S9": {"wr": 0.9130, "avg": 0.054206, "max_win": 0.183762, "max_loss": -0.108808, "stop": 0.08},
+    "S10A": {"wr": 1.0000, "avg": 0.101206, "max_win": 0.274074, "max_loss": 0.046512, "stop": 0.05},
+    "S10B": {"wr": 1.0000, "avg": 0.083193, "max_win": 0.256463, "max_loss": 0.021178, "stop": 0.05},
+    "S10C": {"wr": 0.9474, "avg": 0.064458, "max_win": 0.154863, "max_loss": -0.036955, "stop": 0.06},
+    "S10D": {"wr": 0.9565, "avg": 0.080191, "max_win": 0.256463, "max_loss": -0.016228, "stop": 0.06},
+    "S10E": {"wr": 1.0000, "avg": 0.101565, "max_win": 0.219697, "max_loss": 0.021882, "stop": 0.05},
+    "S10F": {"wr": 0.9412, "avg": 0.062344, "max_win": 0.191141, "max_loss": -0.063553, "stop": 0.07},
+    "S10G": {"wr": 0.9333, "avg": 0.070102, "max_win": 0.191141, "max_loss": -0.121143, "stop": 0.08},
+    "S10H": {"wr": 0.9286, "avg": 0.067778, "max_win": 0.188498, "max_loss": -0.013100, "stop": 0.05},
+    "S10I": {"wr": 0.9444, "avg": 0.069346, "max_win": 0.159497, "max_loss": -0.112288, "stop": 0.07},
+    "S2X_SHORT_TO_LONG": {"wr": 0.8000, "avg": 0.154766, "max_win": 0.271733, "max_loss": -0.067847, "stop": 0.08},
+    "S2_SHORT_TO_LONG": {"wr": 0.8000, "avg": 0.154766, "max_win": 0.271733, "max_loss": -0.067847, "stop": 0.08},
+}
+
 def _strip_urls(text):
     s = str(text or "")
     s = re.sub(r"https?://\S+|www\.\S+", "", s)
@@ -55,6 +79,18 @@ def _fmt_pct(value, digits=2):
         return f"{v:+.{digits}f}%" if pd.notna(v) else "n/a"
     except: return "n/a"
 
+
+def _fmt_ratio_pct(value, digits=1, signed=False):
+    try:
+        v = float(value)
+        if not pd.notna(v):
+            return "n/a"
+        if signed:
+            return f"{v * 100:+.{digits}f}%"
+        return f"{v * 100:.{digits}f}%"
+    except:
+        return "n/a"
+
 def _calc_rr(side, entry, stop, target):
     try:
         e = float(entry); s = float(stop); t = float(target)
@@ -74,6 +110,26 @@ def _fmt_usd(value, digits=2):
         return f"{v:+,.{digits}f}" if pd.notna(v) else "n/a"
     except:
         return "n/a"
+
+
+def _core_v6_stats(metrics):
+    sid = str(metrics.get("v6_system_id", "")).upper().strip()
+    scope = str(metrics.get("v6_system_scope", "")).upper().strip()
+    base = V6_SYSTEM_STATS_5D.get(sid, {})
+
+    def _pick(key, fallback_key):
+        raw = metrics.get(key, math.nan)
+        val = _num_nan(raw)
+        if pd.notna(val):
+            return val
+        return _num_nan(base.get(fallback_key, math.nan))
+
+    wr = _pick("v6_wr_prior", "wr")
+    avg = _pick("v6_avg_5d", "avg")
+    max_win = _pick("v6_max_win_5d", "max_win")
+    max_loss = _pick("v6_max_loss_5d", "max_loss")
+    stop = _pick("v6_stop_loss_pct", "stop")
+    return sid or "N/A", scope or "N/A", wr, avg, max_win, max_loss, stop
 
 def _default_news_sig():
     return f"NO_COVERAGE n/a | 0 articles ({NEWS_LOOKBACK_HOURS}h) | Latest: none"
@@ -450,6 +506,10 @@ def get_report_data():
                         recheck = "PASS" if fail_cnt == 0 else "FAIL"
                         reason = str(r.get("readiness_fail_reason", "")).strip() or str(r.get("reason", "")).strip() or "aligned"
                         m["rr_model"] = _calc_rr(s, entry_v, stop_v, target_v)
+                        m["v6_system_id"] = str(r.get("v6_system_id", "")).upper().strip()
+                        m["v6_system_scope"] = str(r.get("v6_system_scope", "")).upper().strip()
+                        m["v6_wr_prior"] = _num_nan(r.get("v6_wr_prior", math.nan))
+                        m["v6_stop_loss_pct"] = _num_nan(r.get("v6_stop_loss_pct", math.nan))
                         source_label = "HoneyDew Core"
 
                     rr = _calc_rr(s, entry_v, stop_v, target_v)
@@ -578,6 +638,10 @@ def get_report_data():
                             "rr_model": rr,
                             "signal_class": str(r.get("signal_class", "")).upper().strip(),
                             "book": str(r.get("book", "")).upper().strip(),
+                            "v6_system_id": str(r.get("v6_system_id", "")).upper().strip(),
+                            "v6_system_scope": str(r.get("v6_system_scope", "")).upper().strip(),
+                            "v6_wr_prior": _num_nan(r.get("v6_wr_prior", math.nan)),
+                            "v6_stop_loss_pct": _num_nan(r.get("v6_stop_loss_pct", math.nan)),
                             "quality_score": _num0(r.get("quality_score", math.nan)),
                             "hold_bdays": int(_num0(r.get("target_hold_bdays", 0))),
                             "planned_exit_date": str(r.get("planned_exit_date", "")).strip(),
@@ -845,6 +909,11 @@ def main():
             kelly_pct = f"{float(kelly) * 100:.2f}%" if pd.notna(kelly) else "n/a"
             risk_usd = x['metrics'].get('alloc_risk_budget_dollars', math.nan)
             risk_txt = _fmt_usd(risk_usd)
+            sid, scope, wr, avg, maxw, maxl, stop = _core_v6_stats(x['metrics'])
+            lines.append(
+                f"    System:[{sid} | {scope}] Stats:[WR:{_fmt_ratio_pct(wr, 1)}, Avg:{_fmt_ratio_pct(avg, 1, signed=True)}, "
+                f"MaxW:{_fmt_ratio_pct(maxw, 1, signed=True)}, MaxL:{_fmt_ratio_pct(maxl, 1, signed=True)}, Stop:{_fmt_ratio_pct(stop, 1)}]"
+            )
             lines.append(
                 f"    Metrics:[Class:{cls}, Book:{book}, Q:{_fmt_num(q)}, RR:{_fmt_rr(x['metrics'].get('rr_model', 0))}, "
                 f"Hold:{x['age']}/{hold}d, PlannedExit:{pexit}, Kelly:{kelly_pct}, Risk:{risk_txt}, CoreRecheck:{x['recheck']}]"

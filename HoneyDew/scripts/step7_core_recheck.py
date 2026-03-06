@@ -157,6 +157,7 @@ def _load_positions(path: Path) -> pd.DataFrame:
                 "v6_priority",
                 "v6_system_id",
                 "v6_system_name",
+                "v6_system_scope",
                 "v6_stop_loss_pct",
                 "v6_wr_prior",
                 "v6_version",
@@ -468,6 +469,7 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
                 "v6_priority": int(_safe_int(row_live.get("v6_priority"), 9999)),
                 "v6_system_id": str(row_live.get("v6_system_id", "")),
                 "v6_system_name": str(row_live.get("v6_system_name", "")),
+                "v6_system_scope": str(row_live.get("v6_system_scope", "")),
                 "v6_stop_loss_pct": float(pd.to_numeric(row_live.get("v6_stop_loss_pct"), errors="coerce")) if np.isfinite(pd.to_numeric(row_live.get("v6_stop_loss_pct"), errors="coerce")) else np.nan,
                 "v6_wr_prior": float(pd.to_numeric(row_live.get("v6_wr_prior"), errors="coerce")) if np.isfinite(pd.to_numeric(row_live.get("v6_wr_prior"), errors="coerce")) else np.nan,
                 "v6_version": str(row_live.get("v6_version", "")),
@@ -545,6 +547,7 @@ def _open_position(row: pd.Series, asof_dt: pd.Timestamp, asof_date: str, asof_h
         "v6_priority": int(_safe_int(row.get("v6_priority"), 9999)),
         "v6_system_id": str(row.get("v6_system_id", "")),
         "v6_system_name": str(row.get("v6_system_name", "")),
+        "v6_system_scope": str(row.get("v6_system_scope", "")),
         "v6_stop_loss_pct": float(pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")) else np.nan,
         "v6_wr_prior": float(pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")) else np.nan,
         "v6_version": str(row.get("v6_version", "")),
@@ -618,6 +621,7 @@ def _apply_rechecks(
             pos_u["v6_priority"] = int(_safe_int(cand.get("v6_priority"), _safe_int(pos_u.get("v6_priority"), 9999)))
             pos_u["v6_system_id"] = str(cand.get("v6_system_id", pos_u.get("v6_system_id", "")))
             pos_u["v6_system_name"] = str(cand.get("v6_system_name", pos_u.get("v6_system_name", "")))
+            pos_u["v6_system_scope"] = str(cand.get("v6_system_scope", pos_u.get("v6_system_scope", "")))
             pos_u["v6_stop_loss_pct"] = float(pd.to_numeric(cand.get("v6_stop_loss_pct"), errors="coerce")) if np.isfinite(pd.to_numeric(cand.get("v6_stop_loss_pct"), errors="coerce")) else float(pd.to_numeric(pos_u.get("v6_stop_loss_pct"), errors="coerce"))
             pos_u["v6_wr_prior"] = float(pd.to_numeric(cand.get("v6_wr_prior"), errors="coerce")) if np.isfinite(pd.to_numeric(cand.get("v6_wr_prior"), errors="coerce")) else float(pd.to_numeric(pos_u.get("v6_wr_prior"), errors="coerce"))
             pos_u["v6_version"] = str(cand.get("v6_version", pos_u.get("v6_version", "")))
