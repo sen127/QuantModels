@@ -489,46 +489,6 @@ def main():
         help="Step5 factor_v2: hard ATR cap when atr_pct is available.",
     )
     parser.add_argument(
-        "--no-step5-v5-gate",
-        action="store_true",
-        help="Disable Step5 V5 dual-track gate before Step7.",
-    )
-    parser.add_argument(
-        "--step5-v5-candidate-mode",
-        default="direction",
-        choices=["direction", "entry"],
-        help="Step5 V5 candidate mode: direction (default) or entry.",
-    )
-    parser.add_argument(
-        "--step5-v5-cooldown-days",
-        type=int,
-        default=30,
-        help="Step5 V5 cooldown days per ticker+track.",
-    )
-    parser.add_argument(
-        "--step5-v5-perf-threshold",
-        type=float,
-        default=0.07,
-        help="Step5 V5 signed 4d threshold for first-signal pass.",
-    )
-    parser.add_argument(
-        "--step5-v5-block-days",
-        type=int,
-        default=180,
-        help="Step5 V5 temporary perma-block days after first-signal fail.",
-    )
-    parser.add_argument(
-        "--step5-v5-eval-bdays",
-        type=int,
-        default=4,
-        help="Step5 V5 business-day evaluation horizon for first signal.",
-    )
-    parser.add_argument(
-        "--step5-v5-reset-state",
-        action="store_true",
-        help="Reset Step5 V5 state at the start of this backfill run.",
-    )
-    parser.add_argument(
         "--skip-step7",
         action="store_true",
         help="Skip Step7 allocator during backfill day loop.",
@@ -579,11 +539,6 @@ def main():
     TAPE_DIR = run_root / "tape"
     STEP5_SIGNALS_LOG = run_root / "signals" / "step5_universe_history.parquet"
     STEP5B_OUT = run_root / "signals" / "step5b_enriched_history.parquet"
-    step5_v5_enabled = not bool(args.no_step5_v5_gate)
-    STEP5_V5_STATE_DIR = run_root / "v5_gate" / "state"
-    STEP5_V5_TAPE_DIR = run_root / "v5_gate" / "tape"
-    STEP5_V5_REPORTS_DIR = run_root / "v5_gate" / "reports"
-    step5_v5_reset_pending = bool(args.step5_v5_reset_state)
 
     OHLCV_DIR = str(ROOT_DIR / "HoneyDew/data/cache/ohlcv")
     CONFIG = str(ROOT_DIR / "HoneyDew/config/config.yaml")
@@ -619,10 +574,6 @@ def main():
     TAPE_DIR.mkdir(parents=True, exist_ok=True)
     STEP5_SIGNALS_LOG.parent.mkdir(parents=True, exist_ok=True)
     STEP5B_OUT.parent.mkdir(parents=True, exist_ok=True)
-    if step5_v5_enabled:
-        STEP5_V5_STATE_DIR.mkdir(parents=True, exist_ok=True)
-        STEP5_V5_TAPE_DIR.mkdir(parents=True, exist_ok=True)
-        STEP5_V5_REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
     print(f"Backfill run root (isolated): {run_root}")
     _write_latest_run_pointer(run_root)
@@ -1008,49 +959,6 @@ def main():
             record_tape(f"step05_{tier_mode}", step5_candidates[0], TAPE_DIR, d_str)
 
         step5_for_step7 = step5_candidates[0] if step5_candidates else Path(OUT_DIR) / f"step5_entry_{s3_out.stem}.csv"
-        if step5_v5_enabled and step5_for_step7.exists():
-            step5_v5_base = Path(OUT_DIR) / f"{step5_for_step7.stem}_v5.csv"
-            args_v5 = [
-                "--input",
-                str(step5_for_step7),
-                "--asof-date",
-                d_str,
-                "--candidate-mode",
-                str(args.step5_v5_candidate_mode),
-                "--cooldown-days",
-                str(args.step5_v5_cooldown_days),
-                "--perf-threshold",
-                str(args.step5_v5_perf_threshold),
-                "--block-days",
-                str(args.step5_v5_block_days),
-                "--eval-bdays",
-                str(args.step5_v5_eval_bdays),
-                "--state-dir",
-                str(STEP5_V5_STATE_DIR),
-                "--tape-dir",
-                str(STEP5_V5_TAPE_DIR),
-                "--reports-dir",
-                str(STEP5_V5_REPORTS_DIR),
-                "--output-combined",
-                str(step5_v5_base),
-                "--output-long",
-                str(Path(OUT_DIR) / f"{step5_for_step7.stem}_v5_long.csv"),
-                "--output-short",
-                str(Path(OUT_DIR) / f"{step5_for_step7.stem}_v5_short.csv"),
-                "--output-blocked",
-                str(Path(OUT_DIR) / f"{step5_for_step7.stem}_v5_blocked.csv"),
-            ]
-            if step5_v5_reset_pending:
-                args_v5.append("--reset-state")
-                step5_v5_reset_pending = False
-            if not run_step("step5_v5_dual_track_gate.py", args_v5, show_step_output=args.show_step_output):
-                print("Failed at Step 5 V5 gate")
-                continue
-            if not step5_v5_base.exists():
-                print(f"No Step 5 V5 output: {step5_v5_base.name}")
-                continue
-            record_tape(f"step05_v5_{tier_mode}", step5_v5_base, TAPE_DIR, d_str)
-            step5_for_step7 = step5_v5_base
 
         # Step 7: Allocator (optional, enabled by default for full backfill flow)
         if not args.skip_step7:

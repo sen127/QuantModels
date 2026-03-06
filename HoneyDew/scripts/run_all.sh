@@ -71,17 +71,6 @@ STEP5_FACTOR_V2_SHORT_RET20_MIN="${STEP5_FACTOR_V2_SHORT_RET20_MIN:--0.25}"
 STEP5_FACTOR_V2_SHORT_RET20_MAX="${STEP5_FACTOR_V2_SHORT_RET20_MAX:--0.01}"
 STEP5_FACTOR_V2_ATR_HARD_MAX_PCT="${STEP5_FACTOR_V2_ATR_HARD_MAX_PCT:-0.07}"
 STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT="${STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT:-0.14}"
-# Step5 V5 dual-track gate (stateful post-filter before Step7)
-RUN_STEP5_V5_GATE="${RUN_STEP5_V5_GATE:-1}"
-STEP5_V5_CANDIDATE_MODE="${STEP5_V5_CANDIDATE_MODE:-direction}"
-STEP5_V5_COOLDOWN_DAYS="${STEP5_V5_COOLDOWN_DAYS:-30}"
-STEP5_V5_PERF_THRESHOLD="${STEP5_V5_PERF_THRESHOLD:-0.07}"
-STEP5_V5_BLOCK_DAYS="${STEP5_V5_BLOCK_DAYS:-180}"
-STEP5_V5_EVAL_BDAYS="${STEP5_V5_EVAL_BDAYS:-4}"
-STEP5_V5_STATE_DIR="${STEP5_V5_STATE_DIR:-$ROOT_DIR/data/live/v5_gate/state}"
-STEP5_V5_TAPE_DIR="${STEP5_V5_TAPE_DIR:-$ROOT_DIR/data/live/v5_gate/tape}"
-STEP5_V5_REPORTS_DIR="${STEP5_V5_REPORTS_DIR:-$ROOT_DIR/data/live/v5_gate/reports}"
-STEP5_V5_RESET_STATE="${STEP5_V5_RESET_STATE:-0}"
 STEP114_CONFIG_FILE="${STEP114_CONFIG_FILE:-$ROOT_DIR/config/step114_strategy_v1.json}"
 STEP7_CORE_LIVE_ROOT="${STEP7_CORE_LIVE_ROOT:-$ROOT_DIR/data/live/step7_core}"
 STEP7_DISABLE_CAPS="${STEP7_DISABLE_CAPS:-1}"  # 1=disable Step7 policy/slippage/portfolio caps
@@ -531,73 +520,6 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       record_tape "step05_T2" "$STEP5_T2_LATEST" "$RUN_DATE"
     fi
 
-    # Step 5 V5 gate: post-filter Step5 rows with stateful dual-track rules.
-    STEP5_T1_V5=""
-    STEP5_T2_V5=""
-    STEP5_V5_RESET_PENDING="$STEP5_V5_RESET_STATE"
-    if [ "$RUN_STEP5_V5_GATE" = "1" ]; then
-      if [ -n "${STEP5_T1_LATEST:-}" ] && [ -f "${STEP5_T1_LATEST:-}" ]; then
-        STEP5_T1_V5="$CORE_OUT_DIR/$(basename "${STEP5_T1_LATEST%.csv}_v5.csv")"
-        STEP5_T1_V5_LONG="$CORE_OUT_DIR/$(basename "${STEP5_T1_LATEST%.csv}_v5_long.csv")"
-        STEP5_T1_V5_SHORT="$CORE_OUT_DIR/$(basename "${STEP5_T1_LATEST%.csv}_v5_short.csv")"
-        STEP5_T1_V5_BLOCKED="$CORE_OUT_DIR/$(basename "${STEP5_T1_LATEST%.csv}_v5_blocked.csv")"
-        V5_T1_CMD=(
-          "$PY" "$ROOT_DIR/scripts/step5_v5_dual_track_gate.py"
-          --input "$STEP5_T1_LATEST"
-          --asof-date "$RUN_DATE"
-          --candidate-mode "$STEP5_V5_CANDIDATE_MODE"
-          --cooldown-days "$STEP5_V5_COOLDOWN_DAYS"
-          --perf-threshold "$STEP5_V5_PERF_THRESHOLD"
-          --block-days "$STEP5_V5_BLOCK_DAYS"
-          --eval-bdays "$STEP5_V5_EVAL_BDAYS"
-          --state-dir "$STEP5_V5_STATE_DIR"
-          --tape-dir "$STEP5_V5_TAPE_DIR"
-          --reports-dir "$STEP5_V5_REPORTS_DIR"
-          --output-combined "$STEP5_T1_V5"
-          --output-long "$STEP5_T1_V5_LONG"
-          --output-short "$STEP5_T1_V5_SHORT"
-          --output-blocked "$STEP5_T1_V5_BLOCKED"
-        )
-        if [ "$STEP5_V5_RESET_PENDING" = "1" ]; then
-          V5_T1_CMD+=(--reset-state)
-          STEP5_V5_RESET_PENDING="0"
-        fi
-        "${V5_T1_CMD[@]}"
-        record_tape "step05_v5_T1" "$STEP5_T1_V5" "$RUN_DATE"
-      fi
-      if [ -n "${STEP5_T2_LATEST:-}" ] && [ -f "${STEP5_T2_LATEST:-}" ]; then
-        STEP5_T2_V5="$CORE_OUT_DIR/$(basename "${STEP5_T2_LATEST%.csv}_v5.csv")"
-        STEP5_T2_V5_LONG="$CORE_OUT_DIR/$(basename "${STEP5_T2_LATEST%.csv}_v5_long.csv")"
-        STEP5_T2_V5_SHORT="$CORE_OUT_DIR/$(basename "${STEP5_T2_LATEST%.csv}_v5_short.csv")"
-        STEP5_T2_V5_BLOCKED="$CORE_OUT_DIR/$(basename "${STEP5_T2_LATEST%.csv}_v5_blocked.csv")"
-        V5_T2_CMD=(
-          "$PY" "$ROOT_DIR/scripts/step5_v5_dual_track_gate.py"
-          --input "$STEP5_T2_LATEST"
-          --asof-date "$RUN_DATE"
-          --candidate-mode "$STEP5_V5_CANDIDATE_MODE"
-          --cooldown-days "$STEP5_V5_COOLDOWN_DAYS"
-          --perf-threshold "$STEP5_V5_PERF_THRESHOLD"
-          --block-days "$STEP5_V5_BLOCK_DAYS"
-          --eval-bdays "$STEP5_V5_EVAL_BDAYS"
-          --state-dir "$STEP5_V5_STATE_DIR"
-          --tape-dir "$STEP5_V5_TAPE_DIR"
-          --reports-dir "$STEP5_V5_REPORTS_DIR"
-          --output-combined "$STEP5_T2_V5"
-          --output-long "$STEP5_T2_V5_LONG"
-          --output-short "$STEP5_T2_V5_SHORT"
-          --output-blocked "$STEP5_T2_V5_BLOCKED"
-        )
-        if [ "$STEP5_V5_RESET_PENDING" = "1" ]; then
-          V5_T2_CMD+=(--reset-state)
-          STEP5_V5_RESET_PENDING="0"
-        fi
-        "${V5_T2_CMD[@]}"
-        record_tape "step05_v5_T2" "$STEP5_T2_V5" "$RUN_DATE"
-      fi
-    else
-      echo "[run_all] Step5 V5 gate disabled via RUN_STEP5_V5_GATE=0"
-    fi
-
     # Step 5b: Enrichment (single orchestrator-managed run).
     # Keep --skip-5b on Step5 calls above to prevent duplicate Step5b executions.
     if [ "$RUN_STEP5B" = "1" ]; then
@@ -704,16 +626,6 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       STEP7_ALLOC_EXTRA_ARGS=()
       if [ "$STEP7_DISABLE_CAPS" = "1" ]; then
         STEP7_ALLOC_EXTRA_ARGS+=(--disable-all-caps)
-      fi
-      if [ "$RUN_STEP5_V5_GATE" = "1" ]; then
-        STEP5_T1_V5_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1_v5.csv")"
-        STEP5_T2_V5_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2_v5.csv")"
-        if [ -n "$STEP5_T1_V5_LATEST" ]; then
-          STEP5_T1="$STEP5_T1_V5_LATEST"
-        fi
-        if [ -n "$STEP5_T2_V5_LATEST" ]; then
-          STEP5_T2="$STEP5_T2_V5_LATEST"
-        fi
       fi
       if [ -n "$STEP5_T1" ]; then
         "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
@@ -926,16 +838,6 @@ if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
   echo "[run_all] Starting Step7 Core Intraday Recheck @ $RUN_HHMM..."
   STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
   STEP5_SIG_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
-  if [ "$RUN_STEP5_V5_GATE" = "1" ]; then
-    STEP5_SIG_T1_V5="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1_v5.csv")"
-    STEP5_SIG_T2_V5="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2_v5.csv")"
-    if [ -n "$STEP5_SIG_T1_V5" ]; then
-      STEP5_SIG_T1="$STEP5_SIG_T1_V5"
-    fi
-    if [ -n "$STEP5_SIG_T2_V5" ]; then
-      STEP5_SIG_T2="$STEP5_SIG_T2_V5"
-    fi
-  fi
   STEP4_INTRADAY_REGIME="$(latest_file "$CORE_OUT_DIR" "step4_market_regime_*.csv")"
 
   STEP7_CORE_CMD=(
