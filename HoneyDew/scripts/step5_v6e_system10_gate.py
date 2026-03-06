@@ -355,10 +355,25 @@ def _compute_price_features_for_ticker(g: pd.DataFrame) -> pd.DataFrame:
         ]
     )
     valid_n = np.sum(np.isfinite(mats), axis=1)
-    mean6 = np.nanmean(mats, axis=1)
-    std6 = np.nanstd(mats, axis=1, ddof=0)
-    d["v6_tstat"] = np.where((valid_n == 6) & np.isfinite(std6) & (std6 > 0), mean6 / (std6 / math.sqrt(6.0)), np.nan)
-    d["v6_mom_5d"] = np.where(valid_n == 6, np.nansum(mats, axis=1), np.nan)
+    row_n = mats.shape[0]
+    tstat = np.full(row_n, np.nan, dtype=float)
+    mom5 = np.full(row_n, np.nan, dtype=float)
+
+    full_mask = valid_n == 6
+    if np.any(full_mask):
+        mats_full = mats[full_mask]
+        mean6 = np.mean(mats_full, axis=1)
+        std6 = np.std(mats_full, axis=1, ddof=0)
+        denom = std6 / math.sqrt(6.0)
+
+        tvals = np.full(mean6.shape[0], np.nan, dtype=float)
+        np.divide(mean6, denom, out=tvals, where=np.isfinite(denom) & (denom > 0))
+
+        tstat[full_mask] = tvals
+        mom5[full_mask] = np.sum(mats_full, axis=1)
+
+    d["v6_tstat"] = tstat
+    d["v6_mom_5d"] = mom5
     return d
 
 
