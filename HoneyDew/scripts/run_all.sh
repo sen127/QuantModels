@@ -958,6 +958,7 @@ if [ "$RUN_COMBINED_SIGNAL_LEDGER" = "1" ]; then
     --step114-active "$ROOT_DIR/data/live/step114/state/active_positions.csv" \
     --out-csv "$FINAL_SIGNALS_COMBINED_CSV" \
     --out-parquet "$FINAL_SIGNALS_COMBINED_PARQUET" \
+    --open-only \
     --verbose || echo "[run_all] WARN: combined signal ledger update failed"
 fi
 

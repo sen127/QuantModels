@@ -138,7 +138,11 @@ def _get_first_present(df: pd.DataFrame, candidates: Iterable[str], default: Any
     for c in candidates:
         if c in df.columns:
             src = df[c]
-            out = out.mask(out.eq(default), src)
+            src_obj = src.astype("object")
+            src_clean = src_obj.where(src_obj.notna(), default)
+            src_clean = src_clean.mask(src_clean.astype(str).str.strip().eq(""), default)
+            missing_mask = out.eq(default) | out.isna()
+            out = out.mask(missing_mask, src_clean)
     return out
 
 
@@ -168,6 +172,12 @@ def _load_input(path: Path) -> pd.DataFrame:
     if "signal_key" not in df.columns:
         df["signal_key"] = df.index.astype(str)
     df["signal_key"] = df["signal_key"].astype(str)
+
+    # Drop malformed rows early; they cannot be traded and can poison downstream sorting/sizing.
+    bad_ticker = df["ticker"].astype(str).str.strip().str.upper().isin({"", "NAN", "NONE", "NULL"})
+    if bad_ticker.any():
+        df = df.loc[~bad_ticker].copy()
+
     return df
 
 

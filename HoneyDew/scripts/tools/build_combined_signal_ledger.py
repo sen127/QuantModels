@@ -197,6 +197,7 @@ def main() -> int:
     ap.add_argument("--step114-active", default="HoneyDew/data/live/step114/state/active_positions.csv")
     ap.add_argument("--step114-entries", default="HoneyDew/data/live/step114/ledger/entries.csv")
     ap.add_argument("--step114-exits", default="HoneyDew/data/live/step114/ledger/exits.csv")
+    ap.add_argument("--open-only", action="store_true", help="Keep only OPEN rows in final combined ledger output.")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
@@ -219,6 +220,9 @@ def main() -> int:
     sort_cols = [c for c in ["source_engine", "ticker", "side", "entry_ts"] if c in out.columns]
     if sort_cols:
         out = out.sort_values(sort_cols, kind="mergesort").reset_index(drop=True)
+
+    if args.open_only and "status" in out.columns:
+        out = out[out["status"].astype(str).str.upper().eq("OPEN")].copy()
 
     _write(out, Path(args.out_csv), Path(args.out_parquet))
     if args.verbose:

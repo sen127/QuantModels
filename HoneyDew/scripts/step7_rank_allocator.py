@@ -357,6 +357,11 @@ def load_step5(p: Params) -> pd.DataFrame:
     for c in ["ticker", "entry_regime", "lane_norm", "entry_direction", "why"]:
         df[c] = df[c].astype(str)
 
+    df["ticker"] = df["ticker"].str.upper().str.strip()
+    bad_ticker = df["ticker"].isin({"", "NAN", "NONE", "NULL"})
+    if bad_ticker.any():
+        df = df.loc[~bad_ticker].copy()
+
     df["entry_regime"] = df["entry_regime"].str.upper().str.strip()
     df["lane_norm"] = df["lane_norm"].str.upper().str.strip()
     df["entry_direction"] = df["entry_direction"].str.upper().str.strip()
