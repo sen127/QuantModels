@@ -1140,6 +1140,8 @@ def main():
                         news_v = pretty(d[len("NewsSig:["):-1] if d.endswith("]") else d)
                     elif d.startswith("AI Opinion:"):
                         ai_v = pretty(d[len("AI Opinion:"):].strip())
+                    elif d.startswith("Model Note:"):
+                        ai_v = pretty(d[len("Model Note:"):].strip())
 
                 # Render rows if present
                 if state_v:
@@ -1206,6 +1208,8 @@ def main():
                         news_v = pretty(d[len("NewsSig:["):-1] if d.endswith("]") else d)
                     elif d.startswith("AI Opinion:"):
                         ai_v = pretty(d[len("AI Opinion:"):].strip())
+                    elif d.startswith("Model Note:"):
+                        ai_v = pretty(d[len("Model Note:"):].strip())
 
                 if state_v:
                     out.append(_kv_row("State", state_v))
