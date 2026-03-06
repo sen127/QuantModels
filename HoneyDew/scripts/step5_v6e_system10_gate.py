@@ -70,31 +70,31 @@ class SystemRule:
 
 
 SYSTEM_RULES: Tuple[SystemRule, ...] = (
-    SystemRule("S1", "NEUT|B_LAT ATR Coil", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 50.0)), 0.05, 1.000, 35),
-    SystemRule("S2", "NEUT|B_LAT Macro+ATS", "NEUTRAL", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.03), ("v6_ats_z", "<", -0.5)), 0.08, 0.944, 45),
-    SystemRule("S3", "NEUT|B_LAT Coil+Trend", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_sma200_slope_20d", ">", 0.003), ("v6_rsi14", "<", 50.0)), 0.05, 0.923, 30),
-    SystemRule("S4", "NEUT|A_EXP RSI+ATS", "NEUTRAL", "A_EXPANDED", (("v6_rsi14", "<", 60.0), ("v6_ats_z", "<", 0.5), ("ret_20d", "<", 0.18)), 0.07, 0.917, 90),
-    SystemRule("S5", "BULL|A_EXP VWAP+ATR", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_rsi_accel", "<", 1.5)), 0.04, 1.000, 40),
-    SystemRule("S6", "BULL|A_EXP VWAP+ATS", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_ats_z", "<", 1.0)), 0.04, 0.909, 100),
-    SystemRule("S7", "BULL|B_LAT Macro+Flat", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("ret_20d", "<", 0.05)), 0.08, 0.889, 70),
-    SystemRule("S8", "BULL|B_LAT Macro+ATS", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("v6_ats_z", "<", -0.5)), 0.08, 0.880, 85),
-    SystemRule("S9", "BULL|B_LAT Macro+Accel", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.05), ("v6_rsi_accel", "<", -3.0)), 0.08, 0.913, 95),
+    SystemRule("S1", "NEUT|B_LAT ATR Coil", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 50.0)), 0.05, 1.000, 40),
+    SystemRule("S2", "NEUT|B_LAT Macro+ATS", "NEUTRAL", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.03), ("v6_ats_z", "<", -0.5)), 0.08, 0.944, 80),
+    SystemRule("S3", "NEUT|B_LAT Coil+Trend", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_sma200_slope_20d", ">", 0.003), ("v6_rsi14", "<", 50.0)), 0.05, 0.923, 130),
+    SystemRule("S4", "NEUT|A_EXP RSI+ATS", "NEUTRAL", "A_EXPANDED", (("v6_rsi14", "<", 60.0), ("v6_ats_z", "<", 0.5), ("ret_20d", "<", 0.18)), 0.07, 0.917, 140),
+    SystemRule("S5", "BULL|A_EXP VWAP+ATR", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_rsi_accel", "<", 1.5)), 0.04, 1.000, 50),
+    SystemRule("S6", "BULL|A_EXP VWAP+ATS", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_ats_z", "<", 1.0)), 0.04, 0.909, 160),
+    SystemRule("S7", "BULL|B_LAT Macro+Flat", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("ret_20d", "<", 0.05)), 0.08, 0.889, 170),
+    SystemRule("S8", "BULL|B_LAT Macro+ATS", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("v6_ats_z", "<", -0.5)), 0.08, 0.880, 180),
+    SystemRule("S9", "BULL|B_LAT Macro+Accel", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.05), ("v6_rsi_accel", "<", -3.0)), 0.08, 0.913, 150),
     SystemRule("S10A", "BULL+PB|B_LAT Coil", "BULL_PB", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.003), ("v6_atr14", "<", 0.30)), 0.05, 1.000, 10),
     SystemRule("S10B", "BULL+PB|B_LAT Accel", "BULL_PB", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.004), ("v6_rsi_accel", "<", -1.5)), 0.05, 1.000, 20),
-    SystemRule("S10C", "PB|B_LAT ATS Rising", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_ats_z", "<", 0.5), ("v6_ats_z_slope_4w", ">", 0.5)), 0.06, 0.947, 50),
-    SystemRule("S10D", "PB|B_LAT Coil Special", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.003), ("ret_20d", "<", 0.05)), 0.06, 0.957, 25),
-    SystemRule("S10E", "PB|B_LAT Macro+ATR", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.002), ("v6_atr14", "<", 0.80)), 0.05, 1.000, 15),
-    SystemRule("S10F", "B_LAT T-Stat Oversold", "ANY_NON_BEAR", "B_LATENT", (("v6_tstat", "<", -1.5), ("v6_rsi_slope", "<", -1.0), ("v6_sma200_slope_20d", ">", 0.002)), 0.07, 0.941, 80),
-    SystemRule("S10G", "B_LAT 5d Mom Reversal", "ANY_NON_BEAR", "B_LATENT", (("v6_mom_5d", "<", -0.03), ("v6_sma20_dist", "<", 0.03), ("v6_sma200_slope_20d", ">", 0.004)), 0.08, 0.933, 75),
-    SystemRule("S10H", "B_LAT Deep RSI Coil", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 48.0), ("v6_atr14", "<", 0.30)), 0.05, 0.929, 60),
-    SystemRule("S10I", "B_LAT ATS Surge+Slope", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_slope", "<", -0.5), ("v6_sma200_slope_20d", ">", 0.004), ("v6_ats_z_slope_4w", ">", 1.0)), 0.07, 0.944, 65),
+    SystemRule("S10C", "PB|B_LAT ATS Rising", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_ats_z", "<", 0.5), ("v6_ats_z_slope_4w", ">", 0.5)), 0.06, 0.947, 70),
+    SystemRule("S10D", "PB|B_LAT Coil Special", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.003), ("ret_20d", "<", 0.05)), 0.06, 0.957, 60),
+    SystemRule("S10E", "PB|B_LAT Macro+ATR", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.002), ("v6_atr14", "<", 0.80)), 0.05, 1.000, 30),
+    SystemRule("S10F", "B_LAT T-Stat Oversold", "ANY_NON_BEAR", "B_LATENT", (("v6_tstat", "<", -1.5), ("v6_rsi_slope", "<", -1.0), ("v6_sma200_slope_20d", ">", 0.002)), 0.07, 0.941, 100),
+    SystemRule("S10G", "B_LAT 5d Mom Reversal", "ANY_NON_BEAR", "B_LATENT", (("v6_mom_5d", "<", -0.03), ("v6_sma20_dist", "<", 0.03), ("v6_sma200_slope_20d", ">", 0.004)), 0.08, 0.933, 110),
+    SystemRule("S10H", "B_LAT Deep RSI Coil", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 48.0), ("v6_atr14", "<", 0.30)), 0.05, 0.929, 120),
+    SystemRule("S10I", "B_LAT ATS Surge+Slope", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_slope", "<", -0.5), ("v6_sma200_slope_20d", ">", 0.004), ("v6_ats_z_slope_4w", ">", 1.0)), 0.07, 0.944, 90),
 )
 
 SYSTEM_BY_ID = {r.system_id: r for r in SYSTEM_RULES}
 SYSTEM_ORDER = [r.system_id for r in SYSTEM_RULES]
 SYSTEM2_CONVERTED_ID = "S2X_SHORT_TO_LONG"
 SYSTEM2_CONVERTED_STOP = 0.08
-SYSTEM2_CONVERTED_PRIORITY = 55
+SYSTEM2_CONVERTED_PRIORITY = 190
 SYSTEM2_CONVERTED_WR = 0.80
 SHORT_BASE_ID = "SHORT_BASE_V4_V2"
 
