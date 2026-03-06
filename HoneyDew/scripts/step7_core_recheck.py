@@ -154,6 +154,12 @@ def _load_positions(path: Path) -> pd.DataFrame:
                 "book",
                 "quality_score",
                 "class_priority",
+                "v6_priority",
+                "v6_system_id",
+                "v6_system_name",
+                "v6_stop_loss_pct",
+                "v6_wr_prior",
+                "v6_version",
                 "target_hold_bdays",
                 "planned_exit_date",
                 "rr_expected",
@@ -187,6 +193,9 @@ def _load_positions(path: Path) -> pd.DataFrame:
         "recheck_fail_count",
         "quality_score",
         "class_priority",
+        "v6_priority",
+        "v6_stop_loss_pct",
+        "v6_wr_prior",
         "target_hold_bdays",
         "rr_expected",
         "rr_final",
@@ -361,10 +370,14 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
         base["class_priority"] = 0
     if "quality_score" not in base.columns:
         base["quality_score"] = np.nan
+    if "v6_priority" not in base.columns:
+        base["v6_priority"] = np.nan
+    base["v6_priority"] = pd.to_numeric(base["v6_priority"], errors="coerce")
     base = base.sort_values(
-        ["class_priority", "quality_score", "watch_score", "watch_rank"],
-        ascending=[False, False, False, True],
+        ["v6_priority", "class_priority", "quality_score", "watch_score", "watch_rank"],
+        ascending=[True, False, False, False, True],
         kind="mergesort",
+        na_position="last",
     )
     base = base.drop_duplicates(subset=["ticker", "side"], keep="first").copy()
 
@@ -386,7 +399,7 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
         entry_price, inferred_side, entry_src = compute_entry_price(row_live)
         if inferred_side in {"LONG", "SHORT"}:
             side = inferred_side
-        stop_price, stop_rule = compute_stop_price(row_live, params_for_first, side)
+        stop_price, stop_rule = compute_stop_price(row_live, params_for_first, side, entry_price=entry_price)
         rps, tp1, tp2, _tp3 = compute_targets(entry_price, stop_price, side)
         lane_norm = str(row_live.get("lane_norm", "")).upper().strip()
         policy_pass, policy_reason = policy_gate_check(
@@ -452,6 +465,12 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
                 "book": str(row_live.get("book", "")),
                 "quality_score": float(pd.to_numeric(row_live.get("quality_score"), errors="coerce")),
                 "class_priority": int(_safe_int(row_live.get("class_priority"), 0)),
+                "v6_priority": int(_safe_int(row_live.get("v6_priority"), 9999)),
+                "v6_system_id": str(row_live.get("v6_system_id", "")),
+                "v6_system_name": str(row_live.get("v6_system_name", "")),
+                "v6_stop_loss_pct": float(pd.to_numeric(row_live.get("v6_stop_loss_pct"), errors="coerce")) if np.isfinite(pd.to_numeric(row_live.get("v6_stop_loss_pct"), errors="coerce")) else np.nan,
+                "v6_wr_prior": float(pd.to_numeric(row_live.get("v6_wr_prior"), errors="coerce")) if np.isfinite(pd.to_numeric(row_live.get("v6_wr_prior"), errors="coerce")) else np.nan,
+                "v6_version": str(row_live.get("v6_version", "")),
                 "target_hold_bdays": int(_safe_int(row_live.get("target_hold_bdays"), 0)),
                 "rr_expected": float(pd.to_numeric(row_live.get("rr_expected"), errors="coerce")),
                 "rr_final": float(pd.to_numeric(row_live.get("rr_expected"), errors="coerce")) if np.isfinite(pd.to_numeric(row_live.get("rr_expected"), errors="coerce")) else float(rr),
@@ -485,8 +504,8 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
     if out.empty:
         return pd.DataFrame(columns=["ticker", "side", "signal_state", "candidate_pass", "candidate_reason"])
     out = out.sort_values(
-        ["candidate_pass", "class_priority", "side_score", "quality_score", "watch_score"],
-        ascending=[False, False, False, False, False],
+        ["candidate_pass", "v6_priority", "class_priority", "side_score", "quality_score", "watch_score"],
+        ascending=[False, True, False, False, False, False],
         kind="mergesort",
     )
     return out
@@ -523,6 +542,12 @@ def _open_position(row: pd.Series, asof_dt: pd.Timestamp, asof_date: str, asof_h
         "book": str(row.get("book", "")),
         "quality_score": float(pd.to_numeric(row.get("quality_score"), errors="coerce")),
         "class_priority": int(_safe_int(row.get("class_priority"), 0)),
+        "v6_priority": int(_safe_int(row.get("v6_priority"), 9999)),
+        "v6_system_id": str(row.get("v6_system_id", "")),
+        "v6_system_name": str(row.get("v6_system_name", "")),
+        "v6_stop_loss_pct": float(pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")) else np.nan,
+        "v6_wr_prior": float(pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")) else np.nan,
+        "v6_version": str(row.get("v6_version", "")),
         "target_hold_bdays": int(hold_bdays),
         "planned_exit_date": planned_exit,
         "rr_expected": float(pd.to_numeric(row.get("rr_expected"), errors="coerce")),
@@ -579,13 +604,23 @@ def _apply_rechecks(
             mark = float(pd.to_numeric(cand.get("mark_price"), errors="coerce"))
             reason = str(cand.get("candidate_reason", "")).strip() or "recheck_fail"
             pass_now = int(pd.to_numeric(cand.get("candidate_pass"), errors="coerce"))
-            pos_u["stop_loss"] = float(pd.to_numeric(cand.get("stop_zone"), errors="coerce"))
-            pos_u["target_exit"] = float(pd.to_numeric(cand.get("target_zone"), errors="coerce"))
+            cand_stop = float(pd.to_numeric(cand.get("stop_zone"), errors="coerce"))
+            cand_target = float(pd.to_numeric(cand.get("target_zone"), errors="coerce"))
+            if np.isfinite(cand_stop):
+                pos_u["stop_loss"] = cand_stop
+            if np.isfinite(cand_target):
+                pos_u["target_exit"] = cand_target
             pos_u["last_score"] = float(pd.to_numeric(cand.get("side_score"), errors="coerce"))
             pos_u["signal_class"] = str(cand.get("signal_class", pos_u.get("signal_class", "")))
             pos_u["book"] = str(cand.get("book", pos_u.get("book", "")))
             pos_u["quality_score"] = float(pd.to_numeric(cand.get("quality_score"), errors="coerce"))
             pos_u["class_priority"] = int(_safe_int(cand.get("class_priority"), _safe_int(pos_u.get("class_priority"), 0)))
+            pos_u["v6_priority"] = int(_safe_int(cand.get("v6_priority"), _safe_int(pos_u.get("v6_priority"), 9999)))
+            pos_u["v6_system_id"] = str(cand.get("v6_system_id", pos_u.get("v6_system_id", "")))
+            pos_u["v6_system_name"] = str(cand.get("v6_system_name", pos_u.get("v6_system_name", "")))
+            pos_u["v6_stop_loss_pct"] = float(pd.to_numeric(cand.get("v6_stop_loss_pct"), errors="coerce")) if np.isfinite(pd.to_numeric(cand.get("v6_stop_loss_pct"), errors="coerce")) else float(pd.to_numeric(pos_u.get("v6_stop_loss_pct"), errors="coerce"))
+            pos_u["v6_wr_prior"] = float(pd.to_numeric(cand.get("v6_wr_prior"), errors="coerce")) if np.isfinite(pd.to_numeric(cand.get("v6_wr_prior"), errors="coerce")) else float(pd.to_numeric(pos_u.get("v6_wr_prior"), errors="coerce"))
+            pos_u["v6_version"] = str(cand.get("v6_version", pos_u.get("v6_version", "")))
             pos_u["rr_expected"] = float(pd.to_numeric(cand.get("rr_expected"), errors="coerce"))
             pos_u["rr_final"] = float(pd.to_numeric(cand.get("rr_final"), errors="coerce"))
             pos_u["position_risk_cap_dollars"] = float(pd.to_numeric(cand.get("position_risk_cap_dollars"), errors="coerce"))
@@ -674,8 +709,8 @@ def _apply_rechecks(
 
     openable = candidates[candidates["candidate_pass"].eq(1)].copy()
     openable = openable.sort_values(
-        ["class_priority", "side_score", "quality_score", "watch_score"],
-        ascending=[False, False, False, False],
+        ["v6_priority", "class_priority", "side_score", "quality_score", "watch_score"],
+        ascending=[True, False, False, False, False],
         kind="mergesort",
     )
     for _, cand in openable.iterrows():

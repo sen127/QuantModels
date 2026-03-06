@@ -433,11 +433,35 @@ def load_step5(p: Params) -> pd.DataFrame:
         df["vwap_dist_pct"] = np.nan
     df["vwap_dist_pct"] = pd.to_numeric(df["vwap_dist_pct"], errors="coerce")
 
+    # V6 system metadata (fallback-safe for older files).
+    if "v6_system_id" not in df.columns:
+        df["v6_system_id"] = ""
+    df["v6_system_id"] = df["v6_system_id"].astype(str).str.strip()
+    if "v6_system_name" not in df.columns:
+        df["v6_system_name"] = ""
+    df["v6_system_name"] = df["v6_system_name"].astype(str).str.strip()
+    if "v6_priority" not in df.columns:
+        df["v6_priority"] = np.nan
+    df["v6_priority"] = pd.to_numeric(df["v6_priority"], errors="coerce")
+    if "v6_stop_loss_pct" not in df.columns:
+        df["v6_stop_loss_pct"] = np.nan
+    df["v6_stop_loss_pct"] = pd.to_numeric(df["v6_stop_loss_pct"], errors="coerce")
+    if "v6_wr_prior" not in df.columns:
+        df["v6_wr_prior"] = np.nan
+    df["v6_wr_prior"] = pd.to_numeric(df["v6_wr_prior"], errors="coerce")
+    if "v6_version" not in df.columns:
+        df["v6_version"] = ""
+    df["v6_version"] = df["v6_version"].astype(str).str.strip()
+    if "v6_direction" not in df.columns:
+        df["v6_direction"] = ""
+    df["v6_direction"] = df["v6_direction"].astype(str).str.upper().str.strip()
+    df["v6_priority_sort"] = pd.to_numeric(df["v6_priority"], errors="coerce").fillna(9999.0)
+
     # Ensure best-first ordering exists even if file is not sorted.
     # class_priority is the primary driver after Step5 class tagging.
     df = df.sort_values(
-        ["class_priority", "action_tier", "watch_score", "watch_rank"],
-        ascending=[False, False, False, True],
+        ["v6_priority_sort", "class_priority", "action_tier", "watch_score", "watch_rank"],
+        ascending=[True, False, False, False, True],
         kind="mergesort",
     )
 
@@ -448,8 +472,8 @@ def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     # Step5 now tags executable classes. Keep uncapped review universe.
     out = df.copy()
     out = out.sort_values(
-        ["class_priority", "quality_score", "watch_score", "watch_rank"],
-        ascending=[False, False, False, True],
+        ["v6_priority_sort", "class_priority", "quality_score", "watch_score", "watch_rank"],
+        ascending=[True, False, False, False, True],
         kind="mergesort",
     )
     out = out.drop_duplicates(subset=["ticker", "entry_direction"], keep="first")
@@ -657,7 +681,36 @@ def stop_buffer(row: pd.Series, p: Params) -> float:
     return float(max(b1, b2))
 
 
-def compute_stop_price(row: pd.Series, p: Params, side: str) -> Tuple[float, str]:
+def _dynamic_stop_cap_pct(row: pd.Series) -> float:
+    pct = _safe_float(row.get("v6_stop_loss_pct"), default=np.nan)
+    if not np.isfinite(pct) or pct <= 0:
+        return np.nan
+    return float(pct)
+
+
+def _apply_dynamic_stop_cap(row: pd.Series, side: str, entry_price: float, stop_price: float, stop_rule: str) -> Tuple[float, str]:
+    pct = _dynamic_stop_cap_pct(row)
+    if not np.isfinite(pct) or not np.isfinite(entry_price) or entry_price <= 0:
+        return stop_price, stop_rule
+    side_u = str(side).upper().strip()
+    if side_u == "LONG":
+        cap_stop = float(entry_price * (1.0 - pct))
+        if np.isfinite(stop_price):
+            if stop_price < cap_stop:
+                return cap_stop, f"{stop_rule}+v6_cap_tightened"
+            return stop_price, f"{stop_rule}+v6_cap_keep"
+        return cap_stop, "v6_cap_only"
+    if side_u == "SHORT":
+        cap_stop = float(entry_price * (1.0 + pct))
+        if np.isfinite(stop_price):
+            if stop_price > cap_stop:
+                return cap_stop, f"{stop_rule}+v6_cap_tightened"
+            return stop_price, f"{stop_rule}+v6_cap_keep"
+        return cap_stop, "v6_cap_only"
+    return stop_price, stop_rule
+
+
+def compute_stop_price(row: pd.Series, p: Params, side: str, entry_price: float = np.nan) -> Tuple[float, str]:
     regime = str(row.get("entry_regime", "")).upper().strip()
     avwap = _safe_float(row.get("anchored_vwap"))
     rhi = _safe_float(row.get("range_high"))
@@ -679,12 +732,12 @@ def compute_stop_price(row: pd.Series, p: Params, side: str) -> Tuple[float, str
                 base = avwap
             if not np.isfinite(base):
                 return float("nan"), "stop_missing_levels"
-            return float(base - buf), "stop_breakout"
+            return _apply_dynamic_stop_cap(row, side, entry_price, float(base - buf), "stop_breakout")
         else:
             # LATENT or unknown treated as latent style
             if not np.isfinite(avwap):
                 return float("nan"), "stop_missing_vwap"
-            return float(avwap - buf), "stop_latent"
+            return _apply_dynamic_stop_cap(row, side, entry_price, float(avwap - buf), "stop_latent")
 
     if side == "SHORT":
         if regime == "BREAKOUT":
@@ -697,11 +750,11 @@ def compute_stop_price(row: pd.Series, p: Params, side: str) -> Tuple[float, str
                 base = avwap
             if not np.isfinite(base):
                 return float("nan"), "stop_missing_levels"
-            return float(base + buf), "stop_breakout"
+            return _apply_dynamic_stop_cap(row, side, entry_price, float(base + buf), "stop_breakout")
         else:
             if not np.isfinite(avwap):
                 return float("nan"), "stop_missing_vwap"
-            return float(avwap + buf), "stop_latent"
+            return _apply_dynamic_stop_cap(row, side, entry_price, float(avwap + buf), "stop_latent")
 
     return float("nan"), "stop_bad_side"
 
@@ -830,7 +883,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     rows = []
     for _, row in df.iterrows():
         entry_price, side, entry_price_source = compute_entry_price(row)
-        stop_price, stop_rule = compute_stop_price(row, p, side)
+        stop_price, stop_rule = compute_stop_price(row, p, side, entry_price=entry_price)
         rps, tp1, tp2, tp3 = compute_targets(entry_price, stop_price, side)
 
         policy_pass, policy_reason = policy_gate_check(row, side, enforce_policy=p.enforce_policy_gates)
@@ -902,6 +955,12 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
                 "quality_score": float(_safe_float(row.get("quality_score"), default=np.nan)),
                 "quality_band": str(row.get("quality_band", "")),
                 "class_priority": int(pd.to_numeric(row.get("class_priority"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("class_priority"), errors="coerce")) else 0,
+                "v6_priority": int(pd.to_numeric(row.get("v6_priority"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_priority"), errors="coerce")) else 9999,
+                "v6_system_id": str(row.get("v6_system_id", "")),
+                "v6_system_name": str(row.get("v6_system_name", "")),
+                "v6_stop_loss_pct": float(pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")) else np.nan,
+                "v6_wr_prior": float(pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")) else np.nan,
+                "v6_version": str(row.get("v6_version", "")),
                 "rr_expected": float(rr_expected) if np.isfinite(rr_expected) else np.nan,
                 "rr_final": float(rr_final) if np.isfinite(rr_final) else np.nan,
                 "short_allowed": int(pd.to_numeric(row.get("short_allowed"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("short_allowed"), errors="coerce")) else 0,
@@ -928,8 +987,8 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
 
     # Best-first ordering for allocation.
     out = out.sort_values(
-        ["readiness_pass", "class_priority", "rr_final", "quality_score", "watch_score", "review_rank"],
-        ascending=[False, False, False, False, False, True],
+        ["readiness_pass", "v6_priority", "class_priority", "rr_final", "quality_score", "watch_score", "review_rank"],
+        ascending=[False, True, False, False, False, False, True],
         kind="mergesort",
     )
 
@@ -1019,9 +1078,13 @@ def build_execution_orders(trade_sheet: pd.DataFrame) -> pd.DataFrame:
         }
     )
 
-    # Keep deterministic priority ordering
-    out = out.assign(_pri=t["watch_score"].astype(float).values)
-    out = out.sort_values(["_pri", "ticker"], ascending=[False, True], kind="mergesort").drop(columns=["_pri"])
+    # Keep deterministic priority ordering (system priority first, then class/watch).
+    out = out.assign(
+        _v6=t["v6_priority"].astype(float).values if "v6_priority" in t.columns else 9999.0,
+        _cls=t["class_priority"].astype(float).values if "class_priority" in t.columns else 0.0,
+        _ws=t["watch_score"].astype(float).values,
+    )
+    out = out.sort_values(["_v6", "_cls", "_ws", "ticker"], ascending=[True, False, False, True], kind="mergesort").drop(columns=["_v6", "_cls", "_ws"])
     out["order_rank"] = np.arange(1, len(out) + 1)
 
     return out

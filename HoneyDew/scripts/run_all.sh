@@ -50,6 +50,8 @@ RUN_STEP7="${RUN_STEP7:-1}"
 RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-0}"
 RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
+RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
+STEP5_V6_NO_SHORT_CONVERT="${STEP5_V6_NO_SHORT_CONVERT:-0}"
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
 RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-1}"
 ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"
@@ -73,7 +75,7 @@ STEP5_FACTOR_V2_ATR_HARD_MAX_PCT="${STEP5_FACTOR_V2_ATR_HARD_MAX_PCT:-0.07}"
 STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT="${STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT:-0.14}"
 STEP114_CONFIG_FILE="${STEP114_CONFIG_FILE:-$ROOT_DIR/config/step114_strategy_v1.json}"
 STEP7_CORE_LIVE_ROOT="${STEP7_CORE_LIVE_ROOT:-$ROOT_DIR/data/live/step7_core}"
-STEP7_DISABLE_CAPS="${STEP7_DISABLE_CAPS:-1}"  # 1=disable Step7 policy/slippage/portfolio caps
+STEP7_DISABLE_CAPS="${STEP7_DISABLE_CAPS:-1}"  # 1=disable Step7 policy/portfolio caps (slippage cap stays ON)
 
 # Ensure basic structure
 mkdir -p "$CORE_OUT_DIR" "$TAPE_DIR"
@@ -111,6 +113,40 @@ record_tape() {
     --csv "$csv_path" \
     --tape-root "$TAPE_DIR" \
     --asof-date "$asof_date" >/dev/null 2>&1 || echo "[run_all] WARN: tape record failed for $step"
+}
+
+run_step5_v6_gate() {
+  local input_csv="$1"
+  local step1_csv="${2:-}"
+  local step01_hist="${3:-}"
+  local output_csv="$4"
+
+  if [ "$RUN_STEP5_V6_GATE" != "1" ]; then
+    echo "$input_csv"
+    return 0
+  fi
+  if [ -z "$input_csv" ] || [ ! -f "$input_csv" ]; then
+    echo "$input_csv"
+    return 0
+  fi
+
+  local gate_cmd=(
+    "$PY" "$ROOT_DIR/scripts/step5_v6e_system10_gate.py"
+    --input "$input_csv"
+    --output-combined "$output_csv"
+  )
+  if [ -n "$step1_csv" ] && [ -f "$step1_csv" ]; then
+    gate_cmd+=(--step1-csv "$step1_csv")
+  fi
+  if [ -n "$step01_hist" ] && [ -f "$step01_hist" ]; then
+    gate_cmd+=(--step01-history "$step01_hist")
+  fi
+  if [ "$STEP5_V6_NO_SHORT_CONVERT" = "1" ]; then
+    gate_cmd+=(--no-short-convert)
+  fi
+
+  "${gate_cmd[@]}" >&2 || fail_run "Step5 V6 gate failed for $input_csv"
+  echo "$output_csv"
 }
 
 finalize_archive() {
@@ -403,6 +439,10 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     STEP3_T1="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T1.csv")"
     STEP3_T2="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T2.csv")"
     STEP5_RAN=0
+    STEP5_T1_LATEST=""
+    STEP5_T2_LATEST=""
+    STEP5_V6_T1=""
+    STEP5_V6_T2=""
     if [ -n "$STEP3_T1" ]; then
       "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
         --in-csv "$STEP3_T1" \
@@ -460,6 +500,10 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       STEP5_RAN=1
       STEP5_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
       record_tape "step05_T1" "$STEP5_T1_LATEST" "$RUN_DATE"
+      if [ -n "$STEP5_T1_LATEST" ] && [ -f "$STEP5_T1_LATEST" ]; then
+        STEP5_V6_T1="$(run_step5_v6_gate "$STEP5_T1_LATEST" "$STEP1_T1" "$TAPE_DIR/step01_candidates_T1.parquet" "${STEP5_T1_LATEST%.csv}_v6e.csv")"
+        record_tape "step05_v6_T1" "$STEP5_V6_T1" "$RUN_DATE"
+      fi
     fi
     if [ -n "$STEP3_T2" ]; then
       "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
@@ -518,6 +562,10 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       STEP5_RAN=1
       STEP5_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
       record_tape "step05_T2" "$STEP5_T2_LATEST" "$RUN_DATE"
+      if [ -n "$STEP5_T2_LATEST" ] && [ -f "$STEP5_T2_LATEST" ]; then
+        STEP5_V6_T2="$(run_step5_v6_gate "$STEP5_T2_LATEST" "$STEP1_T2" "$TAPE_DIR/step01_candidates_T2.parquet" "${STEP5_T2_LATEST%.csv}_v6e.csv")"
+        record_tape "step05_v6_T2" "$STEP5_V6_T2" "$RUN_DATE"
+      fi
     fi
 
     # Step 5b: Enrichment (single orchestrator-managed run).
@@ -567,8 +615,14 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
 
     # Step 6: Risk Invalidation
     if [ "$RUN_STEP6" = "1" ]; then
-      STEP5_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
-      STEP5_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
+      STEP5_T1="$STEP5_T1_LATEST"
+      STEP5_T2="$STEP5_T2_LATEST"
+      if [ -n "${STEP5_V6_T1:-}" ] && [ -f "$STEP5_V6_T1" ]; then
+        STEP5_T1="$STEP5_V6_T1"
+      fi
+      if [ -n "${STEP5_V6_T2:-}" ] && [ -f "$STEP5_V6_T2" ]; then
+        STEP5_T2="$STEP5_V6_T2"
+      fi
       if [ -n "$STEP5_T1" ]; then
         "$PY" "$ROOT_DIR/scripts/step6_risk_invalidation.py" \
           --in-csv "$STEP5_T1" \
@@ -621,11 +675,17 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
 
     # Step 7: Allocator
     if [ "$RUN_STEP7" = "1" ]; then
-      STEP5_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
-      STEP5_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
+      STEP5_T1="$STEP5_T1_LATEST"
+      STEP5_T2="$STEP5_T2_LATEST"
+      if [ -n "${STEP5_V6_T1:-}" ] && [ -f "$STEP5_V6_T1" ]; then
+        STEP5_T1="$STEP5_V6_T1"
+      fi
+      if [ -n "${STEP5_V6_T2:-}" ] && [ -f "$STEP5_V6_T2" ]; then
+        STEP5_T2="$STEP5_V6_T2"
+      fi
       STEP7_ALLOC_EXTRA_ARGS=()
       if [ "$STEP7_DISABLE_CAPS" = "1" ]; then
-        STEP7_ALLOC_EXTRA_ARGS+=(--disable-all-caps)
+        STEP7_ALLOC_EXTRA_ARGS+=(--disable-policy-gates --disable-portfolio-risk-cap)
       fi
       if [ -n "$STEP5_T1" ]; then
         "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
@@ -836,8 +896,10 @@ fi
 # --- CORE INTRADAY STEP7 BLOCK (independent from Sniper) ---
 if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
   echo "[run_all] Starting Step7 Core Intraday Recheck @ $RUN_HHMM..."
-  STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
-  STEP5_SIG_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
+  STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1_v6e.csv")"
+  STEP5_SIG_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2_v6e.csv")"
+  [ -n "$STEP5_SIG_T1" ] || STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
+  [ -n "$STEP5_SIG_T2" ] || STEP5_SIG_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
   STEP4_INTRADAY_REGIME="$(latest_file "$CORE_OUT_DIR" "step4_market_regime_*.csv")"
 
   STEP7_CORE_CMD=(
@@ -853,7 +915,7 @@ if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
     --verbose
   )
   if [ "$STEP7_DISABLE_CAPS" = "1" ]; then
-    STEP7_CORE_CMD+=(--disable-all-caps)
+    STEP7_CORE_CMD+=(--disable-policy-gates --disable-portfolio-risk-cap)
   fi
   if [ -n "$STEP4_INTRADAY_REGIME" ]; then
     STEP7_CORE_CMD+=(--regime-csv "$STEP4_INTRADAY_REGIME")

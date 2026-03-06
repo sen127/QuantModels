@@ -489,6 +489,16 @@ def main():
         help="Step5 factor_v2: hard ATR cap when atr_pct is available.",
     )
     parser.add_argument(
+        "--skip-step5-v6-gate",
+        action="store_true",
+        help="Skip Step5 V6 system gate (default: run V6 gate and feed Step7 with gated output).",
+    )
+    parser.add_argument(
+        "--v6-no-short-convert",
+        action="store_true",
+        help="Disable S2 short-to-long conversion in V6 gate.",
+    )
+    parser.add_argument(
         "--skip-step7",
         action="store_true",
         help="Skip Step7 allocator during backfill day loop.",
@@ -496,7 +506,7 @@ def main():
     parser.add_argument(
         "--step7-keep-caps",
         action="store_true",
-        help="Keep Step7 policy/slippage/portfolio caps enabled (default: disabled).",
+        help="Keep Step7 policy/portfolio caps enabled (slippage cap is always kept enabled).",
     )
     parser.add_argument(
         "--step7-max-long-positions",
@@ -959,6 +969,24 @@ def main():
             record_tape(f"step05_{tier_mode}", step5_candidates[0], TAPE_DIR, d_str)
 
         step5_for_step7 = step5_candidates[0] if step5_candidates else Path(OUT_DIR) / f"step5_entry_{s3_out.stem}.csv"
+        if step5_for_step7.exists() and not bool(args.skip_step5_v6_gate):
+            step01_hist_path = TAPE_DIR / f"step01_candidates_{tier_mode}.parquet"
+            v6_out = Path(str(step5_for_step7).replace(".csv", "_v6e.csv"))
+            args_v6 = [
+                "--input", str(step5_for_step7),
+                "--output-combined", str(v6_out),
+                "--step1-csv", str(s1_out),
+            ]
+            if step01_hist_path.exists():
+                args_v6 += ["--step01-history", str(step01_hist_path)]
+            if bool(args.v6_no_short_convert):
+                args_v6.append("--no-short-convert")
+            if not run_step("step5_v6e_system10_gate.py", args_v6, show_step_output=args.show_step_output):
+                print("Failed at Step 5 V6 gate")
+                continue
+            if v6_out.exists():
+                step5_for_step7 = v6_out
+                record_tape(f"step05_v6_{tier_mode}", v6_out, TAPE_DIR, d_str)
 
         # Step 7: Allocator (optional, enabled by default for full backfill flow)
         if not args.skip_step7:
@@ -974,7 +1002,7 @@ def main():
                     "--no-step7b",
                 ]
                 if not bool(args.step7_keep_caps):
-                    args_s7.append("--disable-all-caps")
+                    args_s7 += ["--disable-policy-gates", "--disable-portfolio-risk-cap"]
                 if step4_csv_for_step5:
                     args_s7 += ["--regime-csv", step4_csv_for_step5]
                 if not run_step("step7_rank_allocator.py", args_s7, show_step_output=args.show_step_output):

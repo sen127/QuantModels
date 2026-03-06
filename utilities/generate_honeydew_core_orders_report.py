@@ -123,12 +123,12 @@ def _load_latest_step7_tables(out_dir: Path) -> pd.DataFrame:
     return df
 
 
-def _render_text(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -> str:
+def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame) -> str:
     lines = []
     lines.append(f"HoneyDew Core Orders Report ({asof_date})")
     lines.append("")
     lines.append(f"Allowed orders: {len(allowed)}")
-    lines.append(f"Blocked signals: {len(blocked)}")
+    lines.append(f"Slippage-blocked signals: {len(slippage_blocked)}")
     lines.append("")
 
     if not allowed.empty:
@@ -151,13 +151,13 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
         lines.append("Allowed Orders: None")
         lines.append("")
 
-    if not blocked.empty:
-        lines.append("Blocked Signals (top by class/score):")
-        show = blocked.sort_values(
+    if not slippage_blocked.empty:
+        lines.append("Slippage-Cap Blocked Signals (top by class/score):")
+        show = slippage_blocked.sort_values(
             ["class_priority", "quality_score", "watch_score"],
             ascending=[False, False, False],
             kind="mergesort",
-        ).head(80)
+        ).head(5)
         for i, (_, r) in enumerate(show.iterrows(), 1):
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
@@ -165,14 +165,12 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
                 f"Shares={int(r.get('shares') or 0)}"
             )
         lines.append("")
-        rc = blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
+        rc = slippage_blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
         rc = rc[rc != ""]
         if len(rc) > 0:
             lines.append("Blocked Reason Breakdown:")
             for k, v in rc.value_counts().items():
                 lines.append(f"- {k}: {int(v)}")
-    else:
-        lines.append("Blocked Signals: None")
     return "\n".join(lines)
 
 
@@ -185,7 +183,7 @@ def _badge(side: str) -> str:
     return f"<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#f2f2f2;color:#333;font-weight:700;font-size:11px;'>{html.escape(s)}</span>"
 
 
-def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -> str:
+def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame) -> str:
     out: list[str] = []
     out.append("<html><head><meta charset='utf-8'>")
     out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
@@ -198,7 +196,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
     out.append(f"<div style='color:#334155;'>Date: <b>{html.escape(asof_date)}</b></div>")
     out.append(
         f"<div style='margin-top:6px;color:#334155;'>Allowed Orders: <b>{len(allowed)}</b> | "
-        f"Blocked Signals: <b>{len(blocked)}</b></div>"
+        f"Slippage Blocks: <b>{len(slippage_blocked)}</b></div>"
     )
     out.append("</section>")
 
@@ -231,17 +229,15 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
             out.append("</div>")
     out.append("</section>")
 
-    # Blocked signals
-    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
-    out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Blocked Signals</h2>")
-    if blocked.empty:
-        out.append("<div>None.</div>")
-    else:
-        show = blocked.sort_values(
+    # Slippage-cap blocked signals only.
+    if not slippage_blocked.empty:
+        out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+        out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Slippage-Cap Blocked Signals</h2>")
+        show = slippage_blocked.sort_values(
             ["class_priority", "quality_score", "watch_score"],
             ascending=[False, False, False],
             kind="mergesort",
-        ).head(120)
+        ).head(5)
         out.append("<div style='overflow-x:auto;'>")
         out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;'>")
         out.append("<thead><tr>")
@@ -261,7 +257,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
             out.append("</tr>")
         out.append("</tbody></table></div>")
 
-        rc = blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
+        rc = slippage_blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
         rc = rc[rc != ""]
         if len(rc) > 0:
             out.append("<div style='margin-top:10px;color:#334155;'><b>Blocked Reason Breakdown</b></div>")
@@ -269,7 +265,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, blocked: pd.DataFrame) -
             for k, v in rc.value_counts().items():
                 out.append(f"<li>{html.escape(str(k))}: <b>{int(v)}</b></li>")
             out.append("</ul>")
-    out.append("</section>")
+        out.append("</section>")
 
     out.append("</div></div></body></html>")
     return "".join(out)
@@ -341,12 +337,14 @@ def main() -> int:
         return 0
 
     allowed = df[(df["readiness_pass"].fillna(0).astype(int) == 1) & (df["shares"].fillna(0).astype(int) > 0)].copy()
-    blocked = df[~df.index.isin(allowed.index)].copy()
+    blocked_all = df[~df.index.isin(allowed.index)].copy()
+    slippage_mask = blocked_all["blocked_reason_code"].fillna("").astype(str).str.strip().str.contains("slippage_cap", case=False, na=False)
+    slippage_blocked = blocked_all[slippage_mask].copy()
 
-    txt = _render_text(asof_date=asof_date, allowed=allowed, blocked=blocked)
-    html_body = _render_html(asof_date=asof_date, allowed=allowed, blocked=blocked)
+    txt = _render_text(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked)
+    html_body = _render_html(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked)
 
-    subject = f"{asof_date} | HoneyDew Core Orders | Allowed {len(allowed)} | Blocked {len(blocked)}"
+    subject = f"{asof_date} | HoneyDew Core Orders | Allowed {len(allowed)} | Slippage Blocked {len(slippage_blocked)}"
     if args.dry_run:
         if args.verbose:
             print(f"[core-report] dry-run subject: {subject}")
