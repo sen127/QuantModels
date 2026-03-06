@@ -479,9 +479,16 @@ def _rule_match(rule: SystemRule, row: pd.Series) -> bool:
 def _pick_primary_system(matched_ids: Sequence[str]) -> str:
     if not matched_ids:
         return ""
-    # Locked contract: when multiple systems match, choose highest-ID system.
+    # When multiple systems match, choose the best explicit priority
+    # (lower number = higher priority). Tie-break by rule declaration order.
     pos = {sid: i for i, sid in enumerate(SYSTEM_ORDER)}
-    return sorted(matched_ids, key=lambda s: pos.get(s, -1))[-1]
+    return sorted(
+        matched_ids,
+        key=lambda s: (
+            int(getattr(SYSTEM_BY_ID.get(s), "priority", 9999)),
+            int(pos.get(s, 9999)),
+        ),
+    )[0]
 
 
 def _build_block_reason(row: pd.Series, matched: Sequence[str], has_long: bool) -> str:
