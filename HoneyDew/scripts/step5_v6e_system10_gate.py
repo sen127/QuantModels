@@ -169,6 +169,30 @@ def _load_input(path: Path) -> pd.DataFrame:
     df["vwap_dist_pct"] = pd.to_numeric(_get_first_present(df, ["vwap_dist_pct", "step05__vwap_dist_pct"], default=np.nan), errors="coerce")
     df["target_hold_bdays"] = pd.to_numeric(_get_first_present(df, ["target_hold_bdays", "step05__target_hold_bdays"], default=np.nan), errors="coerce")
 
+    # Seed V6 features from Step5 output when available (preferred for live parity).
+    df["v6_sma20_dist"] = pd.to_numeric(
+        _get_first_present(df, ["v6_sma20_dist", "sma20_dist", "step05__sma20_dist"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_sma200_slope_20d"] = pd.to_numeric(
+        _get_first_present(df, ["v6_sma200_slope_20d", "sma200_slope_20d", "step05__sma200_slope_20d"], default=np.nan),
+        errors="coerce",
+    )
+    atr_pct_seed = pd.to_numeric(
+        _get_first_present(df, ["v6_atr14", "atr_pct", "step05__atr_pct"], default=np.nan),
+        errors="coerce",
+    )
+    # Step5 atr_pct is fractional; V6 ATR thresholds are in percent units.
+    df["v6_atr14"] = np.where(np.isfinite(atr_pct_seed), atr_pct_seed * 100.0, np.nan)
+    df["v6_rsi14"] = pd.to_numeric(_get_first_present(df, ["v6_rsi14", "rsi14", "step05__rsi14"], default=np.nan), errors="coerce")
+    df["v6_rsi_slope"] = pd.to_numeric(_get_first_present(df, ["v6_rsi_slope", "rsi_slope", "step05__rsi_slope"], default=np.nan), errors="coerce")
+    df["v6_rsi_accel"] = pd.to_numeric(_get_first_present(df, ["v6_rsi_accel", "rsi_accel", "step05__rsi_accel"], default=np.nan), errors="coerce")
+    df["v6_ats_z"] = pd.to_numeric(
+        _get_first_present(df, ["v6_ats_z", "step01_history__z_score", "step05__step01_history__z_score"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_ats_z_slope_4w"] = pd.to_numeric(_get_first_present(df, ["v6_ats_z_slope_4w"], default=np.nan), errors="coerce")
+
     if "signal_key" not in df.columns:
         df["signal_key"] = df.index.astype(str)
     df["signal_key"] = df["signal_key"].astype(str)
@@ -224,8 +248,10 @@ def _build_ats_history(step1_curr: pd.DataFrame, step1_tape: pd.DataFrame) -> pd
 
 def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
-    out["v6_ats_z"] = np.nan
-    out["v6_ats_z_slope_4w"] = np.nan
+    if "v6_ats_z" not in out.columns:
+        out["v6_ats_z"] = np.nan
+    if "v6_ats_z_slope_4w" not in out.columns:
+        out["v6_ats_z_slope_4w"] = np.nan
     if out.empty:
         return out
 
@@ -233,26 +259,39 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
     if hist.empty:
         return out
 
-    # Current-week z on exact anomaly week where available.
-    left = out[["ticker", "anomaly_week_end_date"]].copy()
+    # Use anomaly week when present; fallback to signal_date for Step5 files that don't carry anomaly date.
+    ats_ref_date = out["anomaly_week_end_date"].copy()
+    if "signal_date" in out.columns:
+        ats_ref_date = ats_ref_date.where(ats_ref_date.notna(), out["signal_date"])
+
+    # Current-week z on exact reference week where available.
+    left = pd.DataFrame({"ticker": out["ticker"], "ats_ref_date": ats_ref_date})
     left["_ix"] = np.arange(len(left))
-    right = hist.rename(columns={"week": "anomaly_week_end_date", "z_score": "v6_ats_z_tmp"})
-    j = left.merge(right, on=["ticker", "anomaly_week_end_date"], how="left")
-    out.loc[j["_ix"].values, "v6_ats_z"] = pd.to_numeric(j["v6_ats_z_tmp"], errors="coerce").values
+    right = hist.rename(columns={"week": "ats_ref_date", "z_score": "v6_ats_z_tmp"})
+    j = left.merge(right, on=["ticker", "ats_ref_date"], how="left")
+    z_join = pd.to_numeric(j["v6_ats_z_tmp"], errors="coerce")
+    out.loc[j["_ix"].values, "v6_ats_z"] = out.loc[j["_ix"].values, "v6_ats_z"].where(
+        out.loc[j["_ix"].values, "v6_ats_z"].notna(), z_join.values
+    )
 
     # Fallback for missing z: latest <= anomaly week.
-    missing = out["v6_ats_z"].isna() & out["anomaly_week_end_date"].notna()
+    missing = out["v6_ats_z"].isna() & ats_ref_date.notna()
     if missing.any():
         fallback_rows = []
         for tkr, grp in out[missing].groupby("ticker", sort=False):
             hh = hist[hist["ticker"].eq(tkr)][["week", "z_score"]].dropna().sort_values("week")
             if hh.empty:
                 continue
-            q = grp[["signal_key", "anomaly_week_end_date"]].copy().sort_values("anomaly_week_end_date")
+            q = pd.DataFrame(
+                {
+                    "signal_key": grp["signal_key"].astype(str),
+                    "ats_ref_date": ats_ref_date.loc[grp.index],
+                }
+            ).sort_values("ats_ref_date")
             m = pd.merge_asof(
                 q,
-                hh.rename(columns={"week": "anomaly_week_end_date"}),
-                on="anomaly_week_end_date",
+                hh.rename(columns={"week": "ats_ref_date"}),
+                on="ats_ref_date",
                 direction="backward",
             )
             fallback_rows.append(m)
@@ -277,6 +316,8 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
     for i, r in out.iterrows():
         tkr = str(r.get("ticker", "")).upper()
         wk = _to_ts(r.get("anomaly_week_end_date"))
+        if pd.isna(wk):
+            wk = _to_ts(r.get("signal_date"))
         if not tkr or pd.isna(wk):
             continue
         rec = by_ticker.get(tkr)
