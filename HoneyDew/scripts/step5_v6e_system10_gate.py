@@ -340,7 +340,9 @@ def _compute_price_features_for_ticker(g: pd.DataFrame) -> pd.DataFrame:
     sma20 = close.rolling(20, min_periods=20).mean()
     sma200 = close.rolling(200, min_periods=200).mean()
     d["v6_sma20_dist"] = (close - sma20) / sma20.replace(0.0, np.nan)
-    d["v6_sma200_slope_20d"] = (sma200 - sma200.shift(20)) / sma200.shift(20).replace(0.0, np.nan)
+    # Align with Step5 trend guardrail: 20-day pct change in SMA200, then normalized per day.
+    sma200_ratio_20d = (sma200 / sma200.shift(20).replace(0.0, np.nan)) - 1.0
+    d["v6_sma200_slope_20d"] = sma200_ratio_20d / 20.0
 
     d["v6_rsi14"] = _compute_rsi14(close, period=14)
     d["v6_rsi_slope"] = d["v6_rsi14"].diff()
@@ -443,6 +445,10 @@ def _attach_price_features(df: pd.DataFrame) -> pd.DataFrame:
         if ff.empty:
             merged_parts.append(g.copy())
             continue
+        ff = ff.drop(columns=["ticker"], errors="ignore")
+        # Avoid left/right feature name collisions; merge as *_feat then fill missing left values.
+        rename_map = {c: f"{c}__feat" for c in FEATURE_COLS if c in ff.columns}
+        ff = ff.rename(columns=rename_map)
         m = pd.merge_asof(
             g.sort_values("signal_date"),
             ff.sort_values("date"),
@@ -451,6 +457,11 @@ def _attach_price_features(df: pd.DataFrame) -> pd.DataFrame:
             direction="backward",
         )
         m = m.drop(columns=["date"], errors="ignore")
+        for c in FEATURE_COLS:
+            rc = f"{c}__feat"
+            if rc in m.columns:
+                m[c] = m[c].where(m[c].notna(), m[rc])
+                m = m.drop(columns=[rc], errors="ignore")
         merged_parts.append(m)
     out2 = pd.concat(merged_parts, ignore_index=True)
     return out2

@@ -47,14 +47,14 @@ RUN_CORE_BLOCK="${RUN_CORE_BLOCK:-1}"
 RUN_SNIPER_BLOCK="${RUN_SNIPER_BLOCK:-1}"
 RUN_STEP6="${RUN_STEP6:-0}"
 RUN_STEP7="${RUN_STEP7:-1}"
-RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-1}"
+RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-0}"
 RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
-RUN_STEP4_INTRADAY="${RUN_STEP4_INTRADAY:-1}"
+RUN_STEP4_INTRADAY="${RUN_STEP4_INTRADAY:-0}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
 STEP5_V6_NO_SHORT_CONVERT="${STEP5_V6_NO_SHORT_CONVERT:-0}"
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
-RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-1}"
+RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-0}"
 ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"
 STEP97_WRITE_RAW="${STEP97_WRITE_RAW:-0}"  # 0=disable market_data/raw/options writes
 RUN_ARCHIVE="${RUN_ARCHIVE:-0}"   # 1=archive outputs -> parquet after run
@@ -955,13 +955,7 @@ fi
 
 # --- COMBINED FINAL SIGNAL LEDGER (Step7 Core + Step114) ---
 if [ "$RUN_COMBINED_SIGNAL_LEDGER" = "1" ]; then
-  "$PY" "$ROOT_DIR/scripts/tools/build_combined_signal_ledger.py" \
-    --step7-active "$STEP7_CORE_LIVE_ROOT/state/active_positions.csv" \
-    --step114-active "$ROOT_DIR/data/live/step114/state/active_positions.csv" \
-    --out-csv "$FINAL_SIGNALS_COMBINED_CSV" \
-    --out-parquet "$FINAL_SIGNALS_COMBINED_PARQUET" \
-    --open-only \
-    --verbose || echo "[run_all] WARN: combined signal ledger update failed"
+  echo "[run_all] Combined OPEN/CLOSED ledger is disabled for V6 core flow."
 fi
 
 echo "[run_all] Run Complete."
