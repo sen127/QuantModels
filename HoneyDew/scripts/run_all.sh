@@ -696,6 +696,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --side BOTH \
           --risk-pct 0.0075 \
           --portfolio-risk-pct 0.04 \
+          --no-blocked-output \
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
           "${STEP7_ALLOC_EXTRA_ARGS[@]}" \
@@ -709,6 +710,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --side BOTH \
           --risk-pct 0.0075 \
           --portfolio-risk-pct 0.04 \
+          --no-blocked-output \
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
           "${STEP7_ALLOC_EXTRA_ARGS[@]}" \

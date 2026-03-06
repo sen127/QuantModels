@@ -101,6 +101,7 @@ class Params:
 
     # Output
     include_tier0: bool
+    write_blocked_output: bool
     verbose: bool
 
     # Optional Step 7b post-processing
@@ -199,6 +200,7 @@ def parse_args() -> Params:
     ap.add_argument("--max-tier2", default=8, type=int, help="Deprecated in uncapped mode (ignored).")
     ap.add_argument("--max-tier1", default=5, type=int, help="Deprecated in uncapped mode (ignored).")
     ap.add_argument("--include-tier0", action="store_true", help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--no-blocked-output", action="store_true", help="Do not write step7_blocked_*.csv output file.")
 
     # Side filtering and minimum-trades logic
     ap.add_argument("--side", default="BOTH", choices=["LONG", "SHORT", "BOTH"], help="Filter allocation by side. STILL computes plans for all rows.")
@@ -323,6 +325,7 @@ def parse_args() -> Params:
         entry_type=str(a.entry_type).upper(),
         time_stop_days=int(a.time_stop_days),
         include_tier0=bool(a.include_tier0),
+        write_blocked_output=not bool(a.no_blocked_output),
         verbose=bool(a.verbose),
         skip_step7b=bool(a.skip_step7b),
         step7b_signals_parquet=Path(a.step7b_signals_parquet) if str(a.step7b_signals_parquet).strip() else None,
@@ -1192,7 +1195,8 @@ def main() -> int:
     trade_sheet.to_csv(trade_path, index=False)
     orders.to_csv(orders_path, index=False)
     blocked = trade_sheet[trade_sheet["readiness_pass"].fillna(0).astype(int) == 0].copy()
-    blocked.to_csv(blocked_path, index=False)
+    if p.write_blocked_output:
+        blocked.to_csv(blocked_path, index=False)
 
     # Optional: auto-run Step 7b post-processing
     maybe_run_step7b(p, trade_path=trade_path)
@@ -1208,7 +1212,8 @@ def main() -> int:
         print(f"Trade-now rows ready: {n_ready}")
         print(f"Trade sheet written: {trade_path}")
         print(f"Orders written: {orders_path}")
-        print(f"Blocked written: {blocked_path}")
+        if p.write_blocked_output:
+            print(f"Blocked written: {blocked_path}")
 
         cols = [
             "ticker",
