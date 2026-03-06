@@ -47,8 +47,9 @@ RUN_CORE_BLOCK="${RUN_CORE_BLOCK:-1}"
 RUN_SNIPER_BLOCK="${RUN_SNIPER_BLOCK:-1}"
 RUN_STEP6="${RUN_STEP6:-0}"
 RUN_STEP7="${RUN_STEP7:-1}"
-RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-0}"
+RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-1}"
 RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
+RUN_STEP4_INTRADAY="${RUN_STEP4_INTRADAY:-1}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
 STEP5_V6_NO_SHORT_CONVERT="${STEP5_V6_NO_SHORT_CONVERT:-0}"
@@ -896,6 +897,20 @@ fi
 # --- CORE INTRADAY STEP7 BLOCK (independent from Sniper) ---
 if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
   echo "[run_all] Starting Step7 Core Intraday Recheck @ $RUN_HHMM..."
+  if [ "$RUN_STEP4_INTRADAY" = "1" ]; then
+    echo "[run_all] Refreshing intraday Step4 regime/news for core..."
+    TICKER_RAW_CORE=$("$PY" "$ROOT_DIR/scripts/tools/extract_active_tickers.py" 2>/dev/null || true)
+    if [[ "$TICKER_RAW_CORE" == *"NEW_SIGNAL_DETECTED"* ]]; then
+      TICKERS_CORE=$(echo "$TICKER_RAW_CORE" | cut -d'|' -f2)
+    else
+      TICKERS_CORE="$TICKER_RAW_CORE"
+    fi
+    "$PY" "$ROOT_DIR/scripts/step4_market_regime.py" \
+      --out-dir "$CORE_OUT_DIR" \
+      --source "$NON_DAILY_SOURCE" \
+      --tickers "$TICKERS_CORE" \
+      --verbose || echo "[run_all] WARN: intraday Step4 refresh failed; continuing with latest cached regime."
+  fi
   STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1_v6e.csv")"
   STEP5_SIG_T2="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2_v6e.csv")"
   [ -n "$STEP5_SIG_T1" ] || STEP5_SIG_T1="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"

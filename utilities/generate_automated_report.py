@@ -814,16 +814,8 @@ def get_report_data():
 def main():
     load_env()
     raw = get_report_data()
-
-    # Gemini cache setup
-    cache_path = os.path.join(PROJECT_ROOT, "utilities", "cache", "report_cache.json")
-    cache = {}
-    if os.path.exists(cache_path):
-        try:
-            with open(cache_path, "r") as f:
-                cache = json.load(f)
-        except Exception:
-            cache = {}
+    use_ai = str(os.getenv("REPORT_USE_AI", "0")).strip().lower() in {"1", "true", "yes", "on"}
+    market_summary = f"Market posture is {raw['regime']} (Score {raw['regime_score']:.1f}). {raw['regime_narrative']}"
 
     # Combined AI Analysis
     combined_for_ai = raw["active"] + raw["candidates"] + raw["watchlist"]
@@ -836,51 +828,58 @@ def main():
         else:
             ai_input.append(f"{x['ticker']} ({x['side']}): GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}")
 
-    cache_key_source = {
-        "tickers": sorted([f"{x['ticker']}:{x['side']}" for x in combined_for_ai]),
-        "regime": raw.get("regime", ""),
-        "regime_score": raw.get("regime_score", 0),
-        "ai_input": ai_input,
-    }
-    cache_key = hashlib.md5(json.dumps(cache_key_source, sort_keys=True).encode()).hexdigest()
-
     reasonings = {}
-    exe_summary = "unavailable"
+    exe_summary = market_summary
+    if use_ai:
+        cache_path = os.path.join(PROJECT_ROOT, "utilities", "cache", "report_cache.json")
+        cache = {}
+        if os.path.exists(cache_path):
+            try:
+                with open(cache_path, "r") as f:
+                    cache = json.load(f)
+            except Exception:
+                cache = {}
 
-    # Try to load cached results
-    if cache.get("key") == cache_key:
-        reasonings = cache.get("reasonings", {})
-        exe_summary = _sanitize_executive_summary(cache.get("exe_summary", "unavailable"))
-    else:
-        # Fresh Gemini calls
-        if ai_input:
-            ai_resp = call_gemini("You are a Quant Analyst. Write ONE sentence for each ticker explaining the signal. HoneyDew=Gamma/Flow, LeapFrog=Structural/News. Format: TICKER | Reasoning\n\n" + "\n".join(ai_input))
-            for line in ai_resp.split("\n"):
-                if "|" in line:
-                    tk, res = line.split("|", 1)
-                    reasonings[tk.strip().upper()] = res.strip()
-
-        exe_summary = _sanitize_executive_summary(
-            call_gemini(
-                f"Summary: Regime {raw['regime']}, Active {len(raw['active'])}, Watchlist {len(raw['watchlist'])}. "
-                "Return exactly 2 professional sentences only. Do not include planning steps, tool usage, or preambles."
-            )
-        )
-
-        # Save cache
-        new_cache = {
-            "key": cache_key,
-            "reasonings": reasonings,
-            "exe_summary": exe_summary,
+        cache_key_source = {
+            "tickers": sorted([f"{x['ticker']}:{x['side']}" for x in combined_for_ai]),
+            "regime": raw.get("regime", ""),
+            "regime_score": raw.get("regime_score", 0),
+            "ai_input": ai_input,
         }
-        try:
-            cache_dir = os.path.dirname(cache_path)
-            if cache_dir and not os.path.exists(cache_dir):
-                os.makedirs(cache_dir, exist_ok=True)
-            with open(cache_path, "w") as f:
-                json.dump(new_cache, f, indent=2)
-        except Exception:
-            pass
+        cache_key = hashlib.md5(json.dumps(cache_key_source, sort_keys=True).encode()).hexdigest()
+
+        # Try to load cached results
+        if cache.get("key") == cache_key:
+            reasonings = cache.get("reasonings", {})
+            exe_summary = _sanitize_executive_summary(cache.get("exe_summary", market_summary))
+        else:
+            if ai_input:
+                ai_resp = call_gemini("You are a Quant Analyst. Write ONE sentence for each ticker explaining the signal. HoneyDew=Gamma/Flow, LeapFrog=Structural/News. Format: TICKER | Reasoning\n\n" + "\n".join(ai_input))
+                for line in ai_resp.split("\n"):
+                    if "|" in line:
+                        tk, res = line.split("|", 1)
+                        reasonings[tk.strip().upper()] = res.strip()
+
+            exe_summary = _sanitize_executive_summary(
+                call_gemini(
+                    f"Summary: Regime {raw['regime']}, Active {len(raw['active'])}, Watchlist {len(raw['watchlist'])}. "
+                    "Return exactly 2 professional sentences only. Do not include planning steps, tool usage, or preambles."
+                )
+            )
+
+            new_cache = {
+                "key": cache_key,
+                "reasonings": reasonings,
+                "exe_summary": exe_summary,
+            }
+            try:
+                cache_dir = os.path.dirname(cache_path)
+                if cache_dir and not os.path.exists(cache_dir):
+                    os.makedirs(cache_dir, exist_ok=True)
+                with open(cache_path, "w") as f:
+                    json.dump(new_cache, f, indent=2)
+            except Exception:
+                pass
     
     lines = ["Executive Summary:", exe_summary + "\n", "HoneyDew & LeapFrog Active Signals"]
     if not raw["active"]: lines.append("None.")
@@ -921,7 +920,12 @@ def main():
         else:
             lines.append(f"    Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
         lines.append(f"    NewsSig:[{x['news_sig']}]")
-        lines.append(f"    AI Opinion: {_sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])}\n")
+        if use_ai:
+            note = _sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])
+            lines.append(f"    AI Opinion: {note}\n")
+        else:
+            note = _fallback_ai_reason(x['side'], x['metrics'], source=x['source'])
+            lines.append(f"    Model Note: {note}\n")
 
     lines.append("LeapFrog Watchlist (Pending Confirmation)")
     if not raw["watchlist"]: lines.append("None.\n")
@@ -947,9 +951,6 @@ def main():
         pnl_display = f"${pnl_txt}" if pnl_txt != "n/a" else "n/a"
         lines.append(f"{i}. [{src}] {x['ticker']} ({x['side']}): Exit {x['reason']}. REDD {x['redd']:+.2%}, PnL {pnl_display}, Age {x['age']}d, ExitPx {x['price']:.2f}.")
     if raw["recent_exits"]: lines.append("")
-
-    lines.append("Market Sentiment")
-    lines.append(f"Market posture is {raw['regime']} (Score {raw['regime_score']:.1f}). {raw['regime_narrative']}")
 
     final_text = "\n".join(lines)
     print(final_text)
