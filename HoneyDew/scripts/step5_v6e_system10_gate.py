@@ -622,6 +622,23 @@ def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tu
 
     combined = pd.concat([allowed_long, allowed_short], ignore_index=True) if (not allowed_long.empty or not allowed_short.empty) else pd.DataFrame()
     if not combined.empty:
+        # Defensive defaults so unexpected sparse inputs never crash sort.
+        if "ticker" not in combined.columns:
+            combined["ticker"] = ""
+        combined["ticker"] = combined["ticker"].astype(str).str.upper().str.strip()
+        if "v6_direction" not in combined.columns:
+            combined["v6_direction"] = ""
+        combined["v6_direction"] = combined["v6_direction"].astype(str).str.upper().str.strip()
+        if "v6_priority" not in combined.columns:
+            combined["v6_priority"] = 9999
+        combined["v6_priority"] = pd.to_numeric(combined["v6_priority"], errors="coerce").fillna(9999).astype(int)
+        if "class_priority" not in combined.columns:
+            combined["class_priority"] = 0
+        combined["class_priority"] = pd.to_numeric(combined["class_priority"], errors="coerce").fillna(0).astype(int)
+        if "watch_score" not in combined.columns:
+            combined["watch_score"] = 0.0
+        combined["watch_score"] = pd.to_numeric(combined["watch_score"], errors="coerce").fillna(0.0).astype(float)
+
         combined = combined.sort_values(
             ["v6_direction", "v6_priority", "class_priority", "watch_score", "ticker"],
             ascending=[True, True, False, False, True],
