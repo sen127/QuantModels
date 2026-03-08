@@ -28,6 +28,7 @@ SYSTEM_COLS = [
     "v6_system_scope",
     "v6_system_hits",
     "v6_priority",
+    "v6_priority_source",
     "v6_wr_prior",
     "v6_stop_loss_pct",
     "v6_target_hold_bdays",
@@ -69,32 +70,63 @@ class SystemRule:
     priority: int
 
 
+@dataclass(frozen=True)
+class ShortSystemRule:
+    system_id: str
+    system_name: str
+    lane: str
+    conds: Tuple[Tuple[str, str, float], ...]
+    stop_loss_pct: float
+    wr_prior: float
+    avg_5d: float
+    max_win_5d: float
+    max_loss_5d: float
+    priority: int
+
+
 SYSTEM_RULES: Tuple[SystemRule, ...] = (
-    SystemRule("S1", "NEUT|B_LAT ATR Coil", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 50.0)), 0.05, 1.000, 40),
-    SystemRule("S2", "NEUT|B_LAT Macro+ATS", "NEUTRAL", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.03), ("v6_ats_z", "<", -0.5)), 0.08, 0.944, 80),
-    SystemRule("S3", "NEUT|B_LAT Coil+Trend", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_sma200_slope_20d", ">", 0.003), ("v6_rsi14", "<", 50.0)), 0.05, 0.923, 130),
-    SystemRule("S4", "NEUT|A_EXP RSI+ATS", "NEUTRAL", "A_EXPANDED", (("v6_rsi14", "<", 60.0), ("v6_ats_z", "<", 0.5), ("ret_20d", "<", 0.18)), 0.07, 0.917, 140),
-    SystemRule("S5", "BULL|A_EXP VWAP+ATR", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_rsi_accel", "<", 1.5)), 0.04, 1.000, 50),
-    SystemRule("S6", "BULL|A_EXP VWAP+ATS", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_ats_z", "<", 1.0)), 0.04, 0.909, 160),
-    SystemRule("S7", "BULL|B_LAT Macro+Flat", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("ret_20d", "<", 0.05)), 0.08, 0.889, 170),
-    SystemRule("S8", "BULL|B_LAT Macro+ATS", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("v6_ats_z", "<", -0.5)), 0.08, 0.880, 180),
-    SystemRule("S9", "BULL|B_LAT Macro+Accel", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.05), ("v6_rsi_accel", "<", -3.0)), 0.08, 0.913, 150),
-    SystemRule("S10A", "BULL+PB|B_LAT Coil", "BULL_PB", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.003), ("v6_atr14", "<", 0.30)), 0.05, 1.000, 10),
-    SystemRule("S10B", "BULL+PB|B_LAT Accel", "BULL_PB", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.004), ("v6_rsi_accel", "<", -1.5)), 0.05, 1.000, 20),
-    SystemRule("S10C", "PB|B_LAT ATS Rising", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_ats_z", "<", 0.5), ("v6_ats_z_slope_4w", ">", 0.5)), 0.06, 0.947, 70),
-    SystemRule("S10D", "PB|B_LAT Coil Special", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.003), ("ret_20d", "<", 0.05)), 0.06, 0.957, 60),
-    SystemRule("S10E", "PB|B_LAT Macro+ATR", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.002), ("v6_atr14", "<", 0.80)), 0.05, 1.000, 30),
-    SystemRule("S10F", "B_LAT T-Stat Oversold", "ANY_NON_BEAR", "B_LATENT", (("v6_tstat", "<", -1.5), ("v6_rsi_slope", "<", -1.0), ("v6_sma200_slope_20d", ">", 0.002)), 0.07, 0.941, 100),
-    SystemRule("S10G", "B_LAT 5d Mom Reversal", "ANY_NON_BEAR", "B_LATENT", (("v6_mom_5d", "<", -0.03), ("v6_sma20_dist", "<", 0.03), ("v6_sma200_slope_20d", ">", 0.004)), 0.08, 0.933, 110),
-    SystemRule("S10H", "B_LAT Deep RSI Coil", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 48.0), ("v6_atr14", "<", 0.30)), 0.05, 0.929, 120),
-    SystemRule("S10I", "B_LAT ATS Surge+Slope", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_slope", "<", -0.5), ("v6_sma200_slope_20d", ">", 0.004), ("v6_ats_z_slope_4w", ">", 1.0)), 0.07, 0.944, 90),
+    SystemRule("S1", "NEUT|B_LAT ATR Coil", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 50.0)), 0.05, 1.000, 10),
+    SystemRule("S2", "NEUT|B_LAT Macro+ATS", "NEUTRAL", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.03), ("v6_ats_z", "<", -0.5)), 0.08, 0.944, 30),
+    SystemRule("S3", "NEUT|B_LAT Coil+Trend", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_sma200_slope_20d", ">", 0.003), ("v6_rsi14", "<", 50.0)), 0.05, 0.923, 40),
+    SystemRule("S4", "NEUT|A_EXP RSI+ATS", "NEUTRAL", "A_EXPANDED", (("v6_rsi14", "<", 60.0), ("v6_ats_z", "<", 0.5), ("ret_20d", "<", 0.18)), 0.07, 0.917, 50),
+    SystemRule("S5", "BULL|A_EXP VWAP+ATR", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_rsi_accel", "<", 1.5)), 0.04, 1.000, 11),
+    SystemRule("S6", "BULL|A_EXP VWAP+ATS", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_ats_z", "<", 1.0)), 0.04, 0.909, 70),
+    SystemRule("S7", "BULL|B_LAT Macro+Flat", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("ret_20d", "<", 0.05)), 0.08, 0.889, 80),
+    SystemRule("S8", "BULL|B_LAT Macro+ATS", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("v6_ats_z", "<", -0.5)), 0.08, 0.880, 90),
+    SystemRule("S9", "BULL|B_LAT Macro+Accel", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.05), ("v6_rsi_accel", "<", -3.0)), 0.08, 0.913, 60),
+    SystemRule("S10A", "BULL+PB|B_LAT Coil", "BULL_PB", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.003), ("v6_atr14", "<", 0.30)), 0.05, 1.000, 12),
+    SystemRule("S10B", "BULL+PB|B_LAT Accel", "BULL_PB", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.004), ("v6_rsi_accel", "<", -1.5)), 0.05, 1.000, 13),
+    SystemRule("S10C", "PB|B_LAT ATS Rising", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_ats_z", "<", 0.5), ("v6_ats_z_slope_4w", ">", 0.5)), 0.06, 0.947, 21),
+    SystemRule("S10D", "PB|B_LAT Coil Special", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.003), ("ret_20d", "<", 0.05)), 0.06, 0.957, 20),
+    SystemRule("S10E", "PB|B_LAT Macro+ATR", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.002), ("v6_atr14", "<", 0.80)), 0.05, 1.000, 14),
+    SystemRule("S10F", "B_LAT T-Stat Oversold", "ANY_NON_BEAR", "B_LATENT", (("v6_tstat", "<", -1.5), ("v6_rsi_slope", "<", -1.0), ("v6_sma200_slope_20d", ">", 0.002)), 0.07, 0.941, 32),
+    SystemRule("S10G", "B_LAT 5d Mom Reversal", "ANY_NON_BEAR", "B_LATENT", (("v6_mom_5d", "<", -0.03), ("v6_sma20_dist", "<", 0.03), ("v6_sma200_slope_20d", ">", 0.004)), 0.08, 0.933, 33),
+    SystemRule("S10H", "B_LAT Deep RSI Coil", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 48.0), ("v6_atr14", "<", 0.30)), 0.05, 0.929, 34),
+    SystemRule("S10I", "B_LAT ATS Surge+Slope", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_slope", "<", -0.5), ("v6_sma200_slope_20d", ">", 0.004), ("v6_ats_z_slope_4w", ">", 1.0)), 0.07, 0.944, 31),
 )
 
 SYSTEM_BY_ID = {r.system_id: r for r in SYSTEM_RULES}
 SYSTEM_ORDER = [r.system_id for r in SYSTEM_RULES]
-SYSTEM2_CONVERTED_ID = "S2X_SHORT_TO_LONG"
+
+# Doc-matched short suite from HoneyDew_v6e_Short_Elite_Suite:
+# - Scope: BULL regime only
+# - Lane mapping uses raw lane (step05__lane), not lane_norm
+SHORT_SYSTEM_RULES: Tuple[ShortSystemRule, ...] = (
+    ShortSystemRule("SHS5", "BULL|MID Compression+ATS+Bounce", "MID", (("v6_compression_score", "<", 8.0), ("v6_ats_pct_off_peak_12w", ">", 0.6), ("v6_mom_5d", ">", 0.02)), 0.06, 1.000, 0.0702, 0.2406, 0.0029, 210),
+    ShortSystemRule("SHS1", "BULL|B_LAT ATS Distribution+Trend", "B_LATENT", (("v6_ats_pct_off_peak_12w", ">", 0.8), ("v6_ats_z", ">", 1.0), ("ret_20d", "<", -0.15)), 0.08, 0.955, 0.1264, 0.4952, -0.0297, 220),
+    ShortSystemRule("SHS6", "BULL|MID Compression+ATS+Tstat", "MID", (("v6_compression_score", "<", 10.0), ("v6_ats_pct_off_peak_12w", ">", 0.5), ("v6_tstat", ">", 0.5)), 0.07, 0.917, 0.0573, 0.2406, -0.0543, 230),
+    ShortSystemRule("SHS8", "BULL|MID ATS+Downtrend+Drop", "MID", (("v6_ats_pct_off_peak_12w", ">", 0.8), ("v6_ats_z", ">", 1.0), ("ret_20d", "<", -0.15)), 0.08, 0.875, 0.0551, 0.1476, -0.0891, 240),
+    ShortSystemRule("SHS7", "BULL|MID ATS+FlatMacro+Active", "MID", (("v6_ats_pct_off_peak_12w", ">", 0.8), ("v6_ats_z", ">", 1.0), ("v6_sma200_slope_20d", "<", 0.0)), 0.07, 0.864, 0.0613, 0.2425, -0.0412, 250),
+    ShortSystemRule("SHS2", "BULL|B_LAT MacroBear+SMA Stack", "B_LATENT", (("v6_ats_pct_off_peak_12w", ">", 0.8), ("v6_sma200_slope_20d", "<", -0.002), ("v6_sma50_dist", "<", -0.12)), 0.08, 0.857, 0.0480, 0.2535, -0.0920, 260),
+    ShortSystemRule("SHS3", "BULL|B_LAT HighATS+DeathCross+Deep", "B_LATENT", (("v6_ats_z", ">", 2.0), ("v6_sma50_vs_200", "<", -0.1), ("v6_sma20_dist", "<", -0.08)), 0.09, 0.833, 0.0800, 0.4952, -0.0740, 270),
+    ShortSystemRule("SHS4", "BULL|B_LAT ATS+Bounce HiFreq", "B_LATENT", (("v6_ats_pct_off_peak_12w", ">", 0.7), ("v6_ats_z", ">", 1.0), ("ret_20d", "<", -0.15)), 0.08, 0.833, 0.0931, 0.4952, -0.1031, 280),
+)
+SHORT_SYSTEM_BY_ID = {r.system_id: r for r in SHORT_SYSTEM_RULES}
+SHORT_SYSTEM_ORDER = [r.system_id for r in SHORT_SYSTEM_RULES]
+
+SYSTEM2_CONVERTED_ID = "S2_SHORT_TO_LONG"
 SYSTEM2_CONVERTED_STOP = 0.08
-SYSTEM2_CONVERTED_PRIORITY = 190
+SYSTEM2_CONVERTED_PRIORITY = 95
 SYSTEM2_CONVERTED_WR = 0.80
 SHORT_BASE_ID = "SHORT_BASE_V4_V2"
 
@@ -162,7 +194,9 @@ def _load_input(path: Path) -> pd.DataFrame:
     df["entry_direction"] = _get_first_present(df, ["entry_direction", "step05__entry_direction"]).astype(str).str.upper().str.strip()
     df["entry_signal"] = pd.to_numeric(_get_first_present(df, ["entry_signal", "step05__entry_signal"], default=0), errors="coerce").fillna(0).astype(int)
     df["lane_norm"] = _get_first_present(df, ["lane_norm", "step05__lane_norm", "lane", "step05__lane"]).astype(str).str.upper().str.strip()
+    df["v6_lane_raw"] = _get_first_present(df, ["v6_lane_raw", "lane", "step05__lane", "lane_norm", "step05__lane_norm"]).astype(str).str.upper().str.strip()
     df["entry_regime"] = _get_first_present(df, ["entry_regime", "step05__entry_regime", "market_regime", "step04__regime"]).astype(str).str.upper().str.strip()
+    df["market_regime"] = _get_first_present(df, ["market_regime", "step04__regime", "entry_regime", "step05__entry_regime"]).astype(str).str.upper().str.strip()
     df["is_peak_bull"] = pd.to_numeric(_get_first_present(df, ["is_peak_bull", "step04__is_peak_bull"], default=0), errors="coerce").fillna(0).astype(int)
     df["anomaly_week_end_date"] = _get_first_present(df, ["anomaly_week_end_date", "step05__anomaly_week_end_date"]).map(_to_ts)
     df["ret_20d"] = pd.to_numeric(_get_first_present(df, ["ret_20d", "step05__ret_20d"], default=np.nan), errors="coerce")
@@ -178,20 +212,112 @@ def _load_input(path: Path) -> pd.DataFrame:
         _get_first_present(df, ["v6_sma200_slope_20d", "sma200_slope_20d", "step05__sma200_slope_20d"], default=np.nan),
         errors="coerce",
     )
+    atr_abs_seed = pd.to_numeric(
+        _get_first_present(df, ["v6_atr14", "v6e_atr14"], default=np.nan),
+        errors="coerce",
+    )
     atr_pct_seed = pd.to_numeric(
-        _get_first_present(df, ["v6_atr14", "atr_pct", "step05__atr_pct"], default=np.nan),
+        _get_first_present(df, ["atr_pct", "step05__atr_pct"], default=np.nan),
         errors="coerce",
     )
-    # Step5 atr_pct is fractional; V6 ATR thresholds are in percent units.
-    df["v6_atr14"] = np.where(np.isfinite(atr_pct_seed), atr_pct_seed * 100.0, np.nan)
-    df["v6_rsi14"] = pd.to_numeric(_get_first_present(df, ["v6_rsi14", "rsi14", "step05__rsi14"], default=np.nan), errors="coerce")
-    df["v6_rsi_slope"] = pd.to_numeric(_get_first_present(df, ["v6_rsi_slope", "rsi_slope", "step05__rsi_slope"], default=np.nan), errors="coerce")
-    df["v6_rsi_accel"] = pd.to_numeric(_get_first_present(df, ["v6_rsi_accel", "rsi_accel", "step05__rsi_accel"], default=np.nan), errors="coerce")
-    df["v6_ats_z"] = pd.to_numeric(
-        _get_first_present(df, ["v6_ats_z", "step01_history__z_score", "step05__step01_history__z_score"], default=np.nan),
+    last_close_seed = pd.to_numeric(
+        _get_first_present(df, ["last_close", "step05__last_close"], default=np.nan),
         errors="coerce",
     )
-    df["v6_ats_z_slope_4w"] = pd.to_numeric(_get_first_present(df, ["v6_ats_z_slope_4w"], default=np.nan), errors="coerce")
+    atr_from_pct = np.where(
+        np.isfinite(atr_pct_seed) & np.isfinite(last_close_seed),
+        atr_pct_seed * last_close_seed,
+        np.where(np.isfinite(atr_pct_seed), atr_pct_seed * 100.0, np.nan),
+    )
+    df["v6_atr14"] = np.where(np.isfinite(atr_abs_seed), atr_abs_seed, atr_from_pct)
+    df["v6_rsi14"] = pd.to_numeric(
+        _get_first_present(df, ["v6_rsi14", "v6e_rsi14", "rsi14", "rsi_14", "step05__rsi14"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_rsi_slope"] = pd.to_numeric(
+        _get_first_present(df, ["v6_rsi_slope", "v6e_rsi_slope", "rsi_slope", "step05__rsi_slope"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_rsi_accel"] = pd.to_numeric(
+        _get_first_present(df, ["v6_rsi_accel", "v6e_rsi_accel", "rsi_accel", "step05__rsi_accel"], default=np.nan),
+        errors="coerce",
+    )
+    z_explicit = pd.to_numeric(_get_first_present(df, ["v6_ats_z"], default=np.nan), errors="coerce")
+    z_step01 = pd.to_numeric(_get_first_present(df, ["step01_history__z_score"], default=np.nan), errors="coerce")
+    z_step05 = pd.to_numeric(_get_first_present(df, ["step05__step01_history__z_score"], default=np.nan), errors="coerce")
+    dir_u = df["final_direction"].astype(str).str.upper().str.strip()
+    # Preserve historical doc-matched behavior:
+    # - LONG research systems use Step5 point-in-time z-score when available.
+    # - SHORT elite systems use step01_history z-score stream.
+    z_dir = np.where(
+        dir_u.eq("LONG"),
+        np.where(np.isfinite(z_step05), z_step05, z_step01),
+        np.where(
+            dir_u.eq("SHORT"),
+            np.where(np.isfinite(z_step01), z_step01, z_step05),
+            np.where(np.isfinite(z_step05), z_step05, z_step01),
+        ),
+    )
+    df["v6_ats_z"] = np.where(np.isfinite(z_explicit), z_explicit, z_dir)
+    df["v6_ats_z_slope_4w"] = pd.to_numeric(
+        _get_first_present(df, ["v6_ats_z_slope_4w", "ats_z_slope_4w", "step05__ats_z_slope_4w"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_compression_score"] = pd.to_numeric(
+        _get_first_present(df, ["v6_compression_score", "compression_score", "step05__compression_score"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_sma50_dist"] = pd.to_numeric(
+        _get_first_present(df, ["v6_sma50_dist", "sma50_dist", "step05__sma50_dist"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_sma50_vs_200"] = pd.to_numeric(
+        _get_first_present(df, ["v6_sma50_vs_200", "sma50_vs_200", "step05__sma50_vs_200"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_ats_pct_off_peak_12w"] = pd.to_numeric(
+        _get_first_present(df, ["v6_ats_pct_off_peak_12w", "ats_pct_off_peak_12w"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_t_ret"] = pd.to_numeric(_get_first_present(df, ["v6_t_ret", "t_ret", "step05__t_ret"], default=np.nan), errors="coerce")
+    df["v6_t_minus_1_ret"] = pd.to_numeric(_get_first_present(df, ["v6_t_minus_1_ret", "t_minus_1_ret", "step05__t_minus_1_ret"], default=np.nan), errors="coerce")
+    df["v6_t_minus_2_ret"] = pd.to_numeric(_get_first_present(df, ["v6_t_minus_2_ret", "t_minus_2_ret", "step05__t_minus_2_ret"], default=np.nan), errors="coerce")
+    df["v6_t_minus_3_ret"] = pd.to_numeric(_get_first_present(df, ["v6_t_minus_3_ret", "t_minus_3_ret", "step05__t_minus_3_ret"], default=np.nan), errors="coerce")
+    df["v6_t_minus_4_ret"] = pd.to_numeric(_get_first_present(df, ["v6_t_minus_4_ret", "t_minus_4_ret", "step05__t_minus_4_ret"], default=np.nan), errors="coerce")
+    df["v6_t_minus_5_ret"] = pd.to_numeric(_get_first_present(df, ["v6_t_minus_5_ret", "t_minus_5_ret", "step05__t_minus_5_ret"], default=np.nan), errors="coerce")
+    mats = np.column_stack(
+        [
+            df["v6_t_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_1_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_2_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_3_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_4_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_5_ret"].to_numpy(dtype=float),
+        ]
+    )
+    valid_n = np.sum(np.isfinite(mats), axis=1)
+    full_mask = valid_n == 6
+    tstat_seed = np.full(len(df), np.nan, dtype=float)
+    mom_seed = np.full(len(df), np.nan, dtype=float)
+    if np.any(full_mask):
+        mats_full = mats[full_mask]
+        mean6 = np.mean(mats_full, axis=1)
+        std6 = np.std(mats_full, axis=1, ddof=0)
+        denom = std6 / math.sqrt(6.0)
+        tvals = np.full(mean6.shape[0], np.nan, dtype=float)
+        np.divide(mean6, denom, out=tvals, where=np.isfinite(denom) & (denom > 0))
+        tstat_seed[full_mask] = tvals
+        mom_seed[full_mask] = np.sum(mats_full, axis=1)
+    df["v6_tstat"] = pd.to_numeric(
+        _get_first_present(df, ["v6_tstat", "tstat", "calc_tstat", "step05__tstat"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_mom_5d"] = pd.to_numeric(
+        _get_first_present(df, ["v6_mom_5d", "mom_5d", "calc_mom_5d", "step05__mom_5d"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_tstat"] = df["v6_tstat"].where(df["v6_tstat"].notna(), tstat_seed)
+    df["v6_mom_5d"] = df["v6_mom_5d"].where(df["v6_mom_5d"].notna(), mom_seed)
 
     if "signal_key" not in df.columns:
         df["signal_key"] = df.index.astype(str)
@@ -206,28 +332,42 @@ def _load_input(path: Path) -> pd.DataFrame:
 
 
 def _load_step1_like(path: Optional[Path]) -> pd.DataFrame:
+    empty = pd.DataFrame(columns=["ticker", "week", "z_score", "percentile", "ats_weekly_shares"])
     if path is None or (not path.exists()):
-        return pd.DataFrame(columns=["ticker", "week", "z_score"])
+        return empty
     if path.suffix.lower() == ".parquet":
         d = pd.read_parquet(path).copy()
     else:
         d = pd.read_csv(path).copy()
     if d.empty:
-        return pd.DataFrame(columns=["ticker", "week", "z_score"])
+        return empty
     tcol = "issueSymbolIdentifier" if "issueSymbolIdentifier" in d.columns else ("ticker" if "ticker" in d.columns else "")
     if not tcol:
-        return pd.DataFrame(columns=["ticker", "week", "z_score"])
+        return empty
     wcol = "week" if "week" in d.columns else ""
     if not wcol:
-        return pd.DataFrame(columns=["ticker", "week", "z_score"])
-    zcol = "z_score" if "z_score" in d.columns else ""
-    if not zcol:
-        return pd.DataFrame(columns=["ticker", "week", "z_score"])
-    out = d[[tcol, wcol, zcol]].copy()
-    out.columns = ["ticker", "week", "z_score"]
+        return empty
+    zcol = "z_score" if "z_score" in d.columns else None
+    pcol = "percentile" if "percentile" in d.columns else None
+    acol = "ats_weekly_shares" if "ats_weekly_shares" in d.columns else None
+    keep = [tcol, wcol] + [c for c in [zcol, pcol, acol] if c]
+    out = d[keep].copy()
+    rename_map = {tcol: "ticker", wcol: "week"}
+    if zcol:
+        rename_map[zcol] = "z_score"
+    if pcol:
+        rename_map[pcol] = "percentile"
+    if acol:
+        rename_map[acol] = "ats_weekly_shares"
+    out = out.rename(columns=rename_map)
+    for c in ["z_score", "percentile", "ats_weekly_shares"]:
+        if c not in out.columns:
+            out[c] = np.nan
     out["ticker"] = out["ticker"].map(_norm_ticker)
     out["week"] = pd.to_datetime(out["week"], errors="coerce").dt.normalize()
     out["z_score"] = pd.to_numeric(out["z_score"], errors="coerce")
+    out["percentile"] = pd.to_numeric(out["percentile"], errors="coerce")
+    out["ats_weekly_shares"] = pd.to_numeric(out["ats_weekly_shares"], errors="coerce")
     out = out.dropna(subset=["ticker", "week"]).sort_values(["ticker", "week"], kind="mergesort")
     return out
 
@@ -239,8 +379,11 @@ def _build_ats_history(step1_curr: pd.DataFrame, step1_tape: pd.DataFrame) -> pd
     if step1_curr is not None and not step1_curr.empty:
         frames.append(step1_curr)
     if not frames:
-        return pd.DataFrame(columns=["ticker", "week", "z_score"])
+        return pd.DataFrame(columns=["ticker", "week", "z_score", "percentile", "ats_weekly_shares"])
     out = pd.concat(frames, ignore_index=True)
+    for c in ["z_score", "percentile", "ats_weekly_shares"]:
+        if c not in out.columns:
+            out[c] = np.nan
     out = out.sort_values(["ticker", "week"], kind="mergesort")
     out = out.drop_duplicates(subset=["ticker", "week"], keep="last")
     return out.reset_index(drop=True)
@@ -252,34 +395,61 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
         out["v6_ats_z"] = np.nan
     if "v6_ats_z_slope_4w" not in out.columns:
         out["v6_ats_z_slope_4w"] = np.nan
+    if "v6_ats_pct_off_peak_12w" not in out.columns:
+        out["v6_ats_pct_off_peak_12w"] = np.nan
     if out.empty:
         return out
 
     hist = _build_ats_history(step1_curr=step1_curr, step1_tape=step1_hist)
     if hist.empty:
         return out
+    hist["z_score"] = pd.to_numeric(hist["z_score"], errors="coerce")
+    hist["percentile"] = pd.to_numeric(hist["percentile"], errors="coerce")
+    hist = hist.sort_values(["ticker", "week"], kind="mergesort").copy()
+    hist["pct_peak_12"] = hist.groupby("ticker", sort=False)["percentile"].transform(
+        lambda s: s.rolling(12, min_periods=1).max()
+    )
+    hist["ats_pct_off_peak_12w"] = np.where(
+        np.isfinite(hist["pct_peak_12"])
+        & np.isfinite(hist["percentile"])
+        & (hist["pct_peak_12"] > 0),
+        1.0 - (hist["percentile"] / hist["pct_peak_12"]),
+        np.nan,
+    )
+    hist["ats_pct_off_peak_12w"] = pd.to_numeric(hist["ats_pct_off_peak_12w"], errors="coerce").clip(lower=0.0, upper=1.0)
 
     # Use anomaly week when present; fallback to signal_date for Step5 files that don't carry anomaly date.
     ats_ref_date = out["anomaly_week_end_date"].copy()
     if "signal_date" in out.columns:
         ats_ref_date = ats_ref_date.where(ats_ref_date.notna(), out["signal_date"])
 
-    # Current-week z on exact reference week where available.
+    # Current-week ATS features on exact reference week where available.
     left = pd.DataFrame({"ticker": out["ticker"], "ats_ref_date": ats_ref_date})
     left["_ix"] = np.arange(len(left))
-    right = hist.rename(columns={"week": "ats_ref_date", "z_score": "v6_ats_z_tmp"})
+    right = hist.rename(
+        columns={
+            "week": "ats_ref_date",
+            "z_score": "v6_ats_z_tmp",
+            "ats_pct_off_peak_12w": "v6_ats_pct_off_peak_12w_tmp",
+        }
+    )
+    right = right[["ticker", "ats_ref_date", "v6_ats_z_tmp", "v6_ats_pct_off_peak_12w_tmp"]]
     j = left.merge(right, on=["ticker", "ats_ref_date"], how="left")
     z_join = pd.to_numeric(j["v6_ats_z_tmp"], errors="coerce")
+    off_peak_join = pd.to_numeric(j["v6_ats_pct_off_peak_12w_tmp"], errors="coerce")
     out.loc[j["_ix"].values, "v6_ats_z"] = out.loc[j["_ix"].values, "v6_ats_z"].where(
         out.loc[j["_ix"].values, "v6_ats_z"].notna(), z_join.values
     )
+    out.loc[j["_ix"].values, "v6_ats_pct_off_peak_12w"] = out.loc[j["_ix"].values, "v6_ats_pct_off_peak_12w"].where(
+        out.loc[j["_ix"].values, "v6_ats_pct_off_peak_12w"].notna(), off_peak_join.values
+    )
 
-    # Fallback for missing z: latest <= anomaly week.
-    missing = out["v6_ats_z"].isna() & ats_ref_date.notna()
+    # Fallback for missing ATS values: latest <= anomaly week.
+    missing = (out["v6_ats_z"].isna() | out["v6_ats_pct_off_peak_12w"].isna()) & ats_ref_date.notna()
     if missing.any():
         fallback_rows = []
         for tkr, grp in out[missing].groupby("ticker", sort=False):
-            hh = hist[hist["ticker"].eq(tkr)][["week", "z_score"]].dropna().sort_values("week")
+            hh = hist[hist["ticker"].eq(tkr)][["week", "z_score", "ats_pct_off_peak_12w"]].sort_values("week")
             if hh.empty:
                 continue
             q = pd.DataFrame(
@@ -298,7 +468,14 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
         if fallback_rows:
             fb = pd.concat(fallback_rows, ignore_index=True)
             z_map = dict(zip(fb["signal_key"].astype(str), pd.to_numeric(fb["z_score"], errors="coerce")))
+            off_peak_map = dict(
+                zip(
+                    fb["signal_key"].astype(str),
+                    pd.to_numeric(fb["ats_pct_off_peak_12w"], errors="coerce"),
+                )
+            )
             out.loc[missing, "v6_ats_z"] = out.loc[missing, "signal_key"].astype(str).map(z_map)
+            out.loc[missing, "v6_ats_pct_off_peak_12w"] = out.loc[missing, "signal_key"].astype(str).map(off_peak_map)
 
     # Build 4w slope per ticker+week.
     hist = hist.dropna(subset=["z_score"]).copy()
@@ -338,7 +515,9 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
         except Exception:
             slope = np.nan
         slope_vals[i] = slope
-    out["v6_ats_z_slope_4w"] = slope_vals
+    # Keep upstream/annotated slope when already present; compute only as fallback.
+    prev_slope = pd.to_numeric(out["v6_ats_z_slope_4w"], errors="coerce")
+    out["v6_ats_z_slope_4w"] = prev_slope.where(prev_slope.notna(), slope_vals)
     return out
 
 
@@ -376,7 +555,7 @@ def _compute_price_features_for_ticker(g: pd.DataFrame) -> pd.DataFrame:
         axis=1,
     ).max(axis=1)
     atr14 = tr.rolling(14, min_periods=14).mean()
-    d["v6_atr14"] = (atr14 / close.replace(0.0, np.nan)) * 100.0
+    d["v6_atr14"] = atr14
 
     sma20 = close.rolling(20, min_periods=20).mean()
     sma200 = close.rolling(200, min_periods=200).mean()
@@ -538,7 +717,7 @@ def _eval_cond(val: float, op: str, threshold: float) -> bool:
 
 def _rule_match(rule: SystemRule, row: pd.Series) -> bool:
     lane = str(row.get("lane_norm", "")).upper().strip()
-    regime = str(row.get("entry_regime", "")).upper().strip()
+    regime = str(row.get("market_regime", "")).upper().strip()
     is_pb = bool(pd.to_numeric(row.get("is_peak_bull"), errors="coerce") == 1)
     if lane != rule.lane:
         return False
@@ -553,6 +732,56 @@ def _rule_match(rule: SystemRule, row: pd.Series) -> bool:
     return True
 
 
+def _short_rule_match(rule: ShortSystemRule, row: pd.Series) -> bool:
+    lane_raw = str(row.get("v6_lane_raw", "")).upper().strip()
+    regime = str(row.get("market_regime", "")).upper().strip()
+    if lane_raw != rule.lane:
+        return False
+    # Short elite suite is calibrated on BULL rows only.
+    if regime != "BULL":
+        return False
+    for col, op, thr in rule.conds:
+        v = _safe_num(row.get(col))
+        if not _eval_cond(v, op, thr):
+            return False
+    return True
+
+
+def _load_priority_overrides(path: Path) -> Dict[str, int]:
+    if not path.exists() or path.stat().st_size <= 0:
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out: Dict[str, int] = {}
+    if isinstance(payload, dict):
+        direct = payload.get("priority_overrides")
+        if isinstance(direct, dict):
+            for k, v in direct.items():
+                sid = str(k or "").strip().upper()
+                vv = pd.to_numeric(v, errors="coerce")
+                if sid and np.isfinite(vv):
+                    out[sid] = int(vv)
+        systems = payload.get("systems")
+        if isinstance(systems, list):
+            for row in systems:
+                if not isinstance(row, dict):
+                    continue
+                sid = str(row.get("system_id", "")).strip().upper()
+                vv = pd.to_numeric(row.get("new_priority"), errors="coerce")
+                if sid and np.isfinite(vv):
+                    out[sid] = int(vv)
+    return out
+
+
+def _priority_for(system_id: str, static_priority: int, overrides: Dict[str, int]) -> Tuple[int, str]:
+    sid = str(system_id or "").strip().upper()
+    if sid and sid in overrides:
+        return int(overrides[sid]), "dynamic_override"
+    return int(static_priority), "static"
+
+
 def _pick_primary_system(matched_ids: Sequence[str]) -> str:
     if not matched_ids:
         return ""
@@ -563,6 +792,19 @@ def _pick_primary_system(matched_ids: Sequence[str]) -> str:
         matched_ids,
         key=lambda s: (
             int(getattr(SYSTEM_BY_ID.get(s), "priority", 9999)),
+            int(pos.get(s, 9999)),
+        ),
+    )[0]
+
+
+def _pick_primary_short_system(matched_ids: Sequence[str]) -> str:
+    if not matched_ids:
+        return ""
+    pos = {sid: i for i, sid in enumerate(SHORT_SYSTEM_ORDER)}
+    return sorted(
+        matched_ids,
+        key=lambda s: (
+            int(getattr(SHORT_SYSTEM_BY_ID.get(s), "priority", 9999)),
             int(pos.get(s, 9999)),
         ),
     )[0]
@@ -582,7 +824,44 @@ def _build_block_reason(row: pd.Series, matched: Sequence[str], has_long: bool) 
     return "no_system_match"
 
 
-def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def _build_short_block_reason(row: pd.Series, matched: Sequence[str], has_short: bool) -> str:
+    if matched:
+        return ""
+    if not has_short:
+        return "not_short_candidate"
+    miss = []
+    for c in [
+        "v6_lane_raw",
+        "v6_compression_score",
+        "v6_ats_pct_off_peak_12w",
+        "v6_mom_5d",
+        "v6_ats_z",
+        "v6_tstat",
+        "v6_sma200_slope_20d",
+        "v6_sma50_dist",
+        "v6_sma50_vs_200",
+        "v6_sma20_dist",
+        "ret_20d",
+    ]:
+        v = row.get(c)
+        if c == "v6_lane_raw":
+            if str(v or "").strip() == "":
+                miss.append(c)
+            continue
+        if not np.isfinite(_safe_num(v)):
+            miss.append(c)
+    if miss:
+        return "missing_features:" + ",".join(miss)
+    regime = str(row.get("market_regime", "")).upper().strip()
+    if regime != "BULL":
+        return "short_regime_not_bull"
+    return "no_short_system_match"
+
+
+def _apply_systems(
+    df: pd.DataFrame, include_short_converted: bool = True, priority_overrides: Optional[Dict[str, int]] = None
+) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    p_overrides = priority_overrides or {}
     allowed_long_rows: List[Dict[str, Any]] = []
     allowed_short_rows: List[Dict[str, Any]] = []
     blocked_rows: List[Dict[str, Any]] = []
@@ -593,6 +872,7 @@ def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tu
         has_long = "LONG" in dset
         has_short = "SHORT" in dset
         matched = [rule.system_id for rule in SYSTEM_RULES if has_long and _rule_match(rule, r)]
+        short_matched = [rule.system_id for rule in SHORT_SYSTEM_RULES if has_short and _short_rule_match(rule, r)]
         converted = False
         converted_match = False
         if include_short_converted and (not has_long) and has_short:
@@ -601,19 +881,24 @@ def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tu
             converted_match = _rule_match(s2, r)
             converted = bool(converted_match)
         primary = _pick_primary_system(matched)
+        short_primary = _pick_primary_short_system(short_matched)
         block_reason = _build_block_reason(r, matched, has_long)
+        short_block_reason = _build_short_block_reason(r, short_matched, has_short)
 
         base = r.to_dict()
         base["v6_system_hits"] = ",".join(matched)
+        base["v6_short_system_hits"] = ",".join(short_matched)
         base["v6_version"] = "v6e_system10_18plus_shortconv"
 
         if primary:
             rule = SYSTEM_BY_ID[primary]
+            use_prio, prio_src = _priority_for(rule.system_id, int(rule.priority), p_overrides)
             row_out = dict(base)
             row_out["v6_system_id"] = rule.system_id
             row_out["v6_system_name"] = rule.system_name
             row_out["v6_system_scope"] = rule.scope
-            row_out["v6_priority"] = int(rule.priority)
+            row_out["v6_priority"] = int(use_prio)
+            row_out["v6_priority_source"] = prio_src
             row_out["v6_wr_prior"] = float(rule.wr_prior)
             row_out["v6_stop_loss_pct"] = float(rule.stop_loss_pct)
             row_out["v6_target_hold_bdays"] = 5
@@ -624,13 +909,18 @@ def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tu
             row_out["entry_signal"] = 1
             row_out["final_direction"] = "LONG"
             row_out["target_hold_bdays"] = 5
+            row_out["v6_avg_5d"] = np.nan
+            row_out["v6_max_win_5d"] = np.nan
+            row_out["v6_max_loss_5d"] = np.nan
             allowed_long_rows.append(row_out)
         elif converted:
+            use_prio, prio_src = _priority_for(SYSTEM2_CONVERTED_ID, int(SYSTEM2_CONVERTED_PRIORITY), p_overrides)
             row_out = dict(base)
             row_out["v6_system_id"] = SYSTEM2_CONVERTED_ID
             row_out["v6_system_name"] = "NEUT|B_LAT SHORT->LONG Macro+ATS"
             row_out["v6_system_scope"] = "NEUTRAL_SHORT_CONVERTED"
-            row_out["v6_priority"] = int(SYSTEM2_CONVERTED_PRIORITY)
+            row_out["v6_priority"] = int(use_prio)
+            row_out["v6_priority_source"] = prio_src
             row_out["v6_wr_prior"] = float(SYSTEM2_CONVERTED_WR)
             row_out["v6_stop_loss_pct"] = float(SYSTEM2_CONVERTED_STOP)
             row_out["v6_target_hold_bdays"] = 5
@@ -642,6 +932,9 @@ def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tu
             row_out["final_direction"] = "LONG"
             row_out["target_hold_bdays"] = 5
             row_out["v6_system_hits"] = "S2_SHORT_CONVERTED"
+            row_out["v6_avg_5d"] = np.nan
+            row_out["v6_max_win_5d"] = np.nan
+            row_out["v6_max_loss_5d"] = np.nan
             allowed_long_rows.append(row_out)
         else:
             if has_long:
@@ -652,29 +945,47 @@ def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tu
                 blocked_rows.append(row_blocked)
 
         if has_short and (not converted):
-            row_short = dict(base)
-            row_short["v6_system_id"] = SHORT_BASE_ID
-            row_short["v6_system_name"] = "Final SHORT pass-through"
-            row_short["v6_system_scope"] = "SHORT_BASE"
-            row_short["v6_priority"] = 900
-            row_short["v6_wr_prior"] = np.nan
-            row_short["v6_stop_loss_pct"] = np.nan
-            row_short["v6_target_hold_bdays"] = pd.to_numeric(row_short.get("target_hold_bdays"), errors="coerce")
-            row_short["v6_gate_pass"] = 1
-            row_short["v6_gate_reason"] = "short_pass_through"
-            row_short["v6_direction"] = "SHORT"
-            row_short["entry_direction"] = "SHORT"
-            row_short["entry_signal"] = 1
-            row_short["final_direction"] = "SHORT"
-            allowed_short_rows.append(row_short)
+            if short_primary:
+                srule = SHORT_SYSTEM_BY_ID[short_primary]
+                use_prio, prio_src = _priority_for(srule.system_id, int(srule.priority), p_overrides)
+                row_short = dict(base)
+                row_short["v6_system_id"] = srule.system_id
+                row_short["v6_system_name"] = srule.system_name
+                row_short["v6_system_scope"] = "BULL"
+                row_short["v6_priority"] = int(use_prio)
+                row_short["v6_priority_source"] = prio_src
+                row_short["v6_wr_prior"] = float(srule.wr_prior)
+                row_short["v6_stop_loss_pct"] = float(srule.stop_loss_pct)
+                row_short["v6_target_hold_bdays"] = 5
+                row_short["v6_gate_pass"] = 1
+                row_short["v6_gate_reason"] = "matched_short_system"
+                row_short["v6_direction"] = "SHORT"
+                row_short["entry_direction"] = "SHORT"
+                row_short["entry_signal"] = 1
+                row_short["final_direction"] = "SHORT"
+                row_short["short_allowed"] = 1
+                row_short["target_hold_bdays"] = 5
+                row_short["v6_avg_5d"] = float(srule.avg_5d)
+                row_short["v6_max_win_5d"] = float(srule.max_win_5d)
+                row_short["v6_max_loss_5d"] = float(srule.max_loss_5d)
+                allowed_short_rows.append(row_short)
+            else:
+                row_short_blocked = dict(base)
+                row_short_blocked["v6_gate_pass"] = 0
+                row_short_blocked["v6_gate_reason"] = short_block_reason
+                row_short_blocked["v6_direction"] = "SHORT"
+                blocked_rows.append(row_short_blocked)
 
         dec = dict(base)
         dec["v6_matched_systems"] = ",".join(matched)
+        dec["v6_short_matched_systems"] = ",".join(short_matched)
         dec["v6_primary_system"] = primary
+        dec["v6_primary_short_system"] = short_primary
         dec["v6_short_converted"] = int(converted)
         dec["v6_has_long_base"] = int(has_long)
         dec["v6_has_short_base"] = int(has_short)
         dec["v6_block_reason"] = block_reason
+        dec["v6_short_block_reason"] = short_block_reason
         decision_rows.append(dec)
 
     allowed_long = pd.DataFrame(allowed_long_rows)
@@ -682,8 +993,19 @@ def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tu
     blocked = pd.DataFrame(blocked_rows)
     decisions = pd.DataFrame(decision_rows)
 
-    combined = pd.concat([allowed_long, allowed_short], ignore_index=True) if (not allowed_long.empty or not allowed_short.empty) else pd.DataFrame()
+    if not allowed_long.empty or not allowed_short.empty:
+        combined = pd.concat([allowed_long, allowed_short], ignore_index=True)
+    else:
+        # Keep schema when no systems match, so downstream Step7 can still read
+        # a valid Step5-like CSV without crashing on missing headers.
+        combined = df.iloc[0:0].copy()
+        for c in SYSTEM_COLS + ["v6_avg_5d", "v6_max_win_5d", "v6_max_loss_5d", "v6_short_system_hits"]:
+            if c not in combined.columns:
+                combined[c] = np.nan
+        if "v6_version" in combined.columns:
+            combined["v6_version"] = combined["v6_version"].astype(object)
     if not combined.empty:
+        combined = combined.copy()
         # Defensive defaults so unexpected sparse inputs never crash sort.
         if "ticker" not in combined.columns:
             combined["ticker"] = ""
@@ -706,7 +1028,7 @@ def _apply_systems(df: pd.DataFrame, include_short_converted: bool = True) -> Tu
             ascending=[True, True, False, False, True],
             kind="mergesort",
         ).reset_index(drop=True)
-    return combined, allowed_long, allowed_short, blocked
+    return combined, allowed_long, allowed_short, blocked, decisions
 
 
 def parse_args() -> argparse.Namespace:
@@ -715,15 +1037,26 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--output-combined", default="", type=str, help="Output combined V6 file.")
     ap.add_argument("--output-long", default="", type=str, help="Output LONG V6 file.")
     ap.add_argument("--output-short", default="", type=str, help="Output SHORT V6 file.")
-    ap.add_argument("--output-blocked", default="", type=str, help="Output blocked LONG candidates file.")
+    ap.add_argument("--output-blocked", default="", type=str, help="Output blocked candidates file.")
     ap.add_argument("--output-decisions", default="", type=str, help="Optional output decision log CSV.")
     ap.add_argument("--output-summary", default="", type=str, help="Optional summary JSON path.")
+    ap.add_argument(
+        "--no-aux-outputs",
+        action="store_true",
+        help="Write only --output-combined (skip long/short/blocked/decisions/summary sidecar outputs).",
+    )
     ap.add_argument("--step1-csv", default="", type=str, help="Optional Step1 candidates CSV for current run/tier.")
     ap.add_argument(
         "--step01-history",
         default="",
         type=str,
-        help="Optional Step01 candidates/history parquet or csv for ATS z slope (default: HoneyDew/data/tape/step01_candidates.parquet).",
+        help="Optional Step01 history parquet or csv for ATS features (default: HoneyDew/data/tape/step01_history.parquet).",
+    )
+    ap.add_argument(
+        "--priority-override-json",
+        default="",
+        type=str,
+        help="Optional JSON file with dynamic v6 priority overrides.",
     )
     ap.add_argument("--no-short-convert", action="store_true", help="Disable S2 short-to-long conversion.")
     ap.add_argument("--verbose", action="store_true")
@@ -743,14 +1076,20 @@ def main() -> int:
         return 0
 
     step1_csv = Path(args.step1_csv).expanduser().resolve() if str(args.step1_csv).strip() else None
-    step1_hist = Path(args.step01_history).expanduser().resolve() if str(args.step01_history).strip() else (ROOT_DIR / "HoneyDew/data/tape/step01_candidates.parquet")
+    step1_hist = Path(args.step01_history).expanduser().resolve() if str(args.step01_history).strip() else (ROOT_DIR / "HoneyDew/data/tape/step01_history.parquet")
 
     s1_curr = _load_step1_like(step1_csv)
     s1_hist = _load_step1_like(step1_hist)
     work = _attach_ats_features(df, step1_curr=s1_curr, step1_hist=s1_hist)
     work = _attach_price_features(work)
+    priority_override_path = Path(args.priority_override_json).expanduser().resolve() if str(args.priority_override_json).strip() else None
+    priority_overrides = _load_priority_overrides(priority_override_path) if priority_override_path is not None else {}
 
-    combined, allowed_long, allowed_short, blocked = _apply_systems(work, include_short_converted=(not bool(args.no_short_convert)))
+    combined, allowed_long, allowed_short, blocked, decisions = _apply_systems(
+        work,
+        include_short_converted=(not bool(args.no_short_convert)),
+        priority_overrides=priority_overrides,
+    )
 
     out_combined = Path(args.output_combined).expanduser().resolve() if str(args.output_combined).strip() else _default_output(inp, "_v6e")
     out_long = Path(args.output_long).expanduser().resolve() if str(args.output_long).strip() else _default_output(inp, "_v6e_long")
@@ -759,22 +1098,29 @@ def main() -> int:
     out_decisions = Path(args.output_decisions).expanduser().resolve() if str(args.output_decisions).strip() else _default_output(inp, "_v6e_decisions")
     out_summary = Path(args.output_summary).expanduser().resolve() if str(args.output_summary).strip() else (inp.parent / f"{inp.stem}_v6e_summary.json")
 
-    for p in [out_combined, out_long, out_short, out_blocked, out_decisions, out_summary]:
-        p.parent.mkdir(parents=True, exist_ok=True)
+    out_combined.parent.mkdir(parents=True, exist_ok=True)
+    if not bool(args.no_aux_outputs):
+        for p in [out_long, out_short, out_blocked, out_decisions, out_summary]:
+            p.parent.mkdir(parents=True, exist_ok=True)
 
     combined.to_csv(out_combined, index=False)
-    allowed_long.to_csv(out_long, index=False)
-    allowed_short.to_csv(out_short, index=False)
-    blocked.to_csv(out_blocked, index=False)
-    work.to_csv(out_decisions, index=False)
+    if not bool(args.no_aux_outputs):
+        allowed_long.to_csv(out_long, index=False)
+        allowed_short.to_csv(out_short, index=False)
+        blocked.to_csv(out_blocked, index=False)
+        decisions.to_csv(out_decisions, index=False)
 
     summary = {
         "input_rows": int(len(df)),
         "combined_rows": int(len(combined)),
         "allowed_long_rows": int(len(allowed_long)),
         "allowed_short_rows": int(len(allowed_short)),
-        "blocked_long_rows": int(len(blocked)),
+        "blocked_rows": int(len(blocked)),
+        "blocked_long_rows": int((blocked.get("v6_direction", pd.Series(dtype=str)).astype(str).str.upper() == "LONG").sum()) if not blocked.empty else 0,
+        "blocked_short_rows": int((blocked.get("v6_direction", pd.Series(dtype=str)).astype(str).str.upper() == "SHORT").sum()) if not blocked.empty else 0,
         "short_converted_rows": int((allowed_long.get("v6_system_id", pd.Series(dtype=str)) == SYSTEM2_CONVERTED_ID).sum()) if not allowed_long.empty else 0,
+        "priority_overrides_loaded": int(len(priority_overrides)),
+        "priority_override_json": str(priority_override_path) if priority_override_path is not None else "",
         "systems_breakdown": (
             combined.get("v6_system_id", pd.Series(dtype=str)).astype(str).value_counts().to_dict() if not combined.empty else {}
         ),
@@ -786,10 +1132,13 @@ def main() -> int:
             "decisions": str(out_decisions),
         },
     }
-    out_summary.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    if not bool(args.no_aux_outputs):
+        out_summary.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     print(f"[v6e-gate] input={len(df)} combined={len(combined)} long={len(allowed_long)} short={len(allowed_short)} blocked={len(blocked)}")
     print(f"[v6e-gate] outputs: {out_combined}")
+    if bool(args.no_aux_outputs):
+        print("[v6e-gate] aux outputs disabled (--no-aux-outputs).")
     if args.verbose:
         print(f"[v6e-gate] systems: {summary['systems_breakdown']}")
     return 0

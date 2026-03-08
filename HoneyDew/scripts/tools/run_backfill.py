@@ -499,6 +499,12 @@ def main():
         help="Disable S2 short-to-long conversion in V6 gate.",
     )
     parser.add_argument(
+        "--v6-priority-override-json",
+        type=str,
+        default="",
+        help="Optional JSON file with v6 dynamic priority overrides.",
+    )
+    parser.add_argument(
         "--skip-step7",
         action="store_true",
         help="Skip Step7 allocator during backfill day loop.",
@@ -981,6 +987,8 @@ def main():
                 args_v6 += ["--step01-history", str(step01_hist_path)]
             if bool(args.v6_no_short_convert):
                 args_v6.append("--no-short-convert")
+            if str(args.v6_priority_override_json).strip():
+                args_v6 += ["--priority-override-json", str(args.v6_priority_override_json).strip()]
             if not run_step("step5_v6e_system10_gate.py", args_v6, show_step_output=args.show_step_output):
                 print("Failed at Step 5 V6 gate")
                 continue

@@ -52,9 +52,19 @@ RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
 RUN_STEP4_INTRADAY="${RUN_STEP4_INTRADAY:-0}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
+RUN_STEP5_V6_AUX_OUTPUTS="${RUN_STEP5_V6_AUX_OUTPUTS:-0}"   # 0=minimal (combined only), 1=write v6 sidecar files
 STEP5_V6_NO_SHORT_CONVERT="${STEP5_V6_NO_SHORT_CONVERT:-0}"
+RUN_STEP5_V6_DYNAMIC_PRIORITY="${RUN_STEP5_V6_DYNAMIC_PRIORITY:-1}"
+STEP5_V6_PRIORITY_JSON="${STEP5_V6_PRIORITY_JSON:-$ROOT_DIR/config/v6_dynamic_priority.json}"
+STEP5_V6_PRIORITY_LOOKBACK_DAYS="${STEP5_V6_PRIORITY_LOOKBACK_DAYS:-35}"
+STEP5_V6_PRIORITY_HALFLIFE_DAYS="${STEP5_V6_PRIORITY_HALFLIFE_DAYS:-20}"
+STEP5_V6_PRIORITY_GAMMA="${STEP5_V6_PRIORITY_GAMMA:-0.75}"
+STEP5_V6_PRIORITY_K="${STEP5_V6_PRIORITY_K:-30}"
+STEP5_V6_PRIORITY_MAX_SHIFT="${STEP5_V6_PRIORITY_MAX_SHIFT:-2}"
+STEP5_V6_PRIORITY_MIN_NEFF="${STEP5_V6_PRIORITY_MIN_NEFF:-8}"
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
-RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-0}"
+RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-1}"
+RUN_CORE_MINIMAL_OUTPUTS="${RUN_CORE_MINIMAL_OUTPUTS:-1}"    # 1=keep only step4 + step5 v6 + step7 orders in core out-dir
 ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"
 STEP97_WRITE_RAW="${STEP97_WRITE_RAW:-0}"  # 0=disable market_data/raw/options writes
 RUN_ARCHIVE="${RUN_ARCHIVE:-0}"   # 1=archive outputs -> parquet after run
@@ -77,13 +87,58 @@ STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT="${STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT:-0.14}"
 STEP114_CONFIG_FILE="${STEP114_CONFIG_FILE:-$ROOT_DIR/config/step114_strategy_v1.json}"
 STEP7_CORE_LIVE_ROOT="${STEP7_CORE_LIVE_ROOT:-$ROOT_DIR/data/live/step7_core}"
 STEP7_DISABLE_CAPS="${STEP7_DISABLE_CAPS:-1}"  # 1=disable Step7 policy/portfolio caps (slippage cap stays ON)
+STEP7_WRITE_TRADE_SHEET="${STEP7_WRITE_TRADE_SHEET:-1}"      # 1=write trade sheet (pre-slippage visibility)
+STEP5B_CACHE_DIR="${STEP5B_CACHE_DIR:-$ROOT_DIR/data/cache/metadata/av_overview}"
+STEP5B_MAX_CACHE_AGE_DAYS="${STEP5B_MAX_CACHE_AGE_DAYS:-7}"
+STEP5B_ENABLE_YAHOO_FALLBACK="${STEP5B_ENABLE_YAHOO_FALLBACK:-0}"
+STEP5B_PAUSE_SEC="${STEP5B_PAUSE_SEC:-0.0}"
+STEP_TIMINGS_LOG="${STEP_TIMINGS_LOG:-$ROOT_DIR/logs/step_timings.log}"
 
 # Ensure basic structure
-mkdir -p "$CORE_OUT_DIR" "$TAPE_DIR"
+mkdir -p "$CORE_OUT_DIR" "$TAPE_DIR" "$(dirname "$STEP_TIMINGS_LOG")"
 
 fail_run() {
   echo "[run_all] ERROR: $*" >&2
   exit 1
+}
+
+log_step_timing() {
+  local step="$1"
+  local duration_sec="$2"
+  local rc="$3"
+  printf '%s\trun_id=%s_%s\tblock=core\tstep=%s\tduration_sec=%s\trc=%s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" \
+    "$RUN_DATE" \
+    "$RUN_HHMM" \
+    "$step" \
+    "$duration_sec" \
+    "$rc" >> "$STEP_TIMINGS_LOG"
+}
+
+run_and_log_step() {
+  local step="$1"
+  shift
+  local start_ts end_ts rc duration_sec
+  start_ts="$(date +%s)"
+  set +e
+  "$@"
+  rc=$?
+  set -e
+  end_ts="$(date +%s)"
+  duration_sec=$((end_ts - start_ts))
+  log_step_timing "$step" "$duration_sec" "$rc"
+  return "$rc"
+}
+
+wait_for_jobs() {
+  local rc=0
+  local pid
+  for pid in "$@"; do
+    if ! wait "$pid"; then
+      rc=1
+    fi
+  done
+  return "$rc"
 }
 
 require_file() {
@@ -145,9 +200,82 @@ run_step5_v6_gate() {
   if [ "$STEP5_V6_NO_SHORT_CONVERT" = "1" ]; then
     gate_cmd+=(--no-short-convert)
   fi
+  if [ "$RUN_STEP5_V6_DYNAMIC_PRIORITY" = "1" ] && [ -n "${STEP5_V6_PRIORITY_JSON:-}" ]; then
+    gate_cmd+=(--priority-override-json "$STEP5_V6_PRIORITY_JSON")
+  fi
+  if [ "$RUN_STEP5_V6_AUX_OUTPUTS" != "1" ]; then
+    gate_cmd+=(--no-aux-outputs)
+  fi
 
   "${gate_cmd[@]}" >&2 || fail_run "Step5 V6 gate failed for $input_csv"
   echo "$output_csv"
+}
+
+update_v6_dynamic_priorities() {
+  if [ "$RUN_STEP5_V6_DYNAMIC_PRIORITY" != "1" ]; then
+    return 0
+  fi
+  local upd_script="$ROOT_DIR/scripts/tools/update_v6_dynamic_priorities.py"
+  local exits_csv="$STEP7_CORE_LIVE_ROOT/ledger/exits.csv"
+  if [ ! -f "$upd_script" ]; then
+    echo "[run_all] WARN: dynamic priority updater missing: $upd_script"
+    return 0
+  fi
+  if ! "$PY" "$upd_script" \
+    --exits-csv "$exits_csv" \
+    --out-json "$STEP5_V6_PRIORITY_JSON" \
+    --asof-date "$RUN_DATE" \
+    --lookback-days "$STEP5_V6_PRIORITY_LOOKBACK_DAYS" \
+    --half-life-days "$STEP5_V6_PRIORITY_HALFLIFE_DAYS" \
+    --gamma "$STEP5_V6_PRIORITY_GAMMA" \
+    --k "$STEP5_V6_PRIORITY_K" \
+    --max-rank-shift "$STEP5_V6_PRIORITY_MAX_SHIFT" \
+    --min-n-eff "$STEP5_V6_PRIORITY_MIN_NEFF"; then
+    echo "[run_all] WARN: dynamic v6 priority update failed; continuing with static priorities."
+  fi
+}
+
+prune_core_outputs_minimal() {
+  # Keep a compact production-facing set under data/outputs/core:
+  # - latest Step4 regime file (intraday uses it)
+  # - latest Step5 V6 signals for T1/T2
+  # - today's Step7 orders for T1/T2
+  # Everything else is transient/intermediate and already persisted to tape.
+  local keep=()
+  local f=""
+  f="$(latest_file "$CORE_OUT_DIR" "step4_market_regime_*.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  f="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1_v6e.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  f="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2_v6e.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  f="$(latest_file "$CORE_OUT_DIR" "step7_orders_${RUN_DATE}_T1.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  f="$(latest_file "$CORE_OUT_DIR" "step7_orders_${RUN_DATE}_T2.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  if [ "$STEP7_WRITE_TRADE_SHEET" = "1" ]; then
+    f="$(latest_file "$CORE_OUT_DIR" "step7_trade_sheet_${RUN_DATE}_T1.csv")"
+    [ -n "$f" ] && keep+=("$f")
+    f="$(latest_file "$CORE_OUT_DIR" "step7_trade_sheet_${RUN_DATE}_T2.csv")"
+    [ -n "$f" ] && keep+=("$f")
+  fi
+
+  if [ "${#keep[@]}" -eq 0 ]; then
+    return 0
+  fi
+
+  while IFS= read -r path; do
+    local keep_it=0
+    for k in "${keep[@]}"; do
+      if [ "$path" = "$k" ]; then
+        keep_it=1
+        break
+      fi
+    done
+    if [ "$keep_it" -eq 0 ]; then
+      rm -f "$path"
+    fi
+  done < <(find "$CORE_OUT_DIR" -maxdepth 1 -type f)
 }
 
 finalize_archive() {
@@ -288,8 +416,8 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     # ATS is now ingested by market_data orchestrator at 21:00 into Postgres.
     echo "[run_all] ATS sync is external (21:00 job). Step1 will read ATS from Postgres."
 
-    # Step 1: ATS Anomaly (T1)
-    "$PY" "$ROOT_DIR/scripts/step1_ats_anomaly.py" \
+    STEP1_PIDS=()
+    run_and_log_step core_step01_t1 "$PY" "$ROOT_DIR/scripts/step1_ats_anomaly.py" \
       --ats-dir "$ATS_DIR" \
       --out-dir "$CORE_OUT_DIR" \
       --tier-mode T1 \
@@ -309,13 +437,9 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       --min-insti-score 0.0 \
       --quiet-pct-threshold 0.583 \
       --quiet-pct-strict-threshold 0.417 \
-      --verbose
-    STEP1_T1="$(latest_file "$CORE_OUT_DIR" "step1_candidates_*_T1.csv")"
-    record_tape "step01_candidates_T1" "$STEP1_T1" "$RUN_DATE"
-    record_tape "step01_history_T1" "$CORE_OUT_DIR/step1_weekly_agg_history_T1.csv" "$RUN_DATE"
-
-    # Step 1: ATS Anomaly (T2)
-    "$PY" "$ROOT_DIR/scripts/step1_ats_anomaly.py" \
+      --verbose &
+    STEP1_PIDS+=($!)
+    run_and_log_step core_step01_t2 "$PY" "$ROOT_DIR/scripts/step1_ats_anomaly.py" \
       --ats-dir "$ATS_DIR" \
       --out-dir "$CORE_OUT_DIR" \
       --tier-mode T2 \
@@ -335,14 +459,20 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       --min-insti-score 0.0 \
       --quiet-pct-threshold 0.583 \
       --quiet-pct-strict-threshold 0.417 \
-      --verbose
+      --verbose &
+    STEP1_PIDS+=($!)
+    wait_for_jobs "${STEP1_PIDS[@]}" || fail_run "Step1 ATS anomaly failed"
+    STEP1_T1="$(latest_file "$CORE_OUT_DIR" "step1_candidates_*_T1.csv")"
+    record_tape "step01_candidates_T1" "$STEP1_T1" "$RUN_DATE"
+    record_tape "step01_history_T1" "$CORE_OUT_DIR/step1_weekly_agg_history_T1.csv" "$RUN_DATE"
     STEP1_T2="$(latest_file "$CORE_OUT_DIR" "step1_candidates_*_T2.csv")"
     record_tape "step01_candidates_T2" "$STEP1_T2" "$RUN_DATE"
     record_tape "step01_history_T2" "$CORE_OUT_DIR/step1_weekly_agg_history_T2.csv" "$RUN_DATE"
 
-    # Step 2: Liquidity (serial by design; API fetch inside each script remains parallel via --workers)
+    # Step 2: Liquidity
+    STEP2_PIDS=()
     if [ -f "${STEP1_T1:-}" ]; then
-      "$PY" "$ROOT_DIR/scripts/step2_liquidity_vol.py" \
+      run_and_log_step core_step02_t1 "$PY" "$ROOT_DIR/scripts/step2_liquidity_vol.py" \
         --in-csv "$STEP1_T1" \
         --out-dir "$CORE_OUT_DIR" \
         --source alphavantage \
@@ -357,12 +487,11 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --max-atr-pct 0.08 \
         --min-vol-persist 0.50 \
         --min-capability 0.25 \
-        --verbose
-      STEP2_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T1.csv")"
-      record_tape "step02_T1" "$STEP2_T1_LATEST" "$RUN_DATE"
+        --verbose &
+      STEP2_PIDS+=($!)
     fi
     if [ -f "${STEP1_T2:-}" ]; then
-      "$PY" "$ROOT_DIR/scripts/step2_liquidity_vol.py" \
+      run_and_log_step core_step02_t2 "$PY" "$ROOT_DIR/scripts/step2_liquidity_vol.py" \
         --in-csv "$STEP1_T2" \
         --out-dir "$CORE_OUT_DIR" \
         --source alphavantage \
@@ -377,16 +506,23 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --max-atr-pct 0.085 \
         --min-vol-persist 0.55 \
         --min-capability 0.25 \
-        --verbose
-      STEP2_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T2.csv")"
-      record_tape "step02_T2" "$STEP2_T2_LATEST" "$RUN_DATE"
+        --verbose &
+      STEP2_PIDS+=($!)
     fi
+    if [ "${#STEP2_PIDS[@]}" -gt 0 ]; then
+      wait_for_jobs "${STEP2_PIDS[@]}" || fail_run "Step2 liquidity failed"
+    fi
+    STEP2_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T1.csv")"
+    record_tape "step02_T1" "$STEP2_T1_LATEST" "$RUN_DATE"
+    STEP2_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T2.csv")"
+    record_tape "step02_T2" "$STEP2_T2_LATEST" "$RUN_DATE"
 
     # Step 3: VWAP
     STEP2_T1="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T1.csv")"
     STEP2_T2="$(latest_file "$CORE_OUT_DIR" "step2_tradable_*_T2.csv")"
+    STEP3_PIDS=()
     if [ -n "$STEP2_T1" ]; then
-      "$PY" "$ROOT_DIR/scripts/step3_vwap_behavior.py" \
+      run_and_log_step core_step03_t1 "$PY" "$ROOT_DIR/scripts/step3_vwap_behavior.py" \
         --in-csv "$STEP2_T1" \
         --out-dir "$CORE_OUT_DIR" \
         --source alphavantage \
@@ -401,12 +537,11 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --workers 5 \
         --anchor latest \
         --show-top 25 \
-        --verbose
-      STEP3_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T1.csv")"
-      record_tape "step03_T1" "$STEP3_T1_LATEST" "$RUN_DATE"
+        --verbose &
+      STEP3_PIDS+=($!)
     fi
     if [ -n "$STEP2_T2" ]; then
-      "$PY" "$ROOT_DIR/scripts/step3_vwap_behavior.py" \
+      run_and_log_step core_step03_t2 "$PY" "$ROOT_DIR/scripts/step3_vwap_behavior.py" \
         --in-csv "$STEP2_T2" \
         --out-dir "$CORE_OUT_DIR" \
         --source alphavantage \
@@ -421,13 +556,19 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --workers 5 \
         --anchor latest \
         --show-top 25 \
-        --verbose
-      STEP3_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T2.csv")"
-      record_tape "step03_T2" "$STEP3_T2_LATEST" "$RUN_DATE"
+        --verbose &
+      STEP3_PIDS+=($!)
     fi
+    if [ "${#STEP3_PIDS[@]}" -gt 0 ]; then
+      wait_for_jobs "${STEP3_PIDS[@]}" || fail_run "Step3 VWAP failed"
+    fi
+    STEP3_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T1.csv")"
+    record_tape "step03_T1" "$STEP3_T1_LATEST" "$RUN_DATE"
+    STEP3_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T2.csv")"
+    record_tape "step03_T2" "$STEP3_T2_LATEST" "$RUN_DATE"
 
     # Step 4: Regime
-    "$PY" "$ROOT_DIR/scripts/step4_market_regime.py" \
+    run_and_log_step core_step04 "$PY" "$ROOT_DIR/scripts/step4_market_regime.py" \
       --out-dir "$CORE_OUT_DIR" \
       --source alphavantage \
       --cache-dir "$ROOT_DIR/data/raw/market_raw" \
@@ -444,8 +585,9 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     STEP5_T2_LATEST=""
     STEP5_V6_T1=""
     STEP5_V6_T2=""
+    STEP5_PIDS=()
     if [ -n "$STEP3_T1" ]; then
-      "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
+      run_and_log_step core_step05_t1 "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
         --in-csv "$STEP3_T1" \
         --step1-csv "$STEP1_T1" \
         --step4-csv "$STEP4_LATEST" \
@@ -497,17 +639,11 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --workers "${QM_WORKERS}" \
         --skip-5b \
         --show-top 50 \
-        --verbose
-      STEP5_RAN=1
-      STEP5_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
-      record_tape "step05_T1" "$STEP5_T1_LATEST" "$RUN_DATE"
-      if [ -n "$STEP5_T1_LATEST" ] && [ -f "$STEP5_T1_LATEST" ]; then
-        STEP5_V6_T1="$(run_step5_v6_gate "$STEP5_T1_LATEST" "$STEP1_T1" "$TAPE_DIR/step01_candidates_T1.parquet" "${STEP5_T1_LATEST%.csv}_v6e.csv")"
-        record_tape "step05_v6_T1" "$STEP5_V6_T1" "$RUN_DATE"
-      fi
+        --verbose &
+      STEP5_PIDS+=($!)
     fi
     if [ -n "$STEP3_T2" ]; then
-      "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
+      run_and_log_step core_step05_t2 "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
         --in-csv "$STEP3_T2" \
         --step1-csv "$STEP1_T2" \
         --step4-csv "$STEP4_LATEST" \
@@ -559,14 +695,25 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --workers "${QM_WORKERS}" \
         --skip-5b \
         --show-top 50 \
-        --verbose
+        --verbose &
+      STEP5_PIDS+=($!)
+    fi
+    if [ "${#STEP5_PIDS[@]}" -gt 0 ]; then
+      wait_for_jobs "${STEP5_PIDS[@]}" || fail_run "Step5 entry trigger failed"
       STEP5_RAN=1
-      STEP5_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
-      record_tape "step05_T2" "$STEP5_T2_LATEST" "$RUN_DATE"
-      if [ -n "$STEP5_T2_LATEST" ] && [ -f "$STEP5_T2_LATEST" ]; then
-        STEP5_V6_T2="$(run_step5_v6_gate "$STEP5_T2_LATEST" "$STEP1_T2" "$TAPE_DIR/step01_candidates_T2.parquet" "${STEP5_T2_LATEST%.csv}_v6e.csv")"
-        record_tape "step05_v6_T2" "$STEP5_V6_T2" "$RUN_DATE"
-      fi
+    fi
+    update_v6_dynamic_priorities
+    STEP5_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
+    record_tape "step05_T1" "$STEP5_T1_LATEST" "$RUN_DATE"
+    if [ -n "$STEP5_T1_LATEST" ] && [ -f "$STEP5_T1_LATEST" ]; then
+      STEP5_V6_T1="$(run_step5_v6_gate "$STEP5_T1_LATEST" "$STEP1_T1" "$TAPE_DIR/step01_history.parquet" "${STEP5_T1_LATEST%.csv}_v6e.csv")"
+      record_tape "step05_v6_T1" "$STEP5_V6_T1" "$RUN_DATE"
+    fi
+    STEP5_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
+    record_tape "step05_T2" "$STEP5_T2_LATEST" "$RUN_DATE"
+    if [ -n "$STEP5_T2_LATEST" ] && [ -f "$STEP5_T2_LATEST" ]; then
+      STEP5_V6_T2="$(run_step5_v6_gate "$STEP5_T2_LATEST" "$STEP1_T2" "$TAPE_DIR/step01_history.parquet" "${STEP5_T2_LATEST%.csv}_v6e.csv")"
+      record_tape "step05_v6_T2" "$STEP5_V6_T2" "$RUN_DATE"
     fi
 
     # Step 5b: Enrichment (single orchestrator-managed run).
@@ -574,10 +721,15 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     if [ "$RUN_STEP5B" = "1" ]; then
       if [ "$STEP5_RAN" = "1" ]; then
         if [ -f "$STEP5_UNIVERSE_LOG_PATH" ]; then
-          "$PY" "$ROOT_DIR/scripts/step5b_enrich_universe.py" \
+          run_and_log_step core_step05b_enrich env \
+            QM_STEP5B_ENABLE_YAHOO_FALLBACK="$STEP5B_ENABLE_YAHOO_FALLBACK" \
+            "$PY" "$ROOT_DIR/scripts/step5b_enrich_universe.py" \
             --in-parquet "$STEP5_UNIVERSE_LOG_PATH" \
             --out-parquet "$STEP5B_HISTORY_PATH" \
             --asof-date "$RUN_DATE" \
+            --cache-dir "$STEP5B_CACHE_DIR" \
+            --max-cache-age-days "$STEP5B_MAX_CACHE_AGE_DAYS" \
+            --pause-sec "$STEP5B_PAUSE_SEC" \
             --workers "${QM_WORKERS}" \
             --verbose
         else
@@ -624,8 +776,9 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       if [ -n "${STEP5_V6_T2:-}" ] && [ -f "$STEP5_V6_T2" ]; then
         STEP5_T2="$STEP5_V6_T2"
       fi
+      STEP6_PIDS=()
       if [ -n "$STEP5_T1" ]; then
-        "$PY" "$ROOT_DIR/scripts/step6_risk_invalidation.py" \
+        run_and_log_step core_step06_t1 "$PY" "$ROOT_DIR/scripts/step6_risk_invalidation.py" \
           --in-csv "$STEP5_T1" \
           --out-dir "$CORE_OUT_DIR" \
           --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
@@ -646,10 +799,11 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --allow-short 1 \
           --allow-latent 1 \
           --allow-breakout 1 \
-          --verbose
+          --verbose &
+        STEP6_PIDS+=($!)
       fi
       if [ -n "$STEP5_T2" ]; then
-        "$PY" "$ROOT_DIR/scripts/step6_risk_invalidation.py" \
+        run_and_log_step core_step06_t2 "$PY" "$ROOT_DIR/scripts/step6_risk_invalidation.py" \
           --in-csv "$STEP5_T2" \
           --out-dir "$CORE_OUT_DIR" \
           --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
@@ -670,7 +824,11 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --allow-short 1 \
           --allow-latent 1 \
           --allow-breakout 1 \
-          --verbose
+          --verbose &
+        STEP6_PIDS+=($!)
+      fi
+      if [ "${#STEP6_PIDS[@]}" -gt 0 ]; then
+        wait_for_jobs "${STEP6_PIDS[@]}" || fail_run "Step6 risk invalidation failed"
       fi
     fi
 
@@ -688,8 +846,12 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       if [ "$STEP7_DISABLE_CAPS" = "1" ]; then
         STEP7_ALLOC_EXTRA_ARGS+=(--disable-policy-gates --disable-portfolio-risk-cap)
       fi
+      if [ "$STEP7_WRITE_TRADE_SHEET" != "1" ]; then
+        STEP7_ALLOC_EXTRA_ARGS+=(--no-trade-sheet-output)
+      fi
+      STEP7_PIDS=()
       if [ -n "$STEP5_T1" ]; then
-        "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
+        run_and_log_step core_step07_t1 "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
           --in-csv "$STEP5_T1" \
           --out-dir "$CORE_OUT_DIR" \
           --equity 50000 \
@@ -700,10 +862,11 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
           "${STEP7_ALLOC_EXTRA_ARGS[@]}" \
-          --verbose
+          --verbose &
+        STEP7_PIDS+=($!)
       fi
       if [ -n "$STEP5_T2" ]; then
-        "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
+        run_and_log_step core_step07_t2 "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
           --in-csv "$STEP5_T2" \
           --out-dir "$CORE_OUT_DIR" \
           --equity 50000 \
@@ -714,15 +877,23 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
           "${STEP7_ALLOC_EXTRA_ARGS[@]}" \
-          --verbose
+          --verbose &
+        STEP7_PIDS+=($!)
+      fi
+      if [ "${#STEP7_PIDS[@]}" -gt 0 ]; then
+        wait_for_jobs "${STEP7_PIDS[@]}" || fail_run "Step7 allocator failed"
       fi
 
       if [ "$RUN_STEP7_CORE_EMAIL" = "1" ]; then
-        "$PY" "$ROOT_DIR/../utilities/generate_honeydew_core_orders_report.py" \
+        run_and_log_step core_step07_email "$PY" "$ROOT_DIR/../utilities/generate_honeydew_core_orders_report.py" \
           --out-dir "$CORE_OUT_DIR" \
           --asof-date "$RUN_DATE" \
           --verbose || echo "[run_all] WARN: HoneyDew core orders email failed"
       fi
+    fi
+
+    if [ "$RUN_CORE_MINIMAL_OUTPUTS" = "1" ]; then
+      prune_core_outputs_minimal
     fi
 
     CORE_END_TS="$(date +%s)"
@@ -955,7 +1126,12 @@ fi
 
 # --- COMBINED FINAL SIGNAL LEDGER (Step7 Core + Step114) ---
 if [ "$RUN_COMBINED_SIGNAL_LEDGER" = "1" ]; then
-  echo "[run_all] Combined OPEN/CLOSED ledger is disabled for V6 core flow."
+  echo "[run_all] Refreshing combined HoneyDew active ledger..."
+  run_and_log_step combined_active_ledger "$PY" "$ROOT_DIR/scripts/tools/build_combined_signal_ledger.py" \
+    --out-csv "$FINAL_SIGNALS_COMBINED_CSV" \
+    --out-parquet "$FINAL_SIGNALS_COMBINED_PARQUET" \
+    --open-only \
+    --verbose || echo "[run_all] WARN: combined active ledger refresh failed"
 fi
 
 echo "[run_all] Run Complete."
