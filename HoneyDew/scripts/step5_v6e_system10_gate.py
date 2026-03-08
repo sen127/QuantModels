@@ -5,7 +5,7 @@ import argparse
 import json
 import math
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -54,7 +54,9 @@ FEATURE_COLS = [
     "v6_t_minus_4_ret",
     "v6_t_minus_5_ret",
     "v6_tstat",
+    "v6_tstat_5",
     "v6_mom_5d",
+    "v6_price_vs_52w_high",
 ]
 
 
@@ -63,11 +65,17 @@ class SystemRule:
     system_id: str
     system_name: str
     scope: str
+    tier_mode: str
     lane: str
     conds: Tuple[Tuple[str, str, float], ...]
     stop_loss_pct: float
     wr_prior: float
+    avg_5d: float
+    max_win_5d: float
+    max_loss_5d: float
     priority: int
+    version: str
+    prefilter_v62: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,26 +92,62 @@ class ShortSystemRule:
     priority: int
 
 
-SYSTEM_RULES: Tuple[SystemRule, ...] = (
-    SystemRule("S1", "NEUT|B_LAT ATR Coil", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 50.0)), 0.05, 1.000, 10),
-    SystemRule("S2", "NEUT|B_LAT Macro+ATS", "NEUTRAL", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.03), ("v6_ats_z", "<", -0.5)), 0.08, 0.944, 30),
-    SystemRule("S3", "NEUT|B_LAT Coil+Trend", "NEUTRAL", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_sma200_slope_20d", ">", 0.003), ("v6_rsi14", "<", 50.0)), 0.05, 0.923, 40),
-    SystemRule("S4", "NEUT|A_EXP RSI+ATS", "NEUTRAL", "A_EXPANDED", (("v6_rsi14", "<", 60.0), ("v6_ats_z", "<", 0.5), ("ret_20d", "<", 0.18)), 0.07, 0.917, 50),
-    SystemRule("S5", "BULL|A_EXP VWAP+ATR", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_rsi_accel", "<", 1.5)), 0.04, 1.000, 11),
-    SystemRule("S6", "BULL|A_EXP VWAP+ATS", "BULL_LEGACY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_ats_z", "<", 1.0)), 0.04, 0.909, 70),
-    SystemRule("S7", "BULL|B_LAT Macro+Flat", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("ret_20d", "<", 0.05)), 0.08, 0.889, 80),
-    SystemRule("S8", "BULL|B_LAT Macro+ATS", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("v6_ats_z", "<", -0.5)), 0.08, 0.880, 90),
-    SystemRule("S9", "BULL|B_LAT Macro+Accel", "BULL_LEGACY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.05), ("v6_rsi_accel", "<", -3.0)), 0.08, 0.913, 60),
-    SystemRule("S10A", "BULL+PB|B_LAT Coil", "BULL_PB", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.003), ("v6_atr14", "<", 0.30)), 0.05, 1.000, 12),
-    SystemRule("S10B", "BULL+PB|B_LAT Accel", "BULL_PB", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.004), ("v6_rsi_accel", "<", -1.5)), 0.05, 1.000, 13),
-    SystemRule("S10C", "PB|B_LAT ATS Rising", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_ats_z", "<", 0.5), ("v6_ats_z_slope_4w", ">", 0.5)), 0.06, 0.947, 21),
-    SystemRule("S10D", "PB|B_LAT Coil Special", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.003), ("ret_20d", "<", 0.05)), 0.06, 0.957, 20),
-    SystemRule("S10E", "PB|B_LAT Macro+ATR", "PB_ONLY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.002), ("v6_atr14", "<", 0.80)), 0.05, 1.000, 14),
-    SystemRule("S10F", "B_LAT T-Stat Oversold", "ANY_NON_BEAR", "B_LATENT", (("v6_tstat", "<", -1.5), ("v6_rsi_slope", "<", -1.0), ("v6_sma200_slope_20d", ">", 0.002)), 0.07, 0.941, 32),
-    SystemRule("S10G", "B_LAT 5d Mom Reversal", "ANY_NON_BEAR", "B_LATENT", (("v6_mom_5d", "<", -0.03), ("v6_sma20_dist", "<", 0.03), ("v6_sma200_slope_20d", ">", 0.004)), 0.08, 0.933, 33),
-    SystemRule("S10H", "B_LAT Deep RSI Coil", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 48.0), ("v6_atr14", "<", 0.30)), 0.05, 0.929, 34),
-    SystemRule("S10I", "B_LAT ATS Surge+Slope", "ANY_NON_BEAR", "B_LATENT", (("v6_rsi_slope", "<", -0.5), ("v6_sma200_slope_20d", ">", 0.004), ("v6_ats_z_slope_4w", ">", 1.0)), 0.07, 0.944, 31),
+V61_LONG_RULES: Tuple[SystemRule, ...] = (
+    SystemRule("S1", "NEUT|B_LAT ATR Coil", "NEUTRAL", "ANY", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 50.0)), 0.05, 1.000, 0.06402849, 0.18360656, 0.00641029, 0, "v6.1"),
+    SystemRule("S2", "NEUT|B_LAT Macro+ATS", "NEUTRAL", "ANY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.03), ("v6_ats_z", "<", -0.5)), 0.08, 0.944, 0.07187527, 0.16720257, -0.06914894, 0, "v6.1"),
+    SystemRule("S3", "NEUT|B_LAT Coil+Trend", "NEUTRAL", "ANY", "B_LATENT", (("v6_atr14", "<", 0.30), ("v6_sma200_slope_20d", ">", 0.003), ("v6_rsi14", "<", 50.0)), 0.05, 0.923, 0.13722408, 0.39104473, -0.01362398, 0, "v6.1"),
+    SystemRule("S4", "NEUT|A_EXP RSI+ATS", "NEUTRAL", "ANY", "A_EXPANDED", (("v6_rsi14", "<", 60.0), ("v6_ats_z", "<", 0.5), ("ret_20d", "<", 0.18)), 0.07, 0.917, 0.03803931, 0.16875000, -0.05590062, 0, "v6.1"),
+    SystemRule("S5", "BULL|A_EXP VWAP+ATR", "BULL_LEGACY", "ANY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_rsi_accel", "<", 1.5)), 0.04, 1.000, 0.03684927, 0.09983897, 0.01172227, 0, "v6.1"),
+    SystemRule("S6", "BULL|A_EXP VWAP+ATS", "BULL_LEGACY", "ANY", "A_EXPANDED", (("v6_atr14", "<", 0.80), ("vwap_dist_pct", "<", 0.03), ("v6_ats_z", "<", 1.0)), 0.04, 0.909, 0.01294844, 0.03515625, -0.01449275, 0, "v6.1"),
+    SystemRule("S7", "BULL|B_LAT Macro+Flat", "BULL_LEGACY", "ANY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("ret_20d", "<", 0.05)), 0.08, 0.889, 0.06065671, 0.19342136, -0.06679547, 0, "v6.1"),
+    SystemRule("S8", "BULL|B_LAT Macro+ATS", "BULL_LEGACY", "ANY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.003), ("v6_sma20_dist", "<", 0.02), ("v6_ats_z", "<", -0.5)), 0.08, 0.880, 0.06854940, 0.44040084, -0.05233775, 0, "v6.1"),
+    SystemRule("S9", "BULL|B_LAT Macro+Accel", "BULL_LEGACY", "ANY", "B_LATENT", (("v6_sma200_slope_20d", ">", 0.004), ("v6_sma20_dist", "<", 0.05), ("v6_rsi_accel", "<", -3.0)), 0.08, 0.913, 0.04769187, 0.18376186, -0.10880829, 0, "v6.1"),
+    SystemRule("S10A", "BULL+PB|B_LAT Coil", "BULL_PB", "ANY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.003), ("v6_atr14", "<", 0.30)), 0.05, 1.000, 0.10120606, 0.27407407, 0.04651166, 0, "v6.1"),
+    SystemRule("S10B", "BULL+PB|B_LAT Accel", "BULL_PB", "ANY", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.004), ("v6_rsi_accel", "<", -1.5)), 0.05, 1.000, 0.07841511, 0.25646259, 0.02117839, 0, "v6.1"),
+    SystemRule("S10C", "PB|B_LAT ATS Rising", "PB_ONLY", "ANY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_ats_z", "<", 0.5), ("v6_ats_z_slope_4w", ">", 0.5)), 0.06, 0.947, 0.05888344, 0.13326512, -0.03695537, 0, "v6.1"),
+    SystemRule("S10D", "PB|B_LAT Coil Special", "PB_ONLY", "ANY", "B_LATENT", (("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.003), ("ret_20d", "<", 0.05)), 0.06, 0.957, 0.07887908, 0.21056106, -0.01622791, 0, "v6.1"),
+    SystemRule("S10E", "PB|B_LAT Macro+ATR", "PB_ONLY", "ANY", "B_LATENT", (("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.002), ("v6_atr14", "<", 0.80)), 0.05, 1.000, 0.12227430, 0.21969697, 0.02188184, 0, "v6.1"),
+    SystemRule("S10F", "B_LAT T-Stat Oversold", "ANY_NON_BEAR", "ANY", "B_LATENT", (("v6_tstat", "<", -1.5), ("v6_rsi_slope", "<", -1.0), ("v6_sma200_slope_20d", ">", 0.002)), 0.07, 0.941, 0.05526557, 0.19114133, -0.06355300, 0, "v6.1"),
+    SystemRule("S10G", "B_LAT 5d Mom Reversal", "ANY_NON_BEAR", "ANY", "B_LATENT", (("v6_mom_5d", "<", -0.03), ("v6_sma20_dist", "<", 0.03), ("v6_sma200_slope_20d", ">", 0.004)), 0.08, 0.933, 0.04359973, 0.11967546, -0.12114285, 0, "v6.1"),
+    SystemRule("S10H", "B_LAT Deep RSI Coil", "ANY_NON_BEAR", "ANY", "B_LATENT", (("v6_rsi_accel", "<", -3.0), ("v6_rsi14", "<", 48.0), ("v6_atr14", "<", 0.30)), 0.05, 0.929, 0.06214923, 0.18849840, -0.01310044, 0, "v6.1"),
+    SystemRule("S10I", "B_LAT ATS Surge+Slope", "ANY_NON_BEAR", "ANY", "B_LATENT", (("v6_rsi_slope", "<", -0.5), ("v6_sma200_slope_20d", ">", 0.004), ("v6_ats_z_slope_4w", ">", 1.0)), 0.07, 0.944, 0.06723173, 0.15949749, -0.11228814, 0, "v6.1"),
 )
+
+V62_LONG_RULES: Tuple[SystemRule, ...] = (
+    SystemRule("N1", "V62 NEUT T2 B_LAT ATR Coil", "NEUTRAL", "T2", "B_LATENT", (("v6_rsi14", "<", 50.0), ("v6_rsi_accel", "<", -2.0), ("v6_atr14", "<", 0.30)), 0.05, 0.9375, 0.07456680, 0.19004525, 0.00011050, 0, "v6.2", True),
+    SystemRule("N2", "V62 NEUT T2 B_LAT Macro+VWAP", "NEUTRAL", "T2", "B_LATENT", (("v6_rsi14", "<", 50.0), ("v6_sma200_slope_20d", ">", 0.005), ("vwap_dist_pct", "<", 0.01)), 0.05, 1.0000, 0.08242242, 0.16720257, 0.00406872, 0, "v6.2", True),
+    SystemRule("N3", "V62 NEUT T2 B_LAT Quiet Drift", "NEUTRAL", "T2", "B_LATENT", (("v6_rsi14", "<", 42.0), ("v6_vwap_dist_atr", "<", 0.50), ("v6_ats_quiet_streak_weeks", ">", 7.0)), 0.05, 0.9091, 0.18506544, 0.40543365, -0.00317125, 0, "v6.2", True),
+    SystemRule("N4", "V62 NEUT T2 B_LAT Deep MeanRevert", "NEUTRAL", "T2", "B_LATENT", (("v6_rsi_accel", "<", -2.0), ("v6_ats_z", "<", -1.0), ("v6_price_vs_52w_high", "<", 0.80)), 0.05, 1.0000, 0.09581769, 0.20819595, 0.00366748, 0, "v6.2", True),
+    SystemRule("B1", "V62 BULL T2 B_LAT Oversold ATS", "BULL_STRICT", "T2", "B_LATENT", (("v6_rsi14", "<", 50.0), ("v6_rsi_accel", "<", -3.0), ("v6_ats_z", "<", -0.5)), 0.05, 1.0000, 0.09492690, 0.21013133, 0.00217503, 0, "v6.2", True),
+    SystemRule("B2", "V62 BULL T2 B_LAT Trend Pullback", "BULL_STRICT", "T2", "B_LATENT", (("v6_rsi14", "<", 52.0), ("v6_sma20_dist", "<", 0.02), ("v6_sma200_slope_20d", ">", 0.003)), 0.05, 0.6667, 0.04413775, 0.19062500, -0.12944231, 0, "v6.2", True),
+    SystemRule("B3", "V62 BULL T2 B_LAT Tstat Oversold", "BULL_STRICT", "T2", "B_LATENT", (("v6_rsi14", "<", 58.0), ("v6_sma200_slope_20d", ">", 0.004), ("v6_tstat_5", "<", -1.0)), 0.05, 1.0000, 0.09313494, 0.21649485, 0.02705100, 0, "v6.2", True),
+    SystemRule("P1", "V62 PEAK T2 B_LAT Coil", "PB_ONLY", "T2", "B_LATENT", (("v6_rsi14", "<", 52.0), ("v6_sma20_dist", "<", 0.015), ("v6_sma200_slope_20d", ">", 0.003)), 0.05, 0.9167, 0.09173548, 0.25646259, 0.00013537, 0, "v6.2", True),
+    SystemRule("P2", "V62 PEAK T2 B_LAT Tight Coil", "PB_ONLY", "T2", "B_LATENT", (("v6_rsi14", "<", 50.0), ("v6_sma20_dist", "<", 0.01), ("v6_price_vs_52w_high", "<", 0.85)), 0.05, 0.6667, 0.01341160, 0.02948718, 0.00000000, 0, "v6.2", True),
+    SystemRule("QS1", "V62 NEUT T2 B_LAT Quiet Special", "NEUTRAL", "T2", "B_LATENT", (("v6_rsi14", "<", 45.0), ("v6_atr14", "<", 0.20), ("v6_ats_quiet_streak_weeks", ">", 4.0)), 0.05, 0.8571, 0.06247267, 0.17142857, 0.00000000, 0, "v6.2", True),
+    SystemRule("M1", "V62 BULL T1 MID Momentum", "BULL_STRICT", "T1", "MID", (("v6_rsi_accel", "<", -1.5), ("ret_20d", "<", 0.10), ("v6_ats_z_slope_4w", ">", 0.0)), 0.05, 1.0000, 0.02989188, 0.04330494, 0.01698671, 0, "v6.2", True),
+    SystemRule("T1B1", "V62 BULL T1 B_LAT Deep Coil", "BULL_STRICT", "T1", "B_LATENT", (("v6_rsi_accel", "<", -3.0), ("v6_rsi_slope", "<", -1.0), ("v6_ats_quiet_streak_weeks", ">", 4.0)), 0.05, 0.9000, 0.03565795, 0.09489294, -0.00429069, 0, "v6.2", True),
+    SystemRule("T1B2", "V62 BULL T1 B_LAT Compression+Tstat", "BULL_STRICT", "T1", "B_LATENT", (("v6_rsi_accel", "<", -1.5), ("v6_compression_score", "<", 3.0), ("v6_tstat_5", "<", -0.5)), 0.05, 0.9091, 0.02459704, 0.07073494, -0.00053167, 0, "v6.2", True),
+    SystemRule("A1", "V62 NEUT T1 A_EXP RSI Transition", "NEUTRAL", "T1", "A_EXPANDED", (("v6_rsi_accel", "<", -1.5), ("v6_rsi_slope", "<", 0.0), ("v6_ats_z_slope_4w", ">", 0.0)), 0.05, 0.8750, 0.04213576, 0.07672945, -0.00092035, 0, "v6.2", True),
+    SystemRule("A2", "V62 NEUT T2 A_EXP ATS Lift", "NEUTRAL", "T2", "A_EXPANDED", (("v6_sma20_dist", "<", 0.05), ("v6_ats_z", "<", 0.5), ("v6_ats_z_slope_4w", ">", 1.0)), 0.05, 0.9000, 0.04072963, 0.10598255, -0.00252313, 0, "v6.2", True),
+)
+
+
+def _rank_long_rules_by_quality(rules: Sequence[SystemRule]) -> Tuple[SystemRule, ...]:
+    # Global ranking policy requested by research:
+    # 1) higher win-rate prior, 2) higher max winner, 3) less-severe max loss.
+    ranked = sorted(
+        list(rules),
+        key=lambda r: (
+            -float(r.wr_prior),
+            -float(r.max_win_5d),
+            -float(r.max_loss_5d),
+            str(r.system_id),
+        ),
+    )
+    return tuple(replace(r, priority=(idx + 1) * 10) for idx, r in enumerate(ranked))
+
+
+SYSTEM_RULES: Tuple[SystemRule, ...] = _rank_long_rules_by_quality(tuple(list(V61_LONG_RULES) + list(V62_LONG_RULES)))
 
 SYSTEM_BY_ID = {r.system_id: r for r in SYSTEM_RULES}
 SYSTEM_ORDER = [r.system_id for r in SYSTEM_RULES]
@@ -201,6 +245,11 @@ def _load_input(path: Path) -> pd.DataFrame:
     df["anomaly_week_end_date"] = _get_first_present(df, ["anomaly_week_end_date", "step05__anomaly_week_end_date"]).map(_to_ts)
     df["ret_20d"] = pd.to_numeric(_get_first_present(df, ["ret_20d", "step05__ret_20d"], default=np.nan), errors="coerce")
     df["vwap_dist_pct"] = pd.to_numeric(_get_first_present(df, ["vwap_dist_pct", "step05__vwap_dist_pct"], default=np.nan), errors="coerce")
+    df["v6_vwap_dist_atr"] = pd.to_numeric(_get_first_present(df, ["v6_vwap_dist_atr", "vwap_dist_atr", "step05__vwap_dist_atr"], default=np.nan), errors="coerce")
+    df["v6_tier_mode"] = _get_first_present(df, ["v6_tier_mode", "tier_mode", "step05__tier_mode"], default="").astype(str).str.upper().str.strip()
+    df["v6_sector"] = pd.to_numeric(_get_first_present(df, ["v6_sector", "sector", "step05__sector"], default=np.nan), errors="coerce")
+    df["v6_quality_score"] = pd.to_numeric(_get_first_present(df, ["v6_quality_score", "quality_score", "step05__quality_score"], default=np.nan), errors="coerce")
+    df["v6_ats_phase_label"] = _get_first_present(df, ["v6_ats_phase_label", "ats_phase_label"], default="").astype(str).str.upper().str.strip()
     df["target_hold_bdays"] = pd.to_numeric(_get_first_present(df, ["target_hold_bdays", "step05__target_hold_bdays"], default=np.nan), errors="coerce")
 
     # Seed V6 features from Step5 output when available (preferred for live parity).
@@ -275,6 +324,20 @@ def _load_input(path: Path) -> pd.DataFrame:
         _get_first_present(df, ["v6_sma50_vs_200", "sma50_vs_200", "step05__sma50_vs_200"], default=np.nan),
         errors="coerce",
     )
+    px52_seed = pd.to_numeric(
+        _get_first_present(df, ["v6_price_vs_52w_high", "price_vs_52w_high"], default=np.nan),
+        errors="coerce",
+    )
+    dd52 = pd.to_numeric(
+        _get_first_present(df, ["dd_52w", "step05__dd_52w"], default=np.nan),
+        errors="coerce",
+    )
+    px52_from_dd = np.where(np.isfinite(dd52), 1.0 - dd52, np.nan)
+    df["v6_price_vs_52w_high"] = np.where(np.isfinite(px52_seed), px52_seed, px52_from_dd)
+    df["v6_ats_quiet_streak_weeks"] = pd.to_numeric(
+        _get_first_present(df, ["v6_ats_quiet_streak_weeks", "ats_quiet_streak_weeks"], default=np.nan),
+        errors="coerce",
+    )
     df["v6_ats_pct_off_peak_12w"] = pd.to_numeric(
         _get_first_present(df, ["v6_ats_pct_off_peak_12w", "ats_pct_off_peak_12w"], default=np.nan),
         errors="coerce",
@@ -308,8 +371,32 @@ def _load_input(path: Path) -> pd.DataFrame:
         np.divide(mean6, denom, out=tvals, where=np.isfinite(denom) & (denom > 0))
         tstat_seed[full_mask] = tvals
         mom_seed[full_mask] = np.sum(mats_full, axis=1)
+    mats5 = np.column_stack(
+        [
+            df["v6_t_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_1_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_2_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_3_ret"].to_numpy(dtype=float),
+            df["v6_t_minus_4_ret"].to_numpy(dtype=float),
+        ]
+    )
+    valid_n5 = np.sum(np.isfinite(mats5), axis=1)
+    full_mask5 = valid_n5 == 5
+    tstat5_seed = np.full(len(df), np.nan, dtype=float)
+    if np.any(full_mask5):
+        mats5_full = mats5[full_mask5]
+        mean5 = np.mean(mats5_full, axis=1)
+        std5 = np.std(mats5_full, axis=1, ddof=0)
+        denom5 = std5 / math.sqrt(5.0)
+        tvals5 = np.full(mean5.shape[0], np.nan, dtype=float)
+        np.divide(mean5, denom5, out=tvals5, where=np.isfinite(denom5) & (denom5 > 0))
+        tstat5_seed[full_mask5] = tvals5
     df["v6_tstat"] = pd.to_numeric(
         _get_first_present(df, ["v6_tstat", "tstat", "calc_tstat", "step05__tstat"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_tstat_5"] = pd.to_numeric(
+        _get_first_present(df, ["v6_tstat_5", "v6l2_tstat_5bar"], default=np.nan),
         errors="coerce",
     )
     df["v6_mom_5d"] = pd.to_numeric(
@@ -317,6 +404,7 @@ def _load_input(path: Path) -> pd.DataFrame:
         errors="coerce",
     )
     df["v6_tstat"] = df["v6_tstat"].where(df["v6_tstat"].notna(), tstat_seed)
+    df["v6_tstat_5"] = df["v6_tstat_5"].where(df["v6_tstat_5"].notna(), tstat5_seed)
     df["v6_mom_5d"] = df["v6_mom_5d"].where(df["v6_mom_5d"].notna(), mom_seed)
 
     if "signal_key" not in df.columns:
@@ -397,6 +485,8 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
         out["v6_ats_z_slope_4w"] = np.nan
     if "v6_ats_pct_off_peak_12w" not in out.columns:
         out["v6_ats_pct_off_peak_12w"] = np.nan
+    if "v6_ats_quiet_streak_weeks" not in out.columns:
+        out["v6_ats_quiet_streak_weeks"] = np.nan
     if out.empty:
         return out
 
@@ -417,6 +507,22 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
         np.nan,
     )
     hist["ats_pct_off_peak_12w"] = pd.to_numeric(hist["ats_pct_off_peak_12w"], errors="coerce").clip(lower=0.0, upper=1.0)
+    quiet_thr = 0.583
+    hist["is_quiet"] = pd.to_numeric(hist["percentile"], errors="coerce") <= float(quiet_thr)
+
+    def _run_streak(vals: pd.Series) -> pd.Series:
+        arr = vals.fillna(False).to_numpy(dtype=bool)
+        out_arr = np.zeros(len(arr), dtype=float)
+        run = 0.0
+        for i, ok in enumerate(arr):
+            if bool(ok):
+                run += 1.0
+            else:
+                run = 0.0
+            out_arr[i] = run
+        return pd.Series(out_arr, index=vals.index)
+
+    hist["ats_quiet_streak_weeks"] = hist.groupby("ticker", sort=False)["is_quiet"].transform(_run_streak)
 
     # Use anomaly week when present; fallback to signal_date for Step5 files that don't carry anomaly date.
     ats_ref_date = out["anomaly_week_end_date"].copy()
@@ -431,25 +537,30 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
             "week": "ats_ref_date",
             "z_score": "v6_ats_z_tmp",
             "ats_pct_off_peak_12w": "v6_ats_pct_off_peak_12w_tmp",
+            "ats_quiet_streak_weeks": "v6_ats_quiet_streak_weeks_tmp",
         }
     )
-    right = right[["ticker", "ats_ref_date", "v6_ats_z_tmp", "v6_ats_pct_off_peak_12w_tmp"]]
+    right = right[["ticker", "ats_ref_date", "v6_ats_z_tmp", "v6_ats_pct_off_peak_12w_tmp", "v6_ats_quiet_streak_weeks_tmp"]]
     j = left.merge(right, on=["ticker", "ats_ref_date"], how="left")
     z_join = pd.to_numeric(j["v6_ats_z_tmp"], errors="coerce")
     off_peak_join = pd.to_numeric(j["v6_ats_pct_off_peak_12w_tmp"], errors="coerce")
+    quiet_join = pd.to_numeric(j["v6_ats_quiet_streak_weeks_tmp"], errors="coerce")
     out.loc[j["_ix"].values, "v6_ats_z"] = out.loc[j["_ix"].values, "v6_ats_z"].where(
         out.loc[j["_ix"].values, "v6_ats_z"].notna(), z_join.values
     )
     out.loc[j["_ix"].values, "v6_ats_pct_off_peak_12w"] = out.loc[j["_ix"].values, "v6_ats_pct_off_peak_12w"].where(
         out.loc[j["_ix"].values, "v6_ats_pct_off_peak_12w"].notna(), off_peak_join.values
     )
+    out.loc[j["_ix"].values, "v6_ats_quiet_streak_weeks"] = out.loc[j["_ix"].values, "v6_ats_quiet_streak_weeks"].where(
+        out.loc[j["_ix"].values, "v6_ats_quiet_streak_weeks"].notna(), quiet_join.values
+    )
 
     # Fallback for missing ATS values: latest <= anomaly week.
-    missing = (out["v6_ats_z"].isna() | out["v6_ats_pct_off_peak_12w"].isna()) & ats_ref_date.notna()
+    missing = (out["v6_ats_z"].isna() | out["v6_ats_pct_off_peak_12w"].isna() | out["v6_ats_quiet_streak_weeks"].isna()) & ats_ref_date.notna()
     if missing.any():
         fallback_rows = []
         for tkr, grp in out[missing].groupby("ticker", sort=False):
-            hh = hist[hist["ticker"].eq(tkr)][["week", "z_score", "ats_pct_off_peak_12w"]].sort_values("week")
+            hh = hist[hist["ticker"].eq(tkr)][["week", "z_score", "ats_pct_off_peak_12w", "ats_quiet_streak_weeks"]].sort_values("week")
             if hh.empty:
                 continue
             q = pd.DataFrame(
@@ -474,8 +585,10 @@ def _attach_ats_features(df: pd.DataFrame, step1_curr: pd.DataFrame, step1_hist:
                     pd.to_numeric(fb["ats_pct_off_peak_12w"], errors="coerce"),
                 )
             )
+            quiet_map = dict(zip(fb["signal_key"].astype(str), pd.to_numeric(fb["ats_quiet_streak_weeks"], errors="coerce")))
             out.loc[missing, "v6_ats_z"] = out.loc[missing, "signal_key"].astype(str).map(z_map)
             out.loc[missing, "v6_ats_pct_off_peak_12w"] = out.loc[missing, "signal_key"].astype(str).map(off_peak_map)
+            out.loc[missing, "v6_ats_quiet_streak_weeks"] = out.loc[missing, "signal_key"].astype(str).map(quiet_map)
 
     # Build 4w slope per ticker+week.
     hist = hist.dropna(subset=["z_score"]).copy()
@@ -606,6 +719,30 @@ def _compute_price_features_for_ticker(g: pd.DataFrame) -> pd.DataFrame:
 
     d["v6_tstat"] = tstat
     d["v6_mom_5d"] = mom5
+    mats5 = np.column_stack(
+        [
+            d["v6_t_ret"].to_numpy(dtype=float),
+            d["v6_t_minus_1_ret"].to_numpy(dtype=float),
+            d["v6_t_minus_2_ret"].to_numpy(dtype=float),
+            d["v6_t_minus_3_ret"].to_numpy(dtype=float),
+            d["v6_t_minus_4_ret"].to_numpy(dtype=float),
+        ]
+    )
+    valid_n5 = np.sum(np.isfinite(mats5), axis=1)
+    tstat5 = np.full(row_n, np.nan, dtype=float)
+    full_mask5 = valid_n5 == 5
+    if np.any(full_mask5):
+        mats5_full = mats5[full_mask5]
+        mean5 = np.mean(mats5_full, axis=1)
+        std5 = np.std(mats5_full, axis=1, ddof=0)
+        denom5 = std5 / math.sqrt(5.0)
+        tvals5 = np.full(mean5.shape[0], np.nan, dtype=float)
+        np.divide(mean5, denom5, out=tvals5, where=np.isfinite(denom5) & (denom5 > 0))
+        tstat5[full_mask5] = tvals5
+    d["v6_tstat_5"] = tstat5
+
+    high_52w = high.rolling(252, min_periods=20).max()
+    d["v6_price_vs_52w_high"] = close / high_52w.replace(0.0, np.nan)
     return d
 
 
@@ -692,6 +829,8 @@ def _scope_ok(scope: str, regime: str, is_peak_bull: bool) -> bool:
     pb = bool(is_peak_bull) or r == "PEAK_BULL"
     if scope == "NEUTRAL":
         return r == "NEUTRAL"
+    if scope == "BULL_STRICT":
+        return r == "BULL"
     if scope in {"BULL_LEGACY", "BULL_PB"}:
         return r in {"BULL", "PEAK_BULL"} or pb
     if scope == "PB_ONLY":
@@ -715,15 +854,33 @@ def _eval_cond(val: float, op: str, threshold: float) -> bool:
     return False
 
 
+def _v62_prefilter_ok(row: pd.Series) -> bool:
+    sector = _safe_num(row.get("v6_sector"))
+    if np.isfinite(sector) and int(round(sector)) == 40:
+        return False
+    q = _safe_num(row.get("v6_quality_score"))
+    if np.isfinite(q) and int(round(q)) == 10:
+        return False
+    phase = str(row.get("v6_ats_phase_label", "")).upper().strip()
+    if phase == "SATURATED_HIGH":
+        return False
+    return True
+
+
 def _rule_match(rule: SystemRule, row: pd.Series) -> bool:
     lane = str(row.get("lane_norm", "")).upper().strip()
+    tier_mode = str(row.get("v6_tier_mode", "")).upper().strip()
     regime = str(row.get("market_regime", "")).upper().strip()
     is_pb = bool(pd.to_numeric(row.get("is_peak_bull"), errors="coerce") == 1)
     if lane != rule.lane:
         return False
+    if str(rule.tier_mode).upper().strip() not in {"", "ANY"} and tier_mode != str(rule.tier_mode).upper().strip():
+        return False
     if not _scope_ok(rule.scope, regime, is_pb):
         return False
     if regime == "BEAR":
+        return False
+    if bool(rule.prefilter_v62) and (not _v62_prefilter_ok(row)):
         return False
     for col, op, thr in rule.conds:
         v = _safe_num(row.get(col))
@@ -888,7 +1045,7 @@ def _apply_systems(
         base = r.to_dict()
         base["v6_system_hits"] = ",".join(matched)
         base["v6_short_system_hits"] = ",".join(short_matched)
-        base["v6_version"] = "v6e_system10_18plus_shortconv"
+        base["v6_version"] = "v6e_combo_v61_v62"
 
         if primary:
             rule = SYSTEM_BY_ID[primary]
@@ -909,9 +1066,10 @@ def _apply_systems(
             row_out["entry_signal"] = 1
             row_out["final_direction"] = "LONG"
             row_out["target_hold_bdays"] = 5
-            row_out["v6_avg_5d"] = np.nan
-            row_out["v6_max_win_5d"] = np.nan
-            row_out["v6_max_loss_5d"] = np.nan
+            row_out["v6_avg_5d"] = float(rule.avg_5d)
+            row_out["v6_max_win_5d"] = float(rule.max_win_5d)
+            row_out["v6_max_loss_5d"] = float(rule.max_loss_5d)
+            row_out["v6_version"] = f"v6e_combo_{rule.version}"
             allowed_long_rows.append(row_out)
         elif converted:
             use_prio, prio_src = _priority_for(SYSTEM2_CONVERTED_ID, int(SYSTEM2_CONVERTED_PRIORITY), p_overrides)
@@ -935,6 +1093,7 @@ def _apply_systems(
             row_out["v6_avg_5d"] = np.nan
             row_out["v6_max_win_5d"] = np.nan
             row_out["v6_max_loss_5d"] = np.nan
+            row_out["v6_version"] = "v6e_combo_v6.1"
             allowed_long_rows.append(row_out)
         else:
             if has_long:
@@ -968,6 +1127,7 @@ def _apply_systems(
                 row_short["v6_avg_5d"] = float(srule.avg_5d)
                 row_short["v6_max_win_5d"] = float(srule.max_win_5d)
                 row_short["v6_max_loss_5d"] = float(srule.max_loss_5d)
+                row_short["v6_version"] = "v6e_combo_short_elite"
                 allowed_short_rows.append(row_short)
             else:
                 row_short_blocked = dict(base)
@@ -1032,7 +1192,7 @@ def _apply_systems(
 
 
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="Step5 V6E System10 gate (18 systems + optional short->long conversion).")
+    ap = argparse.ArgumentParser(description="Step5 V6E gate (v6.1 + v6.2 long systems + short suite + optional short->long conversion).")
     ap.add_argument("--input", required=True, type=str, help="Step5 input CSV/Parquet path.")
     ap.add_argument("--output-combined", default="", type=str, help="Output combined V6 file.")
     ap.add_argument("--output-long", default="", type=str, help="Output LONG V6 file.")

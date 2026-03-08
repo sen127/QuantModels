@@ -505,6 +505,11 @@ def main():
         help="Optional JSON file with v6 dynamic priority overrides.",
     )
     parser.add_argument(
+        "--v6-aux-outputs",
+        action="store_true",
+        help="Write V6 sidecar CSVs (long/short/blocked/decisions). Default is lean combined-only output.",
+    )
+    parser.add_argument(
         "--skip-step7",
         action="store_true",
         help="Skip Step7 allocator during backfill day loop.",
@@ -989,6 +994,8 @@ def main():
                 args_v6.append("--no-short-convert")
             if str(args.v6_priority_override_json).strip():
                 args_v6 += ["--priority-override-json", str(args.v6_priority_override_json).strip()]
+            if not bool(args.v6_aux_outputs):
+                args_v6.append("--no-aux-outputs")
             if not run_step("step5_v6e_system10_gate.py", args_v6, show_step_output=args.show_step_output):
                 print("Failed at Step 5 V6 gate")
                 continue
