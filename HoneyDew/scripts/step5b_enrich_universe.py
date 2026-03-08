@@ -185,6 +185,7 @@ class EnrichParams:
     cache_dir: str
     max_cache_age_days: int
     pause_sec: float
+    allow_yahoo_fallback: bool
 
 
 # -------------------------
@@ -306,12 +307,16 @@ def _fetch_ticker_meta(sym: str, p: EnrichParams, verbose: bool = False) -> Dict
         or _is_missing(out.get("heldPercentInstitutions"))
         or _is_missing(out.get("beta"))
         or _is_missing(out.get("floatShares"))
-        # Short-interest fields are NOT provided by AlphaVantage OVERVIEW; ensure Yahoo fills them.
-        or _is_missing(out.get("shortPercentOfFloat"))
-        or _is_missing(out.get("shortRatio"))
     )
+    if bool(p.allow_yahoo_fallback):
+        # Short-interest fields are not available from Alpha Vantage overview; only ask Yahoo when enabled.
+        needs_supplement = (
+            needs_supplement
+            or _is_missing(out.get("shortPercentOfFloat"))
+            or _is_missing(out.get("shortRatio"))
+        )
 
-    if needs_supplement:
+    if needs_supplement and bool(p.allow_yahoo_fallback):
         if yf is not None:
             if verbose:
                 print(f"FETCH {sym} -> Yahoo (supplemental/fallback)")
@@ -958,10 +963,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(view[cols].to_string(index=False))
         return 0
 
+    allow_yahoo_fallback = str(os.getenv("QM_STEP5B_ENABLE_YAHOO_FALLBACK", "1")).strip().lower() in {
+        "1", "true", "yes", "on",
+    }
     p = EnrichParams(
         cache_dir=args.cache_dir,
         max_cache_age_days=int(args.max_cache_age_days),
         pause_sec=float(args.pause_sec),
+        allow_yahoo_fallback=bool(allow_yahoo_fallback),
     )
 
     syms = (

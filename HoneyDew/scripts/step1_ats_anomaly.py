@@ -193,23 +193,53 @@ def load_from_postgres(
         clauses.append("tier = %s")
         params.append(tmode)
 
-    query = f"""
-        SELECT
-            week::timestamp AS week,
-            tier AS tier_file,
-            tierdescription AS "tierDescription",
-            issuesymbolidentifier AS "issueSymbolIdentifier",
-            issuename AS "issueName",
-            marketparticipantname AS "marketParticipantName",
-            mpid AS "MPID",
-            totalweeklysharequantity AS "totalWeeklyShareQuantity",
-            totalweeklytradecount AS "totalWeeklyTradeCount",
-            lastupdatedate AS "lastUpdateDate"
-        FROM public.ats_weekly
-        WHERE {' AND '.join(clauses)}
-        ORDER BY week, tier, issuesymbolidentifier, mpid
-    """
-    out = query_postgres_df(query, params=params)
+    base_where = " AND ".join(clauses)
+    if int(input_weeks) > 0:
+        query = f"""
+            WITH recent_weeks AS (
+                SELECT DISTINCT week
+                FROM public.ats_weekly
+                WHERE {base_where}
+                ORDER BY week DESC
+                LIMIT %s
+            )
+            SELECT
+                week::timestamp AS week,
+                tier AS tier_file,
+                tierdescription AS "tierDescription",
+                issuesymbolidentifier AS "issueSymbolIdentifier",
+                issuename AS "issueName",
+                marketparticipantname AS "marketParticipantName",
+                mpid AS "MPID",
+                totalweeklysharequantity AS "totalWeeklyShareQuantity",
+                totalweeklytradecount AS "totalWeeklyTradeCount",
+                lastupdatedate AS "lastUpdateDate"
+            FROM public.ats_weekly
+            WHERE {base_where}
+              AND week IN (SELECT week FROM recent_weeks)
+            ORDER BY week, tier, issuesymbolidentifier, mpid
+        """
+        query_params = list(params) + [int(input_weeks)] + list(params)
+    else:
+        query = f"""
+            SELECT
+                week::timestamp AS week,
+                tier AS tier_file,
+                tierdescription AS "tierDescription",
+                issuesymbolidentifier AS "issueSymbolIdentifier",
+                issuename AS "issueName",
+                marketparticipantname AS "marketParticipantName",
+                mpid AS "MPID",
+                totalweeklysharequantity AS "totalWeeklyShareQuantity",
+                totalweeklytradecount AS "totalWeeklyTradeCount",
+                lastupdatedate AS "lastUpdateDate"
+            FROM public.ats_weekly
+            WHERE {base_where}
+            ORDER BY week, tier, issuesymbolidentifier, mpid
+        """
+        query_params = params
+
+    out = query_postgres_df(query, params=query_params)
 
     if out is None or out.empty:
         return pd.DataFrame(columns=REQUIRED_COLS + ["week", "tier_file"])
@@ -222,16 +252,6 @@ def load_from_postgres(
     out["lastUpdateDate"] = pd.to_datetime(out["lastUpdateDate"], errors="coerce").dt.date
     out = out[out["issueSymbolIdentifier"].str.len() > 0]
     out = out[out["MPID"].str.len() > 0]
-
-    if int(input_weeks) > 0 and not out.empty:
-        weeks = sorted(out["week"].dropna().drop_duplicates().tolist())
-        keep = set(weeks[-int(input_weeks):])
-        before = len(out)
-        out = out[out["week"].isin(keep)].copy()
-        _log(
-            f"Windowed ATS input to last {int(input_weeks)} DB weeks: kept {len(out)} rows (from {before})",
-            verbose,
-        )
 
     return out
 
@@ -562,9 +582,8 @@ def main() -> int:
     if args.exclude_etf:
         kws = [k.strip().upper() for k in args.exclude_name_keywords.split(",") if k.strip()]
         if kws:
-            mask = raw["issueName"].astype(str).str.upper().apply(
-                lambda s: any(k in s for k in kws)
-            )
+            pattern = "|".join(re.escape(k) for k in kws)
+            mask = raw["issueName"].astype(str).str.upper().str.contains(pattern, regex=True, na=False)
             before = len(raw)
             raw = raw[~mask].copy()
             after = len(raw)

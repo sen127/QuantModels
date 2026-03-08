@@ -195,12 +195,10 @@ def _db_read_intraday(
     if not tickers or not postgres_available():
         return pd.DataFrame(columns=_CANONICAL_COLS)
 
-    tick_ph = ",".join(["%s"] * len(tickers))
     aliases = _interval_aliases(bar_interval)
-    int_ph = ",".join(["%s"] * len(aliases))
     query = f"""
         SELECT
-            UPPER(ticker) AS ticker,
+            ticker::text AS ticker,
             bar_ts AS ts,
             open::double precision AS open,
             high::double precision AS high,
@@ -208,12 +206,12 @@ def _db_read_intraday(
             close::double precision AS close,
             volume::double precision AS volume
         FROM av_ohlcv_intraday
-        WHERE UPPER(ticker) IN ({tick_ph})
+        WHERE ticker = ANY(%s)
           AND bar_ts BETWEEN %s AND %s
-          AND LOWER(interval) IN ({int_ph})
+          AND interval = ANY(%s)
         ORDER BY ticker, ts
     """
-    params = list(tickers) + [start_dt, end_dt] + [x.lower() for x in aliases]
+    params = [list(tickers), start_dt, end_dt, [x.lower() for x in aliases]]
 
     try:
         out = query_postgres_df(query, params=params)

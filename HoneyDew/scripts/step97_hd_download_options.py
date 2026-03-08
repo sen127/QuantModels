@@ -241,26 +241,25 @@ def _load_latest_ti_for_tickers(
     if not names:
         return pd.DataFrame()
 
-    placeholders = ",".join(["%s"] * len(names))
     query = f"""
         WITH ranked AS (
           SELECT
-            UPPER(ticker) AS ticker,
+            ticker::text AS ticker,
             session_date,
             sma_20,
             sma_50,
             sma_200,
             rsi_14,
-            ROW_NUMBER() OVER (PARTITION BY UPPER(ticker) ORDER BY session_date DESC) AS rn
+            ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY session_date DESC) AS rn
           FROM public.{table_name}
-          WHERE UPPER(ticker) IN ({placeholders})
+          WHERE ticker = ANY(%s)
             AND session_date <= %s
         )
         SELECT ticker, session_date, sma_20, sma_50, sma_200, rsi_14
         FROM ranked
         WHERE rn = 1
     """
-    params: List[Any] = list(names) + [str(asof_date)]
+    params: List[Any] = [list(names), str(asof_date)]
     try:
         out = query_postgres_df(query, params=params)
     except Exception:

@@ -53,6 +53,14 @@ V6_SYSTEM_STATS_5D: dict[str, dict[str, float]] = {
     "S10I": {"wr": 0.9444, "avg": 0.069346, "max_win": 0.159497, "max_loss": -0.112288, "stop": 0.07},
     "S2X_SHORT_TO_LONG": {"wr": 0.8000, "avg": 0.154766, "max_win": 0.271733, "max_loss": -0.067847, "stop": 0.08},
     "S2_SHORT_TO_LONG": {"wr": 0.8000, "avg": 0.154766, "max_win": 0.271733, "max_loss": -0.067847, "stop": 0.08},
+    "SHS1": {"wr": 0.9550, "avg": 0.126400, "max_win": 0.495200, "max_loss": -0.029700, "stop": 0.08},
+    "SHS2": {"wr": 0.8570, "avg": 0.048000, "max_win": 0.253500, "max_loss": -0.092000, "stop": 0.08},
+    "SHS3": {"wr": 0.8330, "avg": 0.080000, "max_win": 0.495200, "max_loss": -0.074000, "stop": 0.09},
+    "SHS4": {"wr": 0.8330, "avg": 0.093100, "max_win": 0.495200, "max_loss": -0.103100, "stop": 0.08},
+    "SHS5": {"wr": 1.0000, "avg": 0.070200, "max_win": 0.240600, "max_loss": 0.002900, "stop": 0.06},
+    "SHS6": {"wr": 0.9170, "avg": 0.057300, "max_win": 0.240600, "max_loss": -0.054300, "stop": 0.07},
+    "SHS7": {"wr": 0.8640, "avg": 0.061300, "max_win": 0.242500, "max_loss": -0.041200, "stop": 0.07},
+    "SHS8": {"wr": 0.8750, "avg": 0.055100, "max_win": 0.147600, "max_loss": -0.089100, "stop": 0.08},
 }
 
 
@@ -96,6 +104,16 @@ def _fmt_pct_signed(v, digits: int = 2) -> str:
     return "n/a"
 
 
+def _fmt_int(v, default: int = 0) -> int:
+    try:
+        x = pd.to_numeric(v, errors="coerce")
+        if pd.notna(x):
+            return int(x)
+    except Exception:
+        pass
+    return int(default)
+
+
 def _resolve_system_stats(row: pd.Series) -> tuple[float, float, float, float, float]:
     sid = str(row.get("v6_system_id", "")).strip()
     base = V6_SYSTEM_STATS_5D.get(sid, {})
@@ -125,10 +143,40 @@ def _latest(paths: Iterable[Path]) -> Path | None:
     return cand[0]
 
 
-def _load_latest_step7_tables(out_dir: Path) -> pd.DataFrame:
+def _latest_for_asof(out_dir: Path, pattern: str, asof_date: str) -> Path | None:
+    preferred = _latest(out_dir.glob(pattern.format(asof_date=asof_date)))
+    if preferred is not None:
+        return preferred
+    wildcard = pattern.format(asof_date="*")
+    return _latest(out_dir.glob(wildcard))
+
+
+def _load_regime_summary(out_dir: Path, asof_date: str) -> dict[str, str]:
+    regime_path = _latest_for_asof(out_dir, "step4_market_regime_{asof_date}*.csv", asof_date)
+    if regime_path is None:
+        return {}
+    try:
+        df = pd.read_csv(regime_path)
+    except Exception:
+        return {}
+    if df.empty:
+        return {}
+    row = df.iloc[0]
+    return {
+        "asof": str(row.get("asof", "")).strip() or asof_date,
+        "regime": str(row.get("regime", "")).strip() or "N/A",
+        "regime_score": _fmt_num(row.get("regime_score"), 1),
+        "risk_mult": _fmt_num(row.get("risk_mult"), 2),
+        "narrative": str(row.get("narrative", "")).strip(),
+        "stale_bdays": str(_fmt_int(row.get("stale_bdays"), 0)),
+        "source_file": str(regime_path),
+    }
+
+
+def _load_latest_step7_tables(out_dir: Path, asof_date: str) -> pd.DataFrame:
     tables: list[pd.DataFrame] = []
     for tier in ("T1", "T2"):
-        trade = _latest(out_dir.glob(f"step7_trade_sheet_*_{tier}.csv"))
+        trade = _latest_for_asof(out_dir, f"step7_trade_sheet*{{asof_date}}_{tier}.csv", asof_date)
         if trade is None:
             continue
         try:
@@ -140,6 +188,41 @@ def _load_latest_step7_tables(out_dir: Path) -> pd.DataFrame:
         d["source_tier"] = tier
         d["source_file"] = str(trade)
         tables.append(d)
+
+    if not tables:
+        # Fallback: orders-only mode (no trade sheet output).
+        # This keeps reporting alive with a reduced data surface.
+        for tier in ("T1", "T2"):
+            orders = _latest_for_asof(out_dir, f"step7_orders*{{asof_date}}_{tier}.csv", asof_date)
+            if orders is None:
+                continue
+            try:
+                d = pd.read_csv(orders)
+            except Exception:
+                continue
+            if d.empty:
+                continue
+            d = d.copy()
+            side_map = {"BUY": "LONG", "SELL_SHORT": "SHORT", "SELL": "SHORT"}
+            d["side"] = d.get("side", "").astype(str).str.upper().map(side_map).fillna(d.get("side", "").astype(str).str.upper())
+            d["shares"] = pd.to_numeric(d.get("qty"), errors="coerce").fillna(0).astype(int)
+            d["readiness_pass"] = 1
+            d["class_priority"] = 0
+            d["quality_score"] = float("nan")
+            d["rr_final"] = float("nan")
+            d["watch_score"] = 0.0
+            d["signal_class"] = d.get("signal_class", "")
+            d["book"] = d.get("book", "")
+            d["v6_system_id"] = d.get("v6_system_id", "")
+            d["v6_system_scope"] = d.get("v6_system_scope", "")
+            d["v6_system_name"] = d.get("v6_system_name", "")
+            d["blocked_reason_code"] = ""
+            d["target_hold_bdays"] = pd.to_numeric(d.get("target_hold_bdays"), errors="coerce")
+            d["kelly_fraction"] = pd.to_numeric(d.get("kelly_fraction"), errors="coerce")
+            d["alloc_risk_budget_dollars"] = pd.to_numeric(d.get("alloc_risk_budget_dollars"), errors="coerce")
+            d["source_tier"] = tier
+            d["source_file"] = str(orders)
+            tables.append(d)
 
     if not tables:
         return pd.DataFrame()
@@ -186,10 +269,21 @@ def _load_latest_step7_tables(out_dir: Path) -> pd.DataFrame:
     return df
 
 
-def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame) -> str:
+def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str]) -> str:
     lines = []
     lines.append(f"HoneyDew Core Orders Report ({asof_date})")
     lines.append("")
+    if regime:
+        lines.append(
+            "Market Regime: "
+            f"{regime.get('regime', 'N/A')} "
+            f"(Score {regime.get('regime_score', 'n/a')}, Risk Mult {regime.get('risk_mult', 'n/a')}, "
+            f"AsOf {regime.get('asof', asof_date)}, Stale {regime.get('stale_bdays', '0')}d)"
+        )
+        narrative = str(regime.get("narrative", "")).strip()
+        if narrative:
+            lines.append(f"Regime Narrative: {narrative}")
+        lines.append("")
     lines.append(f"Allowed orders: {len(allowed)}")
     lines.append(f"Slippage-blocked signals: {len(slippage_blocked)}")
     lines.append("")
@@ -209,7 +303,7 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
                 f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
                 f"Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} | "
                 f"Entry={_fmt_num(r.get('entry_price'))} Stop={_fmt_num(r.get('stop_price'))} TP2={_fmt_num(r.get('tp2'))} | "
-                f"Shares={int(r.get('shares') or 0)} Hold={int(r.get('target_hold_bdays') or 0)}d | "
+                f"Shares={_fmt_int(r.get('shares'))} Hold={_fmt_int(r.get('target_hold_bdays'))}d | "
                 f"Kelly={_fmt_pct(r.get('kelly_fraction'))} Risk=${_fmt_usd(r.get('alloc_risk_budget_dollars'))}"
             )
         lines.append("")
@@ -231,7 +325,7 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
                 f"SYS={r.get('v6_system_id','')} [{r.get('v6_system_scope','')}] | "
                 f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
                 f"reason={r.get('blocked_reason_code','')} | Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} "
-                f"Shares={int(r.get('shares') or 0)}"
+                f"Shares={_fmt_int(r.get('shares'))}"
             )
         lines.append("")
         rc = slippage_blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
@@ -252,7 +346,7 @@ def _badge(side: str) -> str:
     return f"<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#f2f2f2;color:#333;font-weight:700;font-size:11px;'>{html.escape(s)}</span>"
 
 
-def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame) -> str:
+def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str]) -> str:
     out: list[str] = []
     out.append("<html><head><meta charset='utf-8'>")
     out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
@@ -268,6 +362,23 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
         f"Slippage Blocks: <b>{len(slippage_blocked)}</b></div>"
     )
     out.append("</section>")
+
+    if regime:
+        out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
+        out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Market Regime</h2>")
+        out.append(
+            "<div style='color:#334155;'>"
+            f"Regime: <b>{html.escape(str(regime.get('regime', 'N/A')))}</b> | "
+            f"Score: <b>{html.escape(str(regime.get('regime_score', 'n/a')))}</b> | "
+            f"Risk Mult: <b>{html.escape(str(regime.get('risk_mult', 'n/a')))}</b> | "
+            f"AsOf: <b>{html.escape(str(regime.get('asof', asof_date)))}</b> | "
+            f"Stale: <b>{html.escape(str(regime.get('stale_bdays', '0')))}d</b>"
+            "</div>"
+        )
+        narrative = str(regime.get("narrative", "")).strip()
+        if narrative:
+            out.append(f"<div style='margin-top:8px;color:#111;'>{html.escape(narrative)}</div>")
+        out.append("</section>")
 
     # Allowed orders
     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
@@ -301,7 +412,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
                 "<div style='margin-top:6px;color:#111;'>"
                 f"Q={_fmt_num(r.get('quality_score'))}, RR={_fmt_num(r.get('rr_final'))}, "
                 f"Entry={_fmt_num(r.get('entry_price'))}, Stop={_fmt_num(r.get('stop_price'))}, TP2={_fmt_num(r.get('tp2'))}, "
-                f"Shares={int(r.get('shares') or 0)}, Hold={int(r.get('target_hold_bdays') or 0)}d, "
+                f"Shares={_fmt_int(r.get('shares'))}, Hold={_fmt_int(r.get('target_hold_bdays'))}d, "
                 f"Kelly={_fmt_pct(r.get('kelly_fraction'))}, Risk=${_fmt_usd(r.get('alloc_risk_budget_dollars'))}"
                 "</div>"
             )
@@ -340,7 +451,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('blocked_reason_code','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('quality_score'))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('rr_final'))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{int(r.get('shares') or 0)}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_int(r.get('shares'))}</td>")
             out.append("</tr>")
         out.append("</tbody></table></div>")
 
@@ -417,10 +528,11 @@ def main() -> int:
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", asof_date):
         asof_date = dt.date.today().isoformat()
 
-    df = _load_latest_step7_tables(out_dir)
+    regime = _load_regime_summary(out_dir, asof_date)
+    df = _load_latest_step7_tables(out_dir, asof_date)
     if df.empty:
         if args.verbose:
-            print(f"[core-report] no Step7 trade sheet files found in {out_dir}")
+            print(f"[core-report] no Step7 trade/order rows found in {out_dir}")
         return 0
 
     allowed = df[(df["readiness_pass"].fillna(0).astype(int) == 1) & (df["shares"].fillna(0).astype(int) > 0)].copy()
@@ -428,8 +540,8 @@ def main() -> int:
     slippage_mask = blocked_all["blocked_reason_code"].fillna("").astype(str).str.strip().str.contains("slippage_cap", case=False, na=False)
     slippage_blocked = blocked_all[slippage_mask].copy()
 
-    txt = _render_text(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked)
-    html_body = _render_html(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked)
+    txt = _render_text(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime)
+    html_body = _render_html(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime)
 
     subject = f"{asof_date} | HoneyDew Core Orders | Allowed {len(allowed)} | Slippage Blocked {len(slippage_blocked)}"
     if args.dry_run:

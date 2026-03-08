@@ -101,6 +101,7 @@ class Params:
 
     # Output
     include_tier0: bool
+    write_trade_sheet_output: bool
     write_blocked_output: bool
     verbose: bool
 
@@ -198,8 +199,9 @@ def parse_args() -> Params:
         help="Deprecated in uncapped mode (ignored).",
     )
     ap.add_argument("--max-tier2", default=8, type=int, help="Deprecated in uncapped mode (ignored).")
-    ap.add_argument("--max-tier1", default=5, type=int, help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--max-tier1", default=5, type=int, help="Watchlist cap in review sheet (entry signals remain uncapped).")
     ap.add_argument("--include-tier0", action="store_true", help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--no-trade-sheet-output", action="store_true", help="Do not write step7_trade_sheet_*.csv output file.")
     ap.add_argument("--no-blocked-output", action="store_true", help="Do not write step7_blocked_*.csv output file.")
 
     # Side filtering and minimum-trades logic
@@ -325,6 +327,7 @@ def parse_args() -> Params:
         entry_type=str(a.entry_type).upper(),
         time_stop_days=int(a.time_stop_days),
         include_tier0=bool(a.include_tier0),
+        write_trade_sheet_output=not bool(a.no_trade_sheet_output),
         write_blocked_output=not bool(a.no_blocked_output),
         verbose=bool(a.verbose),
         skip_step7b=bool(a.skip_step7b),
@@ -477,7 +480,7 @@ def load_step5(p: Params) -> pd.DataFrame:
 
 
 def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
-    # Step5 now tags executable classes. Keep uncapped review universe.
+    # Keep all executable entry signals, and only a small watch tail for visibility.
     out = df.copy()
     out = out.sort_values(
         ["v6_priority_sort", "class_priority", "quality_score", "watch_score", "watch_rank"],
@@ -485,8 +488,31 @@ def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         kind="mergesort",
     )
     out = out.drop_duplicates(subset=["ticker", "entry_direction"], keep="first")
-    out["review_rank"] = np.arange(1, len(out) + 1)
-    return out
+
+    entry = out[out["entry_signal"].fillna(0).astype(int) == 1].copy()
+    entry["review_source"] = "ENTRY"
+
+    watch_cap = max(0, int(getattr(p, "max_tier1", 0)))
+    watch = out[
+        (out["entry_signal"].fillna(0).astype(int) != 1)
+        & (out["watch_signal"].fillna(0).astype(int) == 1)
+    ].copy()
+
+    if not entry.empty and not watch.empty:
+        entry_keys = entry[["ticker", "entry_direction"]].drop_duplicates().copy()
+        entry_keys["_has_entry"] = 1
+        watch = watch.merge(entry_keys, on=["ticker", "entry_direction"], how="left")
+        watch = watch[watch["_has_entry"].isna()].drop(columns=["_has_entry"], errors="ignore")
+
+    if watch_cap > 0 and not watch.empty:
+        watch = watch.head(watch_cap).copy()
+        watch["review_source"] = "WATCH"
+    else:
+        watch = watch.iloc[0:0].copy()
+
+    review = pd.concat([entry, watch], ignore_index=True)
+    review["review_rank"] = np.arange(1, len(review) + 1)
+    return review
 
 
 def per_trade_risk_budget(p: Params) -> float:
@@ -775,6 +801,8 @@ def policy_gate_check(row: pd.Series, side: str, *, enforce_policy: bool = True)
         return 1, ""
 
     signal_class = str(row.get("signal_class", "")).upper().strip()
+    v6_system_id = str(row.get("v6_system_id", "")).upper().strip()
+    is_v6_short_elite = v6_system_id.startswith("SHS")
     book = str(row.get("book", "")).upper().strip()
     regime = _effective_regime(row)
     entry_regime = str(row.get("entry_regime", "")).upper().strip()
@@ -792,6 +820,10 @@ def policy_gate_check(row: pd.Series, side: str, *, enforce_policy: bool = True)
         return 0, "not_entry_signal"
 
     if side == "SHORT":
+        # V6 short-elite suite is already pre-gated in Step5; do not re-apply legacy
+        # short filters (SHORT_PREMIUM/MID-only), which would invalidate the suite.
+        if is_v6_short_elite:
+            return 1, ""
         if short_allowed != 1:
             return 0, "short_policy_block"
         if signal_class != "SHORT_PREMIUM":
@@ -969,6 +1001,9 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
                 "v6_system_scope": str(row.get("v6_system_scope", "")),
                 "v6_stop_loss_pct": float(pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")) else np.nan,
                 "v6_wr_prior": float(pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")) else np.nan,
+                "v6_avg_5d": float(pd.to_numeric(row.get("v6_avg_5d"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_avg_5d"), errors="coerce")) else np.nan,
+                "v6_max_win_5d": float(pd.to_numeric(row.get("v6_max_win_5d"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_max_win_5d"), errors="coerce")) else np.nan,
+                "v6_max_loss_5d": float(pd.to_numeric(row.get("v6_max_loss_5d"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_max_loss_5d"), errors="coerce")) else np.nan,
                 "v6_version": str(row.get("v6_version", "")),
                 "signal_key": str(row.get("signal_key", "")),
                 "tier_mode": str(row.get("tier_mode", "")),
@@ -994,6 +1029,17 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
 
     out = pd.DataFrame(rows)
     if out.empty:
+        # Zero-signal day: keep minimal schema so downstream code can run safely.
+        out = pd.DataFrame(
+            {
+                "ticker": pd.Series(dtype="object"),
+                "side": pd.Series(dtype="object"),
+                "entry_type": pd.Series(dtype="object"),
+                "readiness_pass": pd.Series(dtype="int64"),
+                "shares": pd.Series(dtype="int64"),
+                "blocked_reason_code": pd.Series(dtype="object"),
+            }
+        )
         return out
 
     # Best-first ordering for allocation.
@@ -1192,14 +1238,18 @@ def main() -> int:
     orders_path = p.out_dir / f"step7_orders_{p.asof_date}{tier}.csv"
     blocked_path = p.out_dir / f"step7_blocked_{p.asof_date}{tier}.csv"
 
-    trade_sheet.to_csv(trade_path, index=False)
+    if p.write_trade_sheet_output:
+        trade_sheet.to_csv(trade_path, index=False)
     orders.to_csv(orders_path, index=False)
     blocked = trade_sheet[trade_sheet["readiness_pass"].fillna(0).astype(int) == 0].copy()
     if p.write_blocked_output:
         blocked.to_csv(blocked_path, index=False)
 
     # Optional: auto-run Step 7b post-processing
-    maybe_run_step7b(p, trade_path=trade_path)
+    if p.write_trade_sheet_output:
+        maybe_run_step7b(p, trade_path=trade_path)
+    elif p.verbose:
+        print("[step7] Step7b auto-run skipped (trade sheet output disabled).")
 
     if p.verbose:
         print(f"Input: {p.in_csv}")
@@ -1210,7 +1260,8 @@ def main() -> int:
         print(f"Per-trade risk budget: base={base_rb:.2f} effective={base_rb * market_risk_mult:.2f}")
         n_ready = int(((trade_sheet["readiness_pass"] == 1) & (trade_sheet["shares"] > 0)).sum())
         print(f"Trade-now rows ready: {n_ready}")
-        print(f"Trade sheet written: {trade_path}")
+        if p.write_trade_sheet_output:
+            print(f"Trade sheet written: {trade_path}")
         print(f"Orders written: {orders_path}")
         if p.write_blocked_output:
             print(f"Blocked written: {blocked_path}")

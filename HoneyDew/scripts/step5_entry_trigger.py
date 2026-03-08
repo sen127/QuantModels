@@ -442,7 +442,7 @@ def _query_security_master_classification(tickers: List[str]) -> pd.DataFrame:
     q = """
         WITH ranked AS (
             SELECT
-                UPPER(CAST(tic AS text)) AS ticker,
+                CAST(tic AS text) AS ticker,
                 COALESCE(
                     NULLIF(BTRIM(CAST(gsubind AS text)), ''),
                     NULLIF(BTRIM(CAST(gind AS text)), ''),
@@ -451,12 +451,12 @@ def _query_security_master_classification(tickers: List[str]) -> pd.DataFrame:
                 ) AS industry,
                 NULLIF(BTRIM(CAST(gsector AS text)), '') AS gics_sector,
                 ROW_NUMBER() OVER (
-                    PARTITION BY UPPER(CAST(tic AS text))
+                    PARTITION BY CAST(tic AS text)
                     ORDER BY instrument_id DESC NULLS LAST
                 ) AS rn
             FROM public.security_master
             WHERE tic IS NOT NULL
-              AND UPPER(CAST(tic AS text)) = ANY(%s)
+              AND CAST(tic AS text) = ANY(%s)
         )
         SELECT ticker, industry, gics_sector
         FROM ranked

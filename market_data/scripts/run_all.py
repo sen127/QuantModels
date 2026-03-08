@@ -159,6 +159,7 @@ def main():
                 "RUN_CORE_BLOCK": "0",
                 "RUN_SNIPER_BLOCK": "0",
                 "RUN_STEP7_INTRADAY": "1",
+                "RUN_STEP4_INTRADAY": "1",
             },
         )
 
@@ -198,6 +199,19 @@ def main():
     # ==========================================
     if args.force == 'daily' or (is_sun_to_fri and hour == 22 and minute == 0):
         print("\n--- Executing Daily Bucket (Nightly Run) ---")
+        if is_weekday:
+            run_task(
+                "AV Company Overview Daily",
+                "market_data/scripts/postgres/av_company_overview_daily.py",
+                [
+                    "--from-db-ohlcv-ok",
+                    "--status-table", "av_company_overview_ticker_status",
+                    "--overview-status-table", "av_company_overview_ticker_status",
+                    "--workers", "4",
+                    "--rpm", "550",
+                    "--batch-size", "100",
+                ],
+            )
         # Task: HoneyDew Full Run (ATS Anomaly + Nightly Setup) at 10 PM
         run_shell_task(
             "HoneyDew Full Run",
@@ -205,20 +219,7 @@ def main():
             {"RUN_CORE_BLOCK": "1", "RUN_STEP7": "1", "RUN_ARCHIVE": "1", "RUN_SNIPER_BLOCK": "0"},
         )
 
-    # Task: AV Company Overview refresh (weekdays 22:30, after HoneyDew core start)
-    if is_weekday and hour == 22 and minute == 30:
-        run_task(
-            "AV Company Overview Daily",
-            "market_data/scripts/postgres/av_company_overview_daily.py",
-            [
-                "--from-db-ohlcv-ok",
-                "--status-table", "av_company_overview_ticker_status",
-                "--overview-status-table", "av_company_overview_ticker_status",
-                "--workers", "4",
-                "--rpm", "550",
-                "--batch-size", "100",
-            ],
-        )
+    # Company overview refresh now runs before the nightly HoneyDew core block.
 
     # Task: AV OHLCV daily incremental refresh (weekdays 20:00)
     if is_sun_to_fri and hour == 20 and minute == 0:

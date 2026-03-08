@@ -3,6 +3,7 @@ Unified Global Intelligence Report Generator.
 Restored to 100% Fidelity after system crash.
 """
 
+import argparse
 import subprocess
 import html as _html
 import os
@@ -358,6 +359,38 @@ def _rank_and_cap_active(active_rows, max_active=10):
         x.pop("_pnl_rank", None)
     return out
 
+
+def _clean_reason_text(value, fallback="aligned"):
+    raw = str(value or "").strip()
+    if not raw or raw.lower() in {"nan", "none", "n/a", "na"}:
+        return fallback
+    return raw
+
+
+def _dedupe_rows(rows, keys):
+    out = []
+    seen = set()
+    for row in rows or []:
+        key = []
+        for field in keys:
+            value = row.get(field, "")
+            if isinstance(value, float) and math.isnan(value):
+                value = ""
+            if field in {"entry", "market", "stop", "target", "score", "pnl"}:
+                try:
+                    value = round(float(value), 6)
+                except Exception:
+                    value = ""
+            else:
+                value = str(value).upper().strip()
+            key.append(value)
+        key_t = tuple(key)
+        if key_t in seen:
+            continue
+        seen.add(key_t)
+        out.append(row)
+    return out
+
 def _cap_active_per_source(active_rows, per_source_cap=5):
     rows = list(active_rows or [])
     if not rows:
@@ -390,10 +423,12 @@ def get_report_data():
     }
     
     # 1. Regime
-    regime_files = sorted(glob.glob(os.path.join(PROJECT_ROOT, "HoneyDew/data/outputs/core/step4_market_regime_*.csv")), reverse=True)
-    if regime_files:
+    regime_file = _latest_existing_file([
+        os.path.join(PROJECT_ROOT, "HoneyDew/data/outputs/core/step4_market_regime_*.csv"),
+    ])
+    if regime_file:
         try:
-            df = pd.read_csv(regime_files[0])
+            df = pd.read_csv(regime_file)
             if not df.empty:
                 data.update({"regime": df.iloc[0]['regime'], "regime_score": df.iloc[0]['regime_score'], "regime_narrative": df.iloc[0]['narrative']})
         except: pass
@@ -445,7 +480,7 @@ def get_report_data():
     # 4. HoneyDew Active (prefer unified combined active ledger)
     combined_active_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/signals/active_signals_combined.csv")
     combined_loaded = False
-    use_combined_active = str(os.getenv("REPORT_USE_COMBINED_ACTIVE", "0")).strip().lower() in {"1", "true", "yes", "on"}
+    use_combined_active = str(os.getenv("REPORT_USE_COMBINED_ACTIVE", "1")).strip().lower() in {"1", "true", "yes", "on"}
     if use_combined_active and os.path.exists(combined_active_path):
         try:
             adf = pd.read_csv(combined_active_path)
@@ -499,17 +534,27 @@ def get_report_data():
                         reason = m.get("reason", "aligned")
                         source_label = "HoneyDew Sniper"
                     else:
-                        p = _num0(r.get("market", r.get("last_price", entry_v)))
+                        spot_px = _num_nan(step99_spot.get(t, math.nan))
+                        ledger_px = _num_nan(r.get("market", r.get("last_price", entry_v)))
+                        p = spot_px if spot_px > 0 else (ledger_px if ledger_px > 0 else entry_v)
                         stop_v = _num0(r.get("stop_loss", r.get("stop", 0)))
                         target_v = _num0(r.get("target_exit", r.get("target", 0)))
                         fail_cnt = int(_num0(r.get("recheck_fail_count", 0)))
                         recheck = "PASS" if fail_cnt == 0 else "FAIL"
-                        reason = str(r.get("readiness_fail_reason", "")).strip() or str(r.get("reason", "")).strip() or "aligned"
+                        reason = _clean_reason_text(r.get("readiness_fail_reason", ""), fallback=_clean_reason_text(r.get("reason", ""), fallback="aligned"))
                         m["rr_model"] = _calc_rr(s, entry_v, stop_v, target_v)
+                        m["signal_class"] = str(r.get("signal_class", "")).upper().strip()
+                        m["book"] = str(r.get("book", "")).upper().strip()
                         m["v6_system_id"] = str(r.get("v6_system_id", "")).upper().strip()
                         m["v6_system_scope"] = str(r.get("v6_system_scope", "")).upper().strip()
                         m["v6_wr_prior"] = _num_nan(r.get("v6_wr_prior", math.nan))
                         m["v6_stop_loss_pct"] = _num_nan(r.get("v6_stop_loss_pct", math.nan))
+                        m["quality_score"] = _num0(r.get("quality_score", math.nan))
+                        m["hold_bdays"] = int(_num0(r.get("target_hold_bdays", 0)))
+                        m["planned_exit_date"] = str(r.get("planned_exit_date", "")).strip()
+                        m["kelly_fraction"] = _num0(r.get("kelly_fraction", math.nan))
+                        m["alloc_risk_budget_dollars"] = _num0(r.get("alloc_risk_budget_dollars", math.nan))
+                        m["position_risk_cap_dollars"] = _num0(r.get("position_risk_cap_dollars", math.nan))
                         source_label = "HoneyDew Core"
 
                     rr = _calc_rr(s, entry_v, stop_v, target_v)
@@ -529,6 +574,8 @@ def get_report_data():
                         "metrics": m,
                         "news_sig": data["news_sig"].get(t, _default_news_sig()),
                         "source": source_label,
+                        "entry_ts": str(r.get("entry_ts", "")).strip(),
+                        "exit_ts": "",
                     })
                 combined_loaded = True
         except:
@@ -608,11 +655,14 @@ def get_report_data():
         if os.path.exists(core_pos_path):
             try:
                 cdf = pd.read_csv(core_pos_path)
+                step99_spot = _load_step99_spot_map()
                 for _, r in cdf.iterrows():
                     t = str(r.get("ticker", "")).upper().strip()
                     s = str(r.get("side", "")).upper().strip()
                     entry_v = _num0(r.get("entry_price", 0))
-                    market_v = _num0(r.get("last_price", entry_v))
+                    spot_px = _num_nan(step99_spot.get(t, math.nan))
+                    ledger_px = _num_nan(r.get("last_price", entry_v))
+                    market_v = spot_px if spot_px > 0 else (ledger_px if ledger_px > 0 else entry_v)
                     stop_v = _num0(r.get("stop_loss", 0))
                     target_v = _num0(r.get("target_exit", 0))
                     rr = _calc_rr(s, entry_v, stop_v, target_v)
@@ -629,7 +679,7 @@ def get_report_data():
                         "stop": stop_v,
                         "target": target_v,
                         "recheck": "PASS" if fail_cnt == 0 else "FAIL",
-                        "reason": str(r.get("readiness_fail_reason", "")).strip() or "aligned",
+                        "reason": _clean_reason_text(r.get("readiness_fail_reason", ""), fallback="aligned"),
                         "metrics": {
                             "gex": 0.0,
                             "flow": 0.0,
@@ -651,6 +701,8 @@ def get_report_data():
                         },
                         "news_sig": data["news_sig"].get(t, _default_news_sig()),
                         "source": "HoneyDew Core",
+                        "entry_ts": str(r.get("entry_ts", "")).strip(),
+                        "exit_ts": "",
                     })
             except:
                 pass
@@ -670,7 +722,9 @@ def get_report_data():
                         "reason": r.get("exit_reason", "unknown"), "redd": _num0(r.get("redd")),
                         "age": int(_num0(r.get("age_bdays"))), "price": _num0(r.get("exit_price")),
                         "pnl_usd": _num_nan(r.get("pnl_usd", math.nan)),
-                        "source": "SNIPER"
+                        "source": "SNIPER",
+                        "entry_ts": str(r.get("entry_ts", "")).strip(),
+                        "exit_ts": str(r.get("exit_ts", "")).strip(),
                     })
         except: pass
 
@@ -693,6 +747,8 @@ def get_report_data():
                         "price": _num0(r.get("exit_price")),
                         "pnl_usd": _num_nan(r.get("pnl_usd", math.nan)),
                         "source": "CORE",
+                        "entry_ts": str(r.get("entry_ts", "")).strip(),
+                        "exit_ts": str(r.get("exit_ts", "")).strip(),
                     })
         except:
             pass
@@ -800,6 +856,7 @@ def get_report_data():
         per_source_cap = int(str(os.getenv("REPORT_ACTIVE_MAX_PER_SOURCE", "5")).strip() or "5")
     except Exception:
         per_source_cap = 5
+    data["active"] = _dedupe_rows(data["active"], keys=["source", "ticker", "side", "entry_ts", "entry", "stop", "target"])
     data["active"] = _cap_active_per_source(data["active"], per_source_cap=per_source_cap)
 
     # Combined active list cap (default 10) ranked by RR first.
@@ -808,10 +865,21 @@ def get_report_data():
     except Exception:
         active_cap = 10
     data["active"] = _rank_and_cap_active(data["active"], max_active=active_cap)
+    data["candidates"] = _dedupe_rows(data["candidates"], keys=["source", "ticker", "side"])
+    data["watchlist"] = _dedupe_rows(data["watchlist"], keys=["source", "ticker", "side"])
+    data["recent_exits"] = _dedupe_rows(data["recent_exits"], keys=["source", "ticker", "side", "reason"])
+    data["recent_exits"] = sorted(
+        data["recent_exits"],
+        key=lambda x: str(x.get("exit_ts", "")),
+        reverse=True,
+    )[:12]
 
     return data
 
 def main():
+    ap = argparse.ArgumentParser(description="Generate and optionally send the automated HoneyDew/LeapFrog report.")
+    ap.add_argument("--dry-run", action="store_true", help="Render report but do not send email.")
+    args = ap.parse_args()
     load_env()
     raw = get_report_data()
     use_ai = str(os.getenv("REPORT_USE_AI", "0")).strip().lower() in {"1", "true", "yes", "on"}
@@ -1250,6 +1318,10 @@ def main():
 
     msg.attach(MIMEText(final_text, "plain", "utf-8"))
     msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+    if args.dry_run:
+        print("EMAIL_DRY_RUN=1")
+        return
 
     try:
         if smtp_ssl or smtp_port == 465:

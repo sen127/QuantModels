@@ -220,10 +220,9 @@ def _db_read_ohlcv(tickers: Sequence[str], start_date: date, end_date: date) -> 
     if not tickers or not postgres_available():
         return pd.DataFrame(columns=_CANONICAL_COLUMNS)
 
-    placeholders = ",".join(["%s"] * len(tickers))
     query = f"""
         SELECT
-            UPPER(ticker) AS ticker,
+            ticker::text AS ticker,
             session_date AS date,
             open::double precision AS open,
             high::double precision AS high,
@@ -231,11 +230,11 @@ def _db_read_ohlcv(tickers: Sequence[str], start_date: date, end_date: date) -> 
             close::double precision AS close,
             volume::double precision AS volume
         FROM av_ohlcv_daily
-        WHERE UPPER(ticker) IN ({placeholders})
+        WHERE ticker = ANY(%s)
           AND session_date BETWEEN %s AND %s
         ORDER BY ticker, session_date
     """
-    params = list(tickers) + [start_date, end_date]
+    params = [list(tickers), start_date, end_date]
 
     try:
         out = query_postgres_df(query, params=params)
@@ -321,18 +320,17 @@ def _db_upsert_ohlcv(vendor_rows: pd.DataFrame) -> None:
 def _db_read_ticker_status(tickers: Sequence[str]) -> dict[str, dict[str, object]]:
     if not tickers or not postgres_available():
         return {}
-    placeholders = ",".join(["%s"] * len(tickers))
     query = f"""
         SELECT
-            UPPER(ticker) AS ticker,
+            ticker::text AS ticker,
             LOWER(COALESCE(status, '')) AS status,
             last_success,
             last_attempt
         FROM av_ohlcv_ticker_status
-        WHERE UPPER(ticker) IN ({placeholders})
+        WHERE ticker = ANY(%s)
     """
     try:
-        df = query_postgres_df(query, params=list(tickers))
+        df = query_postgres_df(query, params=[list(tickers)])
     except Exception:
         return {}
     if df is None or df.empty:
