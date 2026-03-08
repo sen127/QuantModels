@@ -1,0 +1,493 @@
+HoneyDew v6e — Short Elite Filter Suite
+8 Systems  |  ATS Distribution Framework  |  84.5% Win Rate Portfolio
+HoneyDew v6e Research  |  March 2026  |  Confidential
+Signals
+Win Rate
+Avg PnL
+Median
+Max Win
+W/L Ratio
+129
+84.5%
++6.22%
++4.98%
++49.5%
+2.10x
+Base: 5,552 short signals at 52.8% WR, avg +0.36%  →  Filter to 129 trades (2.3%) at 84.5% WR, avg +6.22%
+Winners: 109  avg +8.06%   |   Losers: 20  avg -3.84%   |   Max loss: -10.3%
+1. Why Shorts Are Fundamentally Different From Longs
+The 9-system Long Suite exploits institutional ACCUMULATION — quiet buying building to a breakout. Short systems exploit the mirror image: institutional DISTRIBUTION — quiet selling as institutions exit positions in deteriorating stocks.
+THE CORE ASYMMETRY: For longs, the signal is "compression before breakout." For shorts, the signal is "distribution after the peak." The ATS (Alternative Trading System) data tells both stories — but in opposite directions. For longs, ATS z-score declining + rising slope = smart money building quietly. For shorts, ATS volume FAR from its 12-week peak (off_peak > 0.8) + current ATS still anomalously HIGH = institutions are STILL selling actively into a stock that already broke down.
+Dimension
+LONG Systems (accumulation)
+SHORT Systems (distribution)
+Primary ATS signal
+ats_z_slope > 0 (rising = buying building)
+ats_pct_off_peak > 0.7 (fading from peak = distribution)
+Secondary ATS
+ats_z < -0.5 (quiet = stealth accumulation)
+ats_z > 1.0 (still high = active institutional selling)
+Price structure
+sma20_dist < 0.02 (tight to MA = coiled)
+sma20_dist < -0.08 (extended below MA = broken)
+Macro filter
+sma200_slope > 0.003 (macro uptrend)
+sma200_slope < 0 (macro flat or declining)
+Structural filter
+ATR < 0.3 (compressed = stored energy)
+compression < 10 (moving = profits possible)
+Timing signal
+RSI_accel < -3 (selling exhausting)
+mom_5d > 0.02 (short AFTER bounce = optimal entry)
+Regime
+Works in BULL, NEUTRAL, PB
+Works best in BULL (surprisingly) — more on this below
+Stop rule
+-5% to -8%
+-8% to -10% (shorts gap violently)
+1.1  Why "BULL" Regime is the Best Short Regime
+Counter-intuitively, the highest-quality shorts come from the BULL regime, not NEUTRAL. Here is why:
+In BULL regime, the market is rising — which creates the perfect "distribution under cover" dynamic. Institutions can sell into retail buying without moving the price too much. The stock breaks down while the market holds up.
+NEUTRAL regime has 45.5% WR for shorts (below 50% — shorts actually LOSE money on average). In neutral markets, stocks can go either way without a macro tailwind for the downside.
+The "BULL" flag on a short signal means the MARKET is BULL — not the individual stock. The stock is weak relative to a strong market = relative weakness = the strongest short setup.
+Combo
+N
+WR
+Avg
+Max Loss
+Verdict
+BULL|B_LATENT
+2,656
+55.6%
++0.81%
+-273.6%
+★ USE — with filters
+BULL|MID
+1,921
+53.8%
++0.49%
+-55.6%
+★ USE — with filters
+NEUTRAL|B_LATENT
+725
+45.5%
+-0.79%
+-80.4%
+✗ AVOID — structurally broken
+NEUTRAL|MID
+227
+37.4%
+-2.00%
+-24.5%
+✗ AVOID — negative EV
+BULL|A_EXPANDED
+19
+26.3%
+-1.89%
+-11.2%
+✗ AVOID — too small + wrong direction
+2. The Short Master Equation — Three-Layer Framework
+Every elite short system satisfies three structural conditions that mirror the long framework but with short-specific factor directions:
+Layer
+Factor(s)
+Threshold
+Economic Meaning
+I
+DISTRIBUTION
+CONFIRMED
+ats_pct_off_peak
++ ats_z
+> 0.7-0.8
++ > 1.0
+ATS volume is 70-80%+ BELOW its 12-week peak — institutions have been consistently selling. But current ATS is still anomalously HIGH (z>1) — meaning they are STILL selling. This two-part check separates sustained distribution from a brief blip.
+II
+STRUCTURE
+BROKEN
+ret_20d OR sma50_vs_200 OR sma50_dist
+< -0.15 OR < -0.1 OR < -0.12
+The stock has already established a downtrend. Not a guess — a confirmed breakdown. ret_20d < -0.15 means it fell 15%+ in 20 days. sma50 below sma200 by 10%+ = death cross entrenched. This is not the start — it is a continuation with momentum.
+III
+ENTRY
+TIMING
+compression < 10 OR mom_5d > 0.02 OR tstat > 0.5
+Threshold met
+The stock is either actively moving (compression<10 = not stagnant) OR just had a dead-cat bounce (mom_5d>0.02, tstat>0.5). Shorting into a bounce is the optimal entry — maximum premium before the next leg down.
+SHORT WIN RATE EQUATION: [Sustained Distribution (ats_off_peak)] × [Broken Structure (ret_20d / SMA stack)] × [Active Entry (compression / bounce)] = 83-96% WR. Miss any one of these three and WR drops toward the 55% base.
+3. Short-Specific Factor Analysis
+3.1  ATS Peak-Off (ats_pct_off_peak) — The Distribution Detector
+ats_pct_off_peak_12w measures how far the current week's ATS percentile is below its 12-week peak. A value of 0.8 means the current ATS percentile is 80% below where it was at its peak.
+ats_pct_off_peak > 0.8: Institutions bought heavily (peak), then steadily reduced exposure. The stock is now in full distribution — the buying that created the pattern is gone. This is NOT a bearish reading of ATS in isolation — it is the RELATIVE change from peak that matters.
+Why it works for shorts specifically: When ATS volume peaks then fades, it traces the lifecycle of institutional positioning. Peak = maximum accumulation. Fade = distribution. Stocks where this cycle is advanced (80%+ from peak) have already lost their institutional support and are vulnerable to sustained selling.
+Combined with ats_z > 1.0 (current week still high): This creates a "fading but still active" pattern — the smart money is in the late stages of distribution, not done yet. There is still fuel for the short.
+3.2  Compression Score — The Short Volatility Filter
+Compression score works OPPOSITE for shorts vs. longs. For longs, low compression = coiling energy = buy. For shorts, low compression is also a required condition — but for a different reason: volatility creates profit opportunity.
+compression < 10 for shorts: The stock's recent price action is "uncompressed" — it is actively moving and making meaningful daily ranges. A stock with compression > 30 in a short context is grinding sideways — insufficient directional movement to generate a profitable 5-day short.
+Why not simply use ATR? Compression integrates multiple volatility signals over a longer window and is less susceptible to single-day outliers. A compression score near zero means consistent directional movement — exactly what a short needs.
+3.3  mom_5d and tstat — The Dead-Cat Bounce Entry
+The most counter-intuitive short finding: shorting AFTER a small bounce produces better results than shorting into a continuation decline.
+mom_5d > 0.02 (stock up 2%+ in 5 days): Dead-cat bounce confirmed. The stock rallied briefly but remains in a broken structure. This rally creates two advantages: (1) the short entry price is better (higher), (2) the bounce has exhausted the buyers who were waiting to "buy the dip."
+tstat > 0.5 (recent returns statistically positive): Same logic — the stock briefly looks "recovering." Retail buyers pile in on the bounce. Institutions who have been distributing see this as an opportunity to complete their exit. You short with them.
+Economic reason this works in BULL|MID specifically: In a MID-tier stock within a BULL market regime, retail attention is lower, bounces are mechanically driven (short covering), and institutional distribution resumes faster after the bounce exhausts.
+3.4  SMA Stack — The Structural Confirmation
+Three SMA-based conditions that confirm the trend structure has broken, used across multiple systems:
+sma50_vs_200 < -0.1 (death cross, 50d is 10%+ below 200d): Not just a death cross — an entrenched one. When the 50d MA is 10%+ below the 200d, the short-term trend has been below the long-term trend for weeks. Mean reversion to the upside is nearly impossible in the 5d window.
+sma200_slope < -0.002 (200d MA declining at meaningful rate): The macro structure is deteriorating. Every technical rally is a lower high. The 200d MA itself is a moving target going DOWN.
+sma50_dist < -0.12 (price 12%+ below 50d MA): Combined with a broken SMA stack, this means price is already significantly below a declining 50d MA — maximum downside momentum present.
+4. Complete Short System Specifications — All 8 Systems
+4 systems target BULL|B_LATENT, 4 target BULL|MID. All use AND logic — every condition must be true. Apply as OR scan across all systems.
+Red/Dark Red = BULL|B_LATENT systems
+Orange/Amber = BULL|MID systems
+#
+System
+3 Filters (ALL must pass)
+Scope
+N
+WR%
+Avg
+MaxW
+MaxL
+Stop
+S1
+BULL|B_LAT ATS Distribution+Trend
+ats_pct_off_peak>0.8 + ats_z>1.0 + ret_20d<-0.15
+B|BL
+22
+95.5%
++12.6%
+50%
+-3%
+-8%
+S2
+BULL|B_LAT Macro Bear+SMA Stack
+ats_pct_off_peak>0.8 + sma200_slope<-0.002 + sma50_dist<-0.12
+B|BL
+21
+85.7%
++4.8%
+25%
+-9%
+-8%
+S3
+BULL|B_LAT High ATS+DeathCross+Deep
+ats_z>2.0 + sma50_vs_200<-0.1 + sma20_dist<-0.08
+B|BL
+36
+83.3%
++8.0%
+50%
+-7%
+-9%
+S4
+BULL|B_LAT ATS+Bounce HiFreq
+ats_pct_off_peak>0.7 + ats_z>1.0 + ret_20d<-0.15
+B|BL
+30
+83.3%
++9.3%
+50%
+-10%
+-8%
+S5
+BULL|MID Compression+ATS+Bounce
+compression<8 + ats_pct_off_peak>0.6 + mom_5d>0.02
+B|MID
+12
+100.0%
++7.0%
+24%
+0%
+-6%
+S6
+BULL|MID Compression+ATS+Tstat
+compression<10 + ats_pct_off_peak>0.5 + tstat>0.5
+B|MID
+12
+91.7%
++5.7%
+24%
+-5%
+-7%
+S7
+BULL|MID ATS+FlatMacro+Active
+ats_pct_off_peak>0.8 + ats_z>1.0 + sma200_slope<0.0
+B|MID
+22
+86.4%
++6.1%
+24%
+-4%
+-7%
+S8
+BULL|MID ATS+Downtrend+Drop
+ats_pct_off_peak>0.8 + ats_z>1.0 + ret_20d<-0.15
+B|MID
+16
+87.5%
++5.5%
+15%
+-9%
+-8%
+System S1 — BULL|B_LATENT ATS Distribution + Momentum  [95.5% WR, N=22]
+The most powerful short system. Three conditions that identify the precise moment of maximum institutional distribution pressure. avg PnL +12.64%, W/L ratio 4.51x — the best risk-adjusted profile of any system in the entire suite (long or short).
+ats_pct_off_peak > 0.8: ATS volume is 80%+ below its 12-week peak. Peak was the accumulation top. Now 80%+ of those buyers are gone. The stock is in late-stage distribution.
+ats_z > 1.0: Despite the fade from peak, current ATS activity is still above average. This is the key — the selling is not done. "Faded but still active" = institutions actively completing exit.
+ret_20d < -0.15: Stock already fell 15%+ in 20 days. This is not a guess — it is a confirmed breakdown with momentum. The trend is established. Adding the ATS signal confirms it is not a random sell-off but a deliberate exit.
+Result: 21/22 winners. One loser at -3%. Every winner averaged +13.4%. This is the asymmetric outcome that short systems are capable of when all three institutional signals align.
+Systems S5 & S6 — BULL|MID Bounce Entry Systems  [100% / 91.7% WR]
+The most surprising finding: 100% WR on 12 trades in MID lane using a dead-cat bounce entry. The logic is specific to BULL|MID behavior.
+compression < 8 + mom_5d > 0.02 (System S5): The stock has been actively moving (uncompressed) AND bounced 2%+ in the last 5 days. In a BULL market with a MID-tier stock, this bounce is mechanically driven by short covering and retail dip-buyers. Institutions use it to complete distribution.
+Why MID lane specifically: B_LATENT stocks in a bull market have enough institutional support to sustain bounces longer. MID stocks (in the mid-tier of the signal quality distribution) are more susceptible to momentum reversals — the bounce exhausts faster.
+ats_pct_off_peak > 0.5-0.6: The distribution threshold is lower for MID (0.5-0.6 vs 0.7-0.8 for B_LATENT). MID stocks have smaller institutional float — less needed to confirm distribution.
+System S3 — BULL|B_LATENT Death Cross + High ATS  [83.3% WR, N=36 — Highest Frequency]
+The frequency champion: 36 trades at 83.3% WR. The death cross filter (sma50_vs_200 < -0.1) combined with ats_z > 2.0 (extreme ATS anomaly) creates a high-frequency signal that captures the most common short configuration in the dataset.
+ats_z > 2.0: This is a rare reading — current ATS weekly volume is more than 2 standard deviations above its 12-week mean. In the context of a broken structure (death cross), anomalously high ATS = panic selling or forced selling by institutions.
+sma50_vs_200 < -0.1 + sma20_dist < -0.08: Double confirmation — the stock is in an entrenched death cross (50d 10%+ below 200d) AND price is currently 8%+ below its 20d MA. Not just structurally broken, but actively in the down leg.
+avg_W = +10.1%: Despite being the highest-frequency system, the average winner is still double-digit. The combination of ATS anomaly + structural breakdown selects for stocks with significant remaining downside.
+5. Combined Short Portfolio Statistics
+PRECISION Book
+(S1,S2,S5,S6,S7)
+FREQUENCY Book
+(S3,S4,S8)
+De-dup overlap
+COMBINED
+~60 trades
+~91% WR
+avg +7.5%
+stop -6% to -8%
+~82 trades
+~83-84% WR
+avg +7-9%
+stop -8% to -9%
+~13 shared
+(counted once)
+129 unique
+84.5% WR
++6.22% avg
+-10.3% max loss
+5.1  Weekly Signal Calendar
+Short signals are clustered in BULL-regime weeks (W49-W07) and peak bull transition periods. NEUTRAL weeks (W08-W09) have no elite short signals — consistent with the structural finding that NEUTRAL shorts have negative EV.
+Week
+N
+WR
+Avg PnL
+Regime
+PB
+Notes
+2025-W01
+1
+0.0%
+-8.9%
+BULL/PB
+1
+Low N. Bull regime only 1 elite trade — early dataset start.
+2025-W49
+1
+0.0%
+-4.7%
+PB
+1
+Single trade loss. Insufficient for pattern judgement.
+2025-W50
+11
+81.8%
++5.3%
+PB
+11
+10/11 winners. Strong peak bull short week.
+2025-W52
+9
+88.9%
++1.0%
+PB
+9
+Active holiday week distributions.
+2026-W01
+2
+50.0%
++1.0%
+PB
+2
+2 trades only. Sparse — same structural Jan gap as longs.
+2026-W02
+9
+88.9%
++5.9%
+PB
+9
+Consistent PB distribution week.
+2026-W03
+10
+90.0%
++6.7%
+PB/BULL
+9
+Excellent: 9/10 winners avg +6.7%.
+2026-W04
+8
+75.0%
++5.4%
+BULL
+3
+Regime transition. Mixed but profitable.
+2026-W05
+38
+84.2%
++7.1%
+PB/BULL
+17
+Highest frequency week. 32/38 winners.
+2026-W06
+16
+87.5%
++9.1%
+BULL
+4
+Excellent. avg +9.1% — strong downtrends present.
+2026-W07
+18
+88.9%
++5.2%
+BULL
+6
+Regime moving to NEUTRAL. Still strong.
+2026-W08
+3
+100.0%
++17.5%
+NEUTRAL
+0
+3 perfect trades — rare BULL laggards in neutral week.
+2026-W09
+3
+100.0%
++6.6%
+NEUTRAL
+0
+Same pattern. High quality but very few signals.
+TOTAL
+129
+84.5%
++6.22%
+BULL/PB
+72
+Base 52.8% WR → Elite 84.5% WR. 109 winners avg +8.06%. 20 losers avg -3.84%.
+W49 and W01: Only 1-2 elite signals. Same structural gap as longs — low-signal transition weeks. The W01 Jan gap affects shorts for the same reason as longs: low signal volume + extended stocks from the Dec rally. Accept sparse coverage rather than lowering the bar.
+6. Implementation — Short-Specific Considerations
+6.1  Stop Rules — Shorts Require Wider Stops
+Shorts have an asymmetric loss profile that longs do not. A stock can only go to zero (100% gain), but it can theoretically go to infinity (unlimited loss). The -273.6% max loss in BULL|B_LATENT unfiltered data is a real data point that demands hard stops.
+PRECISION Book (S1, S2, S5, S6, S7): -6% to -8% hard stop. These systems have tighter max losses in-sample (-3% to -9%). Set stop at 1.5x the largest historical per-trade loss for each system.
+FREQUENCY Book (S3, S4, S8): -8% to -10% hard stop. These systems have slightly wider losses (-7% to -10% in-sample). The wider stop is justified by the higher average win (+8-9%) and reasonable W/L ratio.
+TIME STOP: All short positions should have a 5-day time exit regardless of P&L. Short positions that do not move in 5 days are "stalled" — the catalysts are not confirming. Exit flat and reassess.
+HARD RULE: Never hold a short into an earnings announcement. The gap-up risk (as seen in the base data: -273.6% max loss) is existential. Check earnings calendar before entry.
+6.2  Factor Pipeline — New Factors Needed
+Factor
+Status
+Definition
+Systems
+Priority
+ats_pct_off_peak_12w
+ADD — CRITICAL
+1 - (current_ats_pct / max_ats_pct_12w)
+S1,S2,S4,S5,S6,S7,S8 (7/8 systems)
+P0 — BLOCKS 7 SYSTEMS
+ats_z_score
+READY
+step01_history z_score
+S1,S3,S4,S7,S8
+In pipeline
+sma200_slope_20d
+ADD (same as long)
+(SMA200_today - SMA200_20d_ago)/SMA200_20d_ago
+S2,S7
+P1 — shared with long pipeline
+sma50_vs_200
+READY
+step05__sma50_vs_200
+S3
+In pipeline as sma50_vs_200
+sma50_dist
+READY
+step05__sma50_dist
+S2
+In pipeline
+sma20_dist
+READY
+step05__sma20_dist
+S3
+In pipeline
+compression
+READY
+step05__compression_score
+S5,S6
+In pipeline
+ret_20d
+READY
+step05__ret_20d
+S1,S4,S8
+In pipeline
+mom_5d (derived)
+COMPUTE
+sum(t_ret...t_minus4)
+S5
+Derive from t_ret cols
+tstat (derived)
+COMPUTE
+mean/se of last 5 daily rets
+S6
+Derive from t_ret cols
+CRITICAL: ats_pct_off_peak_12w is the most important new factor for the short suite — it unlocks 7 of 8 systems. It is a simple computation: for each trade date, find the max ATS percentile over the trailing 12 weeks, then compute 1 - (current/max). This can be computed from the existing ats_pct_4w data with a rolling maximum.
+6.3  Scanner Logic
+Step 1: Filter to SHORT direction signals only. Exclude any NEUTRAL regime trades (base WR 37-45% — negative EV regardless of filters).
+Step 2: Apply regime+lane scope: BULL|B_LATENT for S1-S4, BULL|MID for S5-S8.
+Step 3: Check all 3 conditions for each system (AND logic). Mark as ELITE if ANY system fires (OR logic across systems).
+Step 4: Compute ats_pct_off_peak_12w at scan time (rolling 12-week max of ATS percentile per ticker).
+Step 5: Compute mom_5d and tstat from daily return columns.
+Step 6: Check earnings calendar. Any short signal within 5 days of earnings = SKIP regardless of system match.
+Step 7: Apply stop at entry: PRECISION book -7% hard stop, FREQUENCY book -9% hard stop. 5-day time exit.
+6.4  Out-of-Sample Validation Priority
+1. VALIDATE S1 first (95.5% WR, N=22): Highest WR but smallest N for a flagship system. Need 30+ OOS trades to confirm. This is the single most important system to validate.
+2. VALIDATE S3 next (N=36, highest frequency): More trades = faster confidence building. S3 is the workhorse system.
+3. PAPER TRADE S5/S6: 100% and 91.7% WR on N=12 each — statistically too small for full deployment. Paper trade 3-4 weeks before live.
+4. MONITOR NEUTRAL regime: Base WR is 45.5%. Do not attempt to filter neutral shorts down to elite level — the pool is too small and the baseline too weak.
+OVERFITTING WARNING: S1, S5, S6 all have N < 25 trades. In-sample results of 91-100% WR are in-sample discoveries. Treat as high-confidence hypotheses — not proven edges. Confidence interval lower bound on N=22 at 100% WR is ~72% at 95% CI. Still compelling, but deploy at reduced size until OOS sample exceeds 30 trades.
+7. Long vs Short — Side-by-Side Comparison
+Metric
+LONG Portfolio (18 systems)
+SHORT Portfolio (8 systems)
+Total elite trades
+184 (3.6% of 5,076)
+129 (2.3% of 5,552)
+Win Rate
+89.7%
+84.5%
+Avg PnL
++6.71%
++6.22%
+Max Win
++44%
++49.5%
+Max Loss
+-12%
+-10.3%
+W/L $ ratio
+1.88x
+2.10x
+Primary lane
+B_LATENT (all 18)
+B_LATENT + MID
+Best regime
+BULL + NEUTRAL + PB
+BULL only
+Hardest factor
+sma200_slope (add to pipeline)
+ats_pct_off_peak (add to pipeline)
+Stop rule
+-5% to -8% by book
+-6% to -9% by book + time exit
+Earnings risk
+Low (longs gap occasionally)
+HIGH — must check before entry
+Signal frequency
+~13 trades/week
+~10 trades/week (in BULL weeks)
+HoneyDew v6e  |  Short Elite Suite  |  8 Systems  |  129 Trades  |  84.5% WR  |  March 2026  |  Confidential
