@@ -1,0 +1,94 @@
+{
+  "input_path": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/ema_slope_accel/final_only_ema10_s5_theta025_rsi_deriv_w3/hd_parameter_analysis_live_v6e_annotated.csv",
+  "input_rows": 97855,
+  "base_rows_after_prefilters_5d": 4229,
+  "prefilter_notes": {
+    "direction": "step05__final_direction == LONG",
+    "horizon": "5d_ret not null",
+    "exclude_sector": "step05__sector != 40",
+    "exclude_quality": "step05__quality_score != 10",
+    "exclude_phase": "ats_phase_label != SATURATED_HIGH"
+  },
+  "locked_mapping": {
+    "lane_col": "step05__lane_norm",
+    "bull_scope": "step04__regime == BULL (includes peak bull rows)",
+    "peak_bull_scope": "step04__is_peak_bull == 1",
+    "ats_z_col": "step05__step01_history__z_score",
+    "vwap_col": "step05__vwap_dist_pct (raw, not abs)",
+    "tstat_col": "v6l2_tstat_5bar from t_ret..t_minus_4_ret, ddof=0"
+  },
+  "independent_systems": {
+    "sum_N": 186,
+    "sum_abs_N_delta_vs_doc": 0.0
+  },
+  "union_combined": {
+    "N": 147,
+    "wins": 133,
+    "losses": 14,
+    "wr": 90.47619047619048,
+    "avg": 7.006787884867402,
+    "median": 4.80226101635281,
+    "avgW": 7.967579354138442,
+    "avgL": -2.1207310732074918,
+    "maxW": 40.543364681295714,
+    "maxL": -12.94423108130037,
+    "wl_ratio": 3.756996563495392
+  },
+  "priority_combined": {
+    "N": 147,
+    "wins": 133,
+    "losses": 14,
+    "wr": 90.47619047619048,
+    "avg": 7.006787884867402,
+    "median": 4.80226101635281,
+    "avgW": 7.967579354138442,
+    "avgL": -2.1207310732074918,
+    "maxW": 40.543364681295714,
+    "maxL": -12.94423108130037,
+    "wl_ratio": 3.756996563495392
+  },
+  "doc_combined_reference": {
+    "N": 147,
+    "wr": 88.4,
+    "avg": 7.01,
+    "avgW": 8.15,
+    "avgL": -1.71,
+    "maxW": 41.0,
+    "maxL": -13.0,
+    "wins": 130,
+    "losses": 17
+  },
+  "doc_delta_union": {
+    "dN": 0,
+    "dWR": 2.076190476190476,
+    "dAVG": -0.0032121151325981145,
+    "dMaxW": -0.4566353187042864,
+    "dMaxL": 0.05576891869963063,
+    "dWins": 3,
+    "dLosses": -3
+  },
+  "priority_order": [
+    "N3",
+    "N1",
+    "B1",
+    "P1",
+    "P2",
+    "N2",
+    "B3",
+    "N4",
+    "QS1",
+    "B2",
+    "T1B1",
+    "T1B2",
+    "M1",
+    "A2",
+    "A1"
+  ],
+  "output_files": {
+    "independent_stats": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/longelite_v2_15systems_validation_20260308/v6_longelite_v2_15systems_independent_stats.csv",
+    "union_signals": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/longelite_v2_15systems_validation_20260308/v6_longelite_v2_15systems_union_signals.csv",
+    "priority_signals": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/longelite_v2_15systems_validation_20260308/v6_longelite_v2_15systems_priority_signals.csv",
+    "priority_assigned_stats": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/longelite_v2_15systems_validation_20260308/v6_longelite_v2_15systems_priority_assigned_stats.csv",
+    "weekly_calendar": "/Users/bhimmishra/code_with_bhim/QuantModels/research/models/HoneyDew/20260304_08/v6/longelite_v2_15systems_validation_20260308/v6_longelite_v2_15systems_weekly_calendar.csv"
+  }
+}
