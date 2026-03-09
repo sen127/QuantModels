@@ -11,7 +11,7 @@ from datetime import datetime, date, timedelta
 import uuid
 from datetime import timezone
 from pathlib import Path
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 import subprocess
 import re
 import requests
@@ -64,6 +64,10 @@ try:
     from utilities.data_access.ohlcv_daily import get_ohlcv_daily
 except Exception:
     get_ohlcv_daily = None
+try:
+    from utilities.data_access.ohlcv_snapshot import read_ohlcv_snapshot
+except Exception:
+    read_ohlcv_snapshot = None
 try:
     from utilities.postgres import postgres_available, query_postgres_df_readonly
 except Exception:
@@ -177,6 +181,7 @@ class Params:
     source: str
     config_yaml: Path
     workers: int
+    ohlcv_snapshot_parquet: Optional[Path]
 
 
 def parse_args() -> Params:
@@ -295,6 +300,7 @@ def parse_args() -> Params:
     )
     ap.add_argument("--config-yaml", type=str, default="", help="Optional path to config.yaml used to load Tiingo API key. Defaults to HoneyDew/config/config.yaml")
     ap.add_argument("--workers", type=int, default=default_workers, help="Parallel ticker workers.")
+    ap.add_argument("--ohlcv-snapshot-parquet", type=str, default="", help="Optional immutable OHLCV snapshot parquet/csv to reuse for this run.")
 
     a = ap.parse_args()
     enable_early_long_pass = bool(getattr(a, "enable_early_long_pass", False))
@@ -370,6 +376,7 @@ def parse_args() -> Params:
         source=str(a.source).strip().lower() if hasattr(a, "source") else "yahoo",
         config_yaml=Path(a.config_yaml).expanduser().resolve() if str(getattr(a, "config_yaml", "")).strip() else Path(""),
         workers=max(1, int(getattr(a, "workers", default_workers))),
+        ohlcv_snapshot_parquet=Path(a.ohlcv_snapshot_parquet).expanduser().resolve() if str(getattr(a, "ohlcv_snapshot_parquet", "")).strip() else None,
     )
 
     # Auto-detect tier_mode from the input CSV filename if not explicitly provided.
@@ -3564,7 +3571,7 @@ def main() -> int:
     if p.scan_days and p.scan_days > 1:
         print(f"Scan-days: {p.scan_days} (emit per-day signals)")
 
-    if get_ohlcv_daily is None:
+    if get_ohlcv_daily is None and not p.ohlcv_snapshot_parquet:
         raise SystemExit("Shared OHLCV accessor unavailable: utilities.data_access.ohlcv_daily.get_ohlcv_daily")
 
     end_date = pd.to_datetime(p.asof_date).date() if p.asof_date else pd.Timestamp.now(tz="UTC").date()
@@ -3577,13 +3584,23 @@ def main() -> int:
             f"window={start_date}..{end_date}, "
             f"source_order={','.join(source_order_override)}"
         )
-    ohlcv_all = get_ohlcv_daily(
-        sorted(set([str(t).upper().strip() for t in tickers if str(t).strip()])),
-        start_date=start_date,
-        end_date=end_date,
-        provider_preference=p.source,
-        source_order_override=source_order_override,
-    )
+    uniq_tickers = sorted(set([str(t).upper().strip() for t in tickers if str(t).strip()]))
+    if p.ohlcv_snapshot_parquet:
+        if read_ohlcv_snapshot is None:
+            raise SystemExit("OHLCV snapshot helper unavailable: utilities.data_access.ohlcv_snapshot.read_ohlcv_snapshot")
+        ohlcv_all = read_ohlcv_snapshot(p.ohlcv_snapshot_parquet, tickers=uniq_tickers)
+        missing = sorted(set(uniq_tickers) - set(ohlcv_all["ticker"].astype(str).str.upper().tolist()))
+        if missing:
+            if p.verbose:
+                print(f"WARN: shared OHLCV snapshot missing {len(missing)} tickers; example={missing[:10]}")
+    else:
+        ohlcv_all = get_ohlcv_daily(
+            uniq_tickers,
+            start_date=start_date,
+            end_date=end_date,
+            provider_preference=p.source,
+            source_order_override=source_order_override,
+        )
     ohlcv_map: Dict[str, pd.DataFrame] = {}
     if ohlcv_all is not None and not ohlcv_all.empty:
         for t, grp in ohlcv_all.groupby("ticker", sort=False):
@@ -3593,7 +3610,7 @@ def main() -> int:
             ohlcv_map[str(t).upper()] = d
     if p.verbose:
         loaded = len(ohlcv_map)
-        total = len(set([str(t).upper().strip() for t in tickers if str(t).strip()]))
+        total = len(uniq_tickers)
         print(f"OHLCV preload complete: loaded={loaded}, missing={max(0, total - loaded)}")
 
     rows: List[Dict[str, Any]] = []
@@ -3614,6 +3631,7 @@ def main() -> int:
                 raise ValueError("No OHLCV rows loaded")
             df = df.copy()
             df = apply_asof(df, p.asof_date)
+            df = df[df["date"] >= pd.Timestamp(start_date)].copy()
             if df is None or len(df) == 0:
                 raise ValueError("No bars after applying --asof-date")
             trend_meta = compute_trend_guardrail_features(df)

@@ -53,6 +53,10 @@ try:
     from utilities.data_access.ohlcv_daily import get_ohlcv_daily
 except Exception:
     get_ohlcv_daily = None
+try:
+    from utilities.data_access.ohlcv_snapshot import read_ohlcv_snapshot
+except Exception:
+    read_ohlcv_snapshot = None
 
 if load_env is not None:
     load_env()
@@ -749,6 +753,7 @@ def main() -> int:
     ap.add_argument("--capability-window", type=int, default=60, help="Window (days) to estimate move capability via (high-low)/close.")
     ap.add_argument("--min-capability", type=float, default=0.25, help="Minimum capability over capability-window to avoid dead movers.")
     ap.add_argument("--asof-date", type=str, help="Simulate run as of YYYY-MM-DD")
+    ap.add_argument("--ohlcv-snapshot-parquet", type=str, default="", help="Optional immutable OHLCV snapshot parquet/csv to reuse for this run.")
     ap.add_argument(
         "--workers",
         type=int,
@@ -800,19 +805,29 @@ def main() -> int:
     rows = []
     failures: list[tuple[str, str]] = []
 
-    if get_ohlcv_daily is None:
+    if get_ohlcv_daily is None and not str(args.ohlcv_snapshot_parquet).strip():
         raise SystemExit("Shared OHLCV accessor unavailable: utilities.data_access.ohlcv_daily.get_ohlcv_daily")
 
     end_date = pd.to_datetime(args.asof_date).date() if args.asof_date else pd.Timestamp.now(tz="UTC").date()
     start_date = (pd.Timestamp(end_date) - pd.Timedelta(days=int(p.lookback_days) + 10)).date()
     provider_pref = args.source
-    ohlcv_all = get_ohlcv_daily(
-        tickers,
-        start_date=start_date,
-        end_date=end_date,
-        provider_preference=provider_pref,
-        source_order_override=["cache", "db", "vendor"],
-    )
+    snapshot_path = str(args.ohlcv_snapshot_parquet).strip()
+    if snapshot_path:
+        if read_ohlcv_snapshot is None:
+            raise SystemExit("OHLCV snapshot helper unavailable: utilities.data_access.ohlcv_snapshot.read_ohlcv_snapshot")
+        ohlcv_all = read_ohlcv_snapshot(snapshot_path, tickers=tickers)
+        missing = sorted(set(tickers) - set(ohlcv_all["ticker"].astype(str).str.upper().tolist()))
+        if missing:
+            if args.verbose:
+                print(f"WARN: shared OHLCV snapshot missing {len(missing)} tickers; example={missing[:10]}")
+    else:
+        ohlcv_all = get_ohlcv_daily(
+            tickers,
+            start_date=start_date,
+            end_date=end_date,
+            provider_preference=provider_pref,
+            source_order_override=["cache", "db", "vendor"],
+        )
     ohlcv_map: dict[str, pd.DataFrame] = {}
     if ohlcv_all is not None and not ohlcv_all.empty:
         for t, grp in ohlcv_all.groupby("ticker", sort=False):

@@ -94,9 +94,12 @@ STEP5B_MAX_CACHE_AGE_DAYS="${STEP5B_MAX_CACHE_AGE_DAYS:-7}"
 STEP5B_ENABLE_YAHOO_FALLBACK="${STEP5B_ENABLE_YAHOO_FALLBACK:-0}"
 STEP5B_PAUSE_SEC="${STEP5B_PAUSE_SEC:-0.0}"
 STEP_TIMINGS_LOG="${STEP_TIMINGS_LOG:-$ROOT_DIR/logs/step_timings.log}"
+SHARED_OHLCV_DIR="${SHARED_OHLCV_DIR:-$ROOT_DIR/data/cache/ohlcv/shared}"
+SHARED_OHLCV_SOURCE_ORDER="${SHARED_OHLCV_SOURCE_ORDER:-cache,db}"
+SHARED_OHLCV_WINDOW_DAYS="${SHARED_OHLCV_WINDOW_DAYS:-425}"  # max(260+10, 260+10, max(365,200)+60)
 
 # Ensure basic structure
-mkdir -p "$CORE_OUT_DIR" "$TAPE_DIR" "$(dirname "$STEP_TIMINGS_LOG")"
+mkdir -p "$CORE_OUT_DIR" "$TAPE_DIR" "$(dirname "$STEP_TIMINGS_LOG")" "$SHARED_OHLCV_DIR"
 
 fail_run() {
   echo "[run_all] ERROR: $*" >&2
@@ -140,6 +143,16 @@ wait_for_jobs() {
     fi
   done
   return "$rc"
+}
+
+shift_iso_date() {
+  "$PY" - "$1" "$2" <<'PY'
+import sys
+import pandas as pd
+base = pd.to_datetime(sys.argv[1]).normalize()
+delta_days = int(sys.argv[2])
+print((base - pd.Timedelta(days=delta_days)).date().isoformat())
+PY
 }
 
 require_file() {
@@ -472,6 +485,34 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     STEP1_T2="$(latest_file "$CORE_OUT_DIR" "step1_candidates_*_T2.csv")"
     record_tape "step01_candidates_T2" "$STEP1_T2" "$RUN_DATE"
     record_tape "step01_history_T2" "$CORE_OUT_DIR/step1_weekly_agg_history_T2.csv" "$RUN_DATE"
+    SHARED_OHLCV_PATH=""
+    SHARED_OHLCV_STEP_ARGS=()
+    SHARED_OHLCV_START_DATE="$(shift_iso_date "$RUN_DATE" "$SHARED_OHLCV_WINDOW_DAYS")"
+    SHARED_OHLCV_PATH="$SHARED_OHLCV_DIR/core_ohlcv_snapshot_${RUN_DATE}_${RUN_HHMM}.parquet"
+    SHARED_OHLCV_INPUTS=0
+    SHARED_OHLCV_CMD=(
+      "$PY" "$ROOT_DIR/scripts/tools/build_shared_ohlcv_snapshot.py"
+      --out-parquet "$SHARED_OHLCV_PATH"
+      --start-date "$SHARED_OHLCV_START_DATE"
+      --end-date "$RUN_DATE"
+      --provider-preference alphavantage
+      --source-order "$SHARED_OHLCV_SOURCE_ORDER"
+      --verbose
+    )
+    if [ -f "${STEP1_T1:-}" ]; then
+      SHARED_OHLCV_CMD+=(--ticker-csv "$STEP1_T1")
+      SHARED_OHLCV_INPUTS=1
+    fi
+    if [ -f "${STEP1_T2:-}" ]; then
+      SHARED_OHLCV_CMD+=(--ticker-csv "$STEP1_T2")
+      SHARED_OHLCV_INPUTS=1
+    fi
+    if [ "$SHARED_OHLCV_INPUTS" != "1" ]; then
+      fail_run "No Step1 ticker CSVs found for shared OHLCV snapshot build."
+    fi
+    run_and_log_step core_shared_ohlcv_snapshot "${SHARED_OHLCV_CMD[@]}" || fail_run "Shared OHLCV snapshot build failed"
+    require_file "$SHARED_OHLCV_PATH" "shared_ohlcv_snapshot"
+    SHARED_OHLCV_STEP_ARGS=(--ohlcv-snapshot-parquet "$SHARED_OHLCV_PATH")
 
     # Step 2: Liquidity
     STEP2_PIDS=()
@@ -491,6 +532,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --max-atr-pct 0.08 \
         --min-vol-persist 0.50 \
         --min-capability 0.25 \
+        "${SHARED_OHLCV_STEP_ARGS[@]}" \
         --verbose &
       STEP2_PIDS+=($!)
     fi
@@ -510,6 +552,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --max-atr-pct 0.085 \
         --min-vol-persist 0.55 \
         --min-capability 0.25 \
+        "${SHARED_OHLCV_STEP_ARGS[@]}" \
         --verbose &
       STEP2_PIDS+=($!)
     fi
@@ -541,6 +584,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --workers 5 \
         --anchor latest \
         --show-top 25 \
+        "${SHARED_OHLCV_STEP_ARGS[@]}" \
         --verbose &
       STEP3_PIDS+=($!)
     fi
@@ -560,6 +604,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --workers 5 \
         --anchor latest \
         --show-top 25 \
+        "${SHARED_OHLCV_STEP_ARGS[@]}" \
         --verbose &
       STEP3_PIDS+=($!)
     fi
@@ -641,6 +686,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
         --pause-sec 0.0 \
         --workers "${QM_WORKERS}" \
+        "${SHARED_OHLCV_STEP_ARGS[@]}" \
         --skip-5b \
         --show-top 50 \
         --verbose &
@@ -697,6 +743,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
         --pause-sec 0.0 \
         --workers "${QM_WORKERS}" \
+        "${SHARED_OHLCV_STEP_ARGS[@]}" \
         --skip-5b \
         --show-top 50 \
         --verbose &
