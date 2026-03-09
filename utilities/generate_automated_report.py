@@ -54,6 +54,21 @@ V6_SYSTEM_STATS_5D = {
     "S10I": {"wr": 0.9444, "avg": 0.069346, "max_win": 0.159497, "max_loss": -0.112288, "stop": 0.07},
     "S2X_SHORT_TO_LONG": {"wr": 0.8000, "avg": 0.154766, "max_win": 0.271733, "max_loss": -0.067847, "stop": 0.08},
     "S2_SHORT_TO_LONG": {"wr": 0.8000, "avg": 0.154766, "max_win": 0.271733, "max_loss": -0.067847, "stop": 0.08},
+    "SS2_S1": {"wr": 1.0000, "avg": 0.132000, "max_win": 0.500000, "max_loss": 0.010000, "stop": 0.08},
+    "SS2_S2": {"wr": 1.0000, "avg": 0.149000, "max_win": 0.500000, "max_loss": 0.040000, "stop": 0.08},
+    "SS2_S3": {"wr": 1.0000, "avg": 0.201000, "max_win": 0.500000, "max_loss": 0.010000, "stop": 0.08},
+    "SS2_S4": {"wr": 1.0000, "avg": 0.129000, "max_win": 0.490000, "max_loss": 0.020000, "stop": 0.08},
+    "SS2_S5": {"wr": 1.0000, "avg": 0.176000, "max_win": 0.500000, "max_loss": 0.050000, "stop": 0.08},
+    "SS2_S6": {"wr": 0.9170, "avg": 0.102000, "max_win": 0.230000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_S7": {"wr": 0.9000, "avg": 0.072000, "max_win": 0.150000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_S8": {"wr": 0.8890, "avg": 0.073000, "max_win": 0.150000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_S9": {"wr": 0.8890, "avg": 0.040000, "max_win": 0.100000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M1": {"wr": 0.9000, "avg": 0.062000, "max_win": 0.130000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M2": {"wr": 0.8890, "avg": 0.058000, "max_win": 0.130000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M3": {"wr": 0.8890, "avg": 0.136000, "max_win": 0.250000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M4": {"wr": 0.9000, "avg": 0.067000, "max_win": 0.150000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M5": {"wr": 0.8890, "avg": 0.067000, "max_win": 0.160000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M6": {"wr": 0.8750, "avg": 0.083000, "max_win": 0.160000, "max_loss": 0.000000, "stop": 0.08},
 }
 
 def _strip_urls(text):
@@ -113,9 +128,39 @@ def _fmt_usd(value, digits=2):
         return "n/a"
 
 
+def _v6_version_label(raw_version, system_id):
+    rv = str(raw_version or "").strip().lower()
+    sid = str(system_id or "").strip().upper()
+    if "v6.2" in rv:
+        return "v6.2"
+    if "v6.1" in rv:
+        return "v6.1"
+    if sid.startswith("SS2_"):
+        return "v6.2"
+    if sid.startswith("SHS"):
+        return "v6.1"
+    if sid in {"S2_SHORT_TO_LONG", "S2X_SHORT_TO_LONG"}:
+        return "v6.1"
+    v62_ids = {"N1", "N2", "N3", "N4", "B1", "B2", "B3", "P1", "P2", "QS1", "M1", "T1B1", "T1B2", "A1", "A2"}
+    if sid in v62_ids:
+        return "v6.2"
+    if sid.startswith("S10") or sid in {"S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"}:
+        return "v6.1"
+    return "n/a"
+
+
+def _v6_conversion_label(metrics):
+    sid = str(metrics.get("v6_system_id", "")).upper().strip()
+    flag = int(_num0(metrics.get("is_short_to_long_converted", 0)))
+    if flag == 1 or sid in {"S2_SHORT_TO_LONG", "S2X_SHORT_TO_LONG"}:
+        return "SHORT->LONG"
+    return "-"
+
+
 def _core_v6_stats(metrics):
     sid = str(metrics.get("v6_system_id", "")).upper().strip()
-    scope = str(metrics.get("v6_system_scope", "")).upper().strip()
+    ver = _v6_version_label(metrics.get("v6_version", ""), sid)
+    conv = _v6_conversion_label(metrics)
     base = V6_SYSTEM_STATS_5D.get(sid, {})
 
     def _pick(key, fallback_key):
@@ -130,7 +175,7 @@ def _core_v6_stats(metrics):
     max_win = _pick("v6_max_win_5d", "max_win")
     max_loss = _pick("v6_max_loss_5d", "max_loss")
     stop = _pick("v6_stop_loss_pct", "stop")
-    return sid or "N/A", scope or "N/A", wr, avg, max_win, max_loss, stop
+    return sid or "N/A", ver, conv, wr, avg, max_win, max_loss, stop
 
 def _default_news_sig():
     return f"NO_COVERAGE n/a | 0 articles ({NEWS_LOOKBACK_HOURS}h) | Latest: none"
@@ -547,6 +592,8 @@ def get_report_data():
                         m["book"] = str(r.get("book", "")).upper().strip()
                         m["v6_system_id"] = str(r.get("v6_system_id", "")).upper().strip()
                         m["v6_system_scope"] = str(r.get("v6_system_scope", "")).upper().strip()
+                        m["v6_version"] = str(r.get("v6_version", "")).strip()
+                        m["is_short_to_long_converted"] = int(_num0(r.get("is_short_to_long_converted", 0)))
                         m["v6_wr_prior"] = _num_nan(r.get("v6_wr_prior", math.nan))
                         m["v6_stop_loss_pct"] = _num_nan(r.get("v6_stop_loss_pct", math.nan))
                         m["quality_score"] = _num0(r.get("quality_score", math.nan))
@@ -690,6 +737,8 @@ def get_report_data():
                             "book": str(r.get("book", "")).upper().strip(),
                             "v6_system_id": str(r.get("v6_system_id", "")).upper().strip(),
                             "v6_system_scope": str(r.get("v6_system_scope", "")).upper().strip(),
+                            "v6_version": str(r.get("v6_version", "")).strip(),
+                            "is_short_to_long_converted": int(_num0(r.get("is_short_to_long_converted", 0))),
                             "v6_wr_prior": _num_nan(r.get("v6_wr_prior", math.nan)),
                             "v6_stop_loss_pct": _num_nan(r.get("v6_stop_loss_pct", math.nan)),
                             "quality_score": _num0(r.get("quality_score", math.nan)),
@@ -976,9 +1025,9 @@ def main():
             kelly_pct = f"{float(kelly) * 100:.2f}%" if pd.notna(kelly) else "n/a"
             risk_usd = x['metrics'].get('alloc_risk_budget_dollars', math.nan)
             risk_txt = _fmt_usd(risk_usd)
-            sid, scope, wr, avg, maxw, maxl, stop = _core_v6_stats(x['metrics'])
+            sid, ver, conv, wr, avg, maxw, maxl, stop = _core_v6_stats(x['metrics'])
             lines.append(
-                f"    System:[{sid} | {scope}] Stats:[WR:{_fmt_ratio_pct(wr, 1)}, Avg:{_fmt_ratio_pct(avg, 1, signed=True)}, "
+                f"    System:[{sid} | {ver} | Conv:{conv}] Stats:[WR:{_fmt_ratio_pct(wr, 1)}, Avg:{_fmt_ratio_pct(avg, 1, signed=True)}, "
                 f"MaxW:{_fmt_ratio_pct(maxw, 1, signed=True)}, MaxL:{_fmt_ratio_pct(maxl, 1, signed=True)}, Stop:{_fmt_ratio_pct(stop, 1)}]"
             )
             lines.append(

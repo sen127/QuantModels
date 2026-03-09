@@ -61,6 +61,21 @@ V6_SYSTEM_STATS_5D: dict[str, dict[str, float]] = {
     "SHS6": {"wr": 0.9170, "avg": 0.057300, "max_win": 0.240600, "max_loss": -0.054300, "stop": 0.07},
     "SHS7": {"wr": 0.8640, "avg": 0.061300, "max_win": 0.242500, "max_loss": -0.041200, "stop": 0.07},
     "SHS8": {"wr": 0.8750, "avg": 0.055100, "max_win": 0.147600, "max_loss": -0.089100, "stop": 0.08},
+    "SS2_S1": {"wr": 1.0000, "avg": 0.132000, "max_win": 0.500000, "max_loss": 0.010000, "stop": 0.08},
+    "SS2_S2": {"wr": 1.0000, "avg": 0.149000, "max_win": 0.500000, "max_loss": 0.040000, "stop": 0.08},
+    "SS2_S3": {"wr": 1.0000, "avg": 0.201000, "max_win": 0.500000, "max_loss": 0.010000, "stop": 0.08},
+    "SS2_S4": {"wr": 1.0000, "avg": 0.129000, "max_win": 0.490000, "max_loss": 0.020000, "stop": 0.08},
+    "SS2_S5": {"wr": 1.0000, "avg": 0.176000, "max_win": 0.500000, "max_loss": 0.050000, "stop": 0.08},
+    "SS2_S6": {"wr": 0.9170, "avg": 0.102000, "max_win": 0.230000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_S7": {"wr": 0.9000, "avg": 0.072000, "max_win": 0.150000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_S8": {"wr": 0.8890, "avg": 0.073000, "max_win": 0.150000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_S9": {"wr": 0.8890, "avg": 0.040000, "max_win": 0.100000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M1": {"wr": 0.9000, "avg": 0.062000, "max_win": 0.130000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M2": {"wr": 0.8890, "avg": 0.058000, "max_win": 0.130000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M3": {"wr": 0.8890, "avg": 0.136000, "max_win": 0.250000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M4": {"wr": 0.9000, "avg": 0.067000, "max_win": 0.150000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M5": {"wr": 0.8890, "avg": 0.067000, "max_win": 0.160000, "max_loss": 0.000000, "stop": 0.08},
+    "SS2_M6": {"wr": 0.8750, "avg": 0.083000, "max_win": 0.160000, "max_loss": 0.000000, "stop": 0.08},
 }
 
 
@@ -114,6 +129,35 @@ def _fmt_int(v, default: int = 0) -> int:
     return int(default)
 
 
+def _v6_version_label(raw_version: object, system_id: object) -> str:
+    rv = str(raw_version or "").strip().lower()
+    sid = str(system_id or "").strip().upper()
+    if "v6.2" in rv:
+        return "v6.2"
+    if "v6.1" in rv:
+        return "v6.1"
+    if sid.startswith("SS2_"):
+        return "v6.2"
+    if sid.startswith("SHS"):
+        return "v6.1"
+    if sid in {"S2_SHORT_TO_LONG", "S2X_SHORT_TO_LONG"}:
+        return "v6.1"
+    v62_ids = {"N1", "N2", "N3", "N4", "B1", "B2", "B3", "P1", "P2", "QS1", "M1", "T1B1", "T1B2", "A1", "A2"}
+    if sid in v62_ids:
+        return "v6.2"
+    if sid.startswith("S10") or sid in {"S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"}:
+        return "v6.1"
+    return "n/a"
+
+
+def _conversion_label(row: pd.Series) -> str:
+    sid = str(row.get("v6_system_id", "")).strip().upper()
+    conv = _fmt_int(row.get("is_short_to_long_converted"), 0)
+    if conv == 1 or sid in {"S2_SHORT_TO_LONG", "S2X_SHORT_TO_LONG"}:
+        return "SHORT->LONG"
+    return "-"
+
+
 def _resolve_system_stats(row: pd.Series) -> tuple[float, float, float, float, float]:
     sid = str(row.get("v6_system_id", "")).strip()
     base = V6_SYSTEM_STATS_5D.get(sid, {})
@@ -147,7 +191,8 @@ def _latest_for_asof(out_dir: Path, pattern: str, asof_date: str) -> Path | None
     preferred = _latest(out_dir.glob(pattern.format(asof_date=asof_date)))
     if preferred is not None:
         return preferred
-    wildcard = pattern.format(asof_date="*")
+    # Avoid invalid glob patterns like '**' when caller pattern already embeds '*'.
+    wildcard = pattern.format(asof_date="")
     return _latest(out_dir.glob(wildcard))
 
 
@@ -216,6 +261,8 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str) -> pd.DataFrame:
             d["v6_system_id"] = d.get("v6_system_id", "")
             d["v6_system_scope"] = d.get("v6_system_scope", "")
             d["v6_system_name"] = d.get("v6_system_name", "")
+            d["v6_version"] = d.get("v6_version", "")
+            d["is_short_to_long_converted"] = pd.to_numeric(d.get("is_short_to_long_converted"), errors="coerce").fillna(0).astype(int)
             d["blocked_reason_code"] = ""
             d["target_hold_bdays"] = pd.to_numeric(d.get("target_hold_bdays"), errors="coerce")
             d["kelly_fraction"] = pd.to_numeric(d.get("kelly_fraction"), errors="coerce")
@@ -247,6 +294,7 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str) -> pd.DataFrame:
         "v6_avg_5d",
         "v6_max_win_5d",
         "v6_max_loss_5d",
+        "is_short_to_long_converted",
     ]:
         df[c] = pd.to_numeric(df.get(c), errors="coerce")
 
@@ -257,6 +305,8 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str) -> pd.DataFrame:
     df["v6_system_id"] = df.get("v6_system_id", "").astype(str).str.upper().str.strip()
     df["v6_system_scope"] = df.get("v6_system_scope", "").astype(str).str.upper().str.strip()
     df["v6_system_name"] = df.get("v6_system_name", "").astype(str).str.strip()
+    df["v6_version"] = df.get("v6_version", "").astype(str).str.strip()
+    df["is_short_to_long_converted"] = pd.to_numeric(df.get("is_short_to_long_converted"), errors="coerce").fillna(0).astype(int)
     df["blocked_reason_code"] = df.get("blocked_reason_code", "").astype(str).str.strip()
 
     # Keep best candidate when the same ticker/side appears in both T1 and T2.
@@ -297,9 +347,11 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
         )
         for i, (_, r) in enumerate(show.iterrows(), 1):
             wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
+            ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
+            conv = _conversion_label(r)
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
-                f"SYS={r.get('v6_system_id','')} [{r.get('v6_system_scope','')}] | "
+                f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
                 f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
                 f"Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} | "
                 f"Entry={_fmt_num(r.get('entry_price'))} Stop={_fmt_num(r.get('stop_price'))} TP2={_fmt_num(r.get('tp2'))} | "
@@ -320,9 +372,11 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
         ).head(5)
         for i, (_, r) in enumerate(show.iterrows(), 1):
             wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
+            ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
+            conv = _conversion_label(r)
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
-                f"SYS={r.get('v6_system_id','')} [{r.get('v6_system_scope','')}] | "
+                f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
                 f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
                 f"reason={r.get('blocked_reason_code','')} | Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} "
                 f"Shares={_fmt_int(r.get('shares'))}"
@@ -393,6 +447,8 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
         )
         for _, r in show.iterrows():
             wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
+            ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
+            conv = _conversion_label(r)
             out.append("<div style='background:#ffffff;border:1px solid #e6e6e6;border-radius:10px;padding:10px;margin:8px 0;'>")
             out.append("<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>")
             out.append(f"<div style='font-weight:900;'><b>{html.escape(str(r.get('ticker','')))}</b></div>")
@@ -402,7 +458,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             out.append(
                 "<div style='margin-top:4px;color:#334155;'>"
                 f"System: <b>{html.escape(str(r.get('v6_system_id','')))}</b> "
-                f"[{html.escape(str(r.get('v6_system_scope','')))}] | "
+                f"| Ver: <b>{html.escape(ver)}</b> | Conv: <b>{html.escape(conv)}</b> | "
                 f"WR: <b>{_fmt_pct(wr, 1)}</b> | Avg: <b>{_fmt_pct_signed(avg, 1)}</b> | "
                 f"MaxW: <b>{_fmt_pct_signed(max_win, 1)}</b> | MaxL: <b>{_fmt_pct_signed(max_loss, 1)}</b> | "
                 f"Stop: <b>{_fmt_pct(stop, 1)}</b>"
@@ -431,18 +487,21 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
         out.append("<div style='overflow-x:auto;'>")
         out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;'>")
         out.append("<thead><tr>")
-        for h in ["Ticker", "Side", "Class", "Book", "System", "Group", "WR", "Avg", "MaxW", "MaxL", "Stop", "Reason", "Q", "RR", "Shares"]:
+        for h in ["Ticker", "Side", "Class", "Book", "System", "Ver", "Conv", "WR", "Avg", "MaxW", "MaxL", "Stop", "Reason", "Q", "RR", "Shares"]:
             out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 4px;color:#334155;'>{h}</th>")
         out.append("</tr></thead><tbody>")
         for _, r in show.iterrows():
             wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
+            ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
+            conv = _conversion_label(r)
             out.append("<tr>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('ticker','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('side','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('signal_class','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('book','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('v6_system_id','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('v6_system_scope','')))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(ver)}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(conv)}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct(wr, 1)}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct_signed(avg, 1)}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct_signed(max_win, 1)}</td>")

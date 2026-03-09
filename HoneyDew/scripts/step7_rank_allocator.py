@@ -463,9 +463,22 @@ def load_step5(p: Params) -> pd.DataFrame:
     if "v6_version" not in df.columns:
         df["v6_version"] = ""
     df["v6_version"] = df["v6_version"].astype(str).str.strip()
+    if "is_short_to_long_converted" not in df.columns:
+        sid_u = df.get("v6_system_id", "").astype(str).str.upper().str.strip()
+        df["is_short_to_long_converted"] = sid_u.isin({"S2_SHORT_TO_LONG", "S2X_SHORT_TO_LONG"}).astype(int)
+    df["is_short_to_long_converted"] = pd.to_numeric(df["is_short_to_long_converted"], errors="coerce").fillna(0).astype(int)
     if "v6_direction" not in df.columns:
         df["v6_direction"] = ""
     df["v6_direction"] = df["v6_direction"].astype(str).str.upper().str.strip()
+    if "v6_sector" not in df.columns:
+        df["v6_sector"] = np.nan
+    df["v6_sector"] = pd.to_numeric(df["v6_sector"], errors="coerce")
+    if "v6_quality_score" not in df.columns:
+        df["v6_quality_score"] = np.nan
+    df["v6_quality_score"] = pd.to_numeric(df["v6_quality_score"], errors="coerce")
+    if "v6_ats_phase_label" not in df.columns:
+        df["v6_ats_phase_label"] = ""
+    df["v6_ats_phase_label"] = df["v6_ats_phase_label"].astype(str).str.upper().str.strip()
     df["v6_priority_sort"] = pd.to_numeric(df["v6_priority"], errors="coerce").fillna(9999.0)
 
     # Ensure best-first ordering exists even if file is not sorted.
@@ -802,7 +815,9 @@ def policy_gate_check(row: pd.Series, side: str, *, enforce_policy: bool = True)
 
     signal_class = str(row.get("signal_class", "")).upper().strip()
     v6_system_id = str(row.get("v6_system_id", "")).upper().strip()
-    is_v6_short_elite = v6_system_id.startswith("SHS")
+    v6_version = str(row.get("v6_version", "")).strip()
+    is_v6_short_v61 = v6_system_id.startswith("SHS")
+    is_v6_short_v62 = v6_system_id.startswith("SS2_") or (str(v6_version).strip() == "6.2" and side == "SHORT")
     book = str(row.get("book", "")).upper().strip()
     regime = _effective_regime(row)
     entry_regime = str(row.get("entry_regime", "")).upper().strip()
@@ -820,9 +835,29 @@ def policy_gate_check(row: pd.Series, side: str, *, enforce_policy: bool = True)
         return 0, "not_entry_signal"
 
     if side == "SHORT":
-        # V6 short-elite suite is already pre-gated in Step5; do not re-apply legacy
-        # short filters (SHORT_PREMIUM/MID-only), which would invalidate the suite.
-        if is_v6_short_elite:
+        # V6 short suites are pre-gated in Step5. Keep Step7 checks minimal:
+        # - v6.2 additionally enforces excluded sectors/quality/phase here.
+        if is_v6_short_v61 or is_v6_short_v62:
+            if regime != "BULL":
+                return 0, "short_regime_not_bull"
+            if is_v6_short_v62:
+                sec = _safe_float(row.get("v6_sector"), default=np.nan)
+                if not np.isfinite(sec):
+                    sec = _safe_float(row.get("sector"), default=np.nan)
+                if np.isfinite(sec) and int(round(sec)) in {10, 15, 55}:
+                    return 0, "short_v62_sector_excluded"
+
+                qv = _safe_float(row.get("v6_quality_score"), default=np.nan)
+                if not np.isfinite(qv):
+                    qv = quality_score
+                if np.isfinite(qv) and int(round(qv)) in {9, 10}:
+                    return 0, "short_v62_quality_excluded"
+
+                phase = str(row.get("v6_ats_phase_label", "")).upper().strip()
+                if not phase:
+                    phase = str(row.get("ats_phase_label", "")).upper().strip()
+                if phase == "SATURATED_HIGH":
+                    return 0, "short_v62_phase_excluded"
             return 1, ""
         if short_allowed != 1:
             return 0, "short_policy_block"
@@ -1005,6 +1040,8 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
                 "v6_max_win_5d": float(pd.to_numeric(row.get("v6_max_win_5d"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_max_win_5d"), errors="coerce")) else np.nan,
                 "v6_max_loss_5d": float(pd.to_numeric(row.get("v6_max_loss_5d"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("v6_max_loss_5d"), errors="coerce")) else np.nan,
                 "v6_version": str(row.get("v6_version", "")),
+                "is_short_to_long_converted": int(pd.to_numeric(row.get("is_short_to_long_converted"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_short_to_long_converted"), errors="coerce")) else 0,
+                "v6_conversion_label": "SHORT_TO_LONG_CONVERTED" if int(pd.to_numeric(row.get("is_short_to_long_converted"), errors="coerce")) == 1 else "",
                 "signal_key": str(row.get("signal_key", "")),
                 "tier_mode": str(row.get("tier_mode", "")),
                 "rr_expected": float(rr_expected) if np.isfinite(rr_expected) else np.nan,
@@ -1116,7 +1153,21 @@ def build_execution_orders(trade_sheet: pd.DataFrame) -> pd.DataFrame:
     t = t[m].copy()
 
     if len(t) == 0:
-        return pd.DataFrame(columns=["ticker", "side", "qty", "order_type", "stop_or_entry", "stop_price"])
+        return pd.DataFrame(
+            columns=[
+                "ticker",
+                "side",
+                "qty",
+                "order_type",
+                "entry_price",
+                "stop_price",
+                "signal_key",
+                "v6_system_id",
+                "v6_version",
+                "is_short_to_long_converted",
+                "v6_conversion_label",
+            ]
+        )
 
     order_type = t["entry_type"].astype(str).str.upper()
     side = t["side"].astype(str)
@@ -1132,6 +1183,17 @@ def build_execution_orders(trade_sheet: pd.DataFrame) -> pd.DataFrame:
             "order_type": order_type,
             "entry_price": pd.to_numeric(t["entry_price"], errors="coerce"),
             "stop_price": pd.to_numeric(t["stop_price"], errors="coerce"),
+            "signal_key": t["signal_key"].astype(str) if "signal_key" in t.columns else "",
+            "v6_system_id": t["v6_system_id"].astype(str) if "v6_system_id" in t.columns else "",
+            "v6_system_scope": t["v6_system_scope"].astype(str) if "v6_system_scope" in t.columns else "",
+            "v6_version": t["v6_version"].astype(str) if "v6_version" in t.columns else "",
+            "is_short_to_long_converted": pd.to_numeric(t["is_short_to_long_converted"], errors="coerce").fillna(0).astype(int) if "is_short_to_long_converted" in t.columns else 0,
+            "v6_conversion_label": t["v6_conversion_label"].astype(str) if "v6_conversion_label" in t.columns else "",
+            "signal_class": t["signal_class"].astype(str) if "signal_class" in t.columns else "",
+            "book": t["book"].astype(str) if "book" in t.columns else "",
+            "target_hold_bdays": pd.to_numeric(t["target_hold_bdays"], errors="coerce") if "target_hold_bdays" in t.columns else np.nan,
+            "kelly_fraction": pd.to_numeric(t["kelly_fraction"], errors="coerce") if "kelly_fraction" in t.columns else np.nan,
+            "alloc_risk_budget_dollars": pd.to_numeric(t["alloc_risk_budget_dollars"], errors="coerce") if "alloc_risk_budget_dollars" in t.columns else np.nan,
         }
     )
 

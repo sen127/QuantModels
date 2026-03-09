@@ -54,6 +54,7 @@ RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
 RUN_STEP5_V6_AUX_OUTPUTS="${RUN_STEP5_V6_AUX_OUTPUTS:-0}"   # 0=minimal (combined only), 1=write v6 sidecar files
 STEP5_V6_NO_SHORT_CONVERT="${STEP5_V6_NO_SHORT_CONVERT:-0}"
+STEP5_V6_SHORT_SUITE="${STEP5_V6_SHORT_SUITE:-v6.2}"
 RUN_STEP5_V6_DYNAMIC_PRIORITY="${RUN_STEP5_V6_DYNAMIC_PRIORITY:-1}"
 STEP5_V6_PRIORITY_JSON="${STEP5_V6_PRIORITY_JSON:-$ROOT_DIR/config/v6_dynamic_priority.json}"
 STEP5_V6_PRIORITY_LOOKBACK_DAYS="${STEP5_V6_PRIORITY_LOOKBACK_DAYS:-35}"
@@ -199,6 +200,9 @@ run_step5_v6_gate() {
   fi
   if [ "$STEP5_V6_NO_SHORT_CONVERT" = "1" ]; then
     gate_cmd+=(--no-short-convert)
+  fi
+  if [ -n "${STEP5_V6_SHORT_SUITE:-}" ]; then
+    gate_cmd+=(--short-suite "$STEP5_V6_SHORT_SUITE")
   fi
   if [ "$RUN_STEP5_V6_DYNAMIC_PRIORITY" = "1" ] && [ -n "${STEP5_V6_PRIORITY_JSON:-}" ]; then
     gate_cmd+=(--priority-override-json "$STEP5_V6_PRIORITY_JSON")

@@ -499,6 +499,13 @@ def main():
         help="Disable S2 short-to-long conversion in V6 gate.",
     )
     parser.add_argument(
+        "--v6-short-suite",
+        type=str,
+        choices=["v6.1", "v6.2"],
+        default="v6.2",
+        help="Short suite version for V6 gate (default: v6.2).",
+    )
+    parser.add_argument(
         "--v6-priority-override-json",
         type=str,
         default="",
@@ -992,6 +999,8 @@ def main():
                 args_v6 += ["--step01-history", str(step01_hist_path)]
             if bool(args.v6_no_short_convert):
                 args_v6.append("--no-short-convert")
+            if str(args.v6_short_suite).strip():
+                args_v6 += ["--short-suite", str(args.v6_short_suite).strip()]
             if str(args.v6_priority_override_json).strip():
                 args_v6 += ["--priority-override-json", str(args.v6_priority_override_json).strip()]
             if not bool(args.v6_aux_outputs):
