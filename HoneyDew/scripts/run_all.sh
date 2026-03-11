@@ -53,6 +53,7 @@ RUN_STEP4_INTRADAY="${RUN_STEP4_INTRADAY:-0}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
 RUN_STEP5_V6_AUX_OUTPUTS="${RUN_STEP5_V6_AUX_OUTPUTS:-0}"   # 0=minimal (combined only), 1=write v6 sidecar files
+RUN_STEP5_SIGNALS_SIDECAR="${RUN_STEP5_SIGNALS_SIDECAR:-0}" # 0=skip step5_signals_* sidecars in prod core
 STEP5_V6_NO_SHORT_CONVERT="${STEP5_V6_NO_SHORT_CONVERT:-0}"
 STEP5_V6_SHORT_SUITE="${STEP5_V6_SHORT_SUITE:-v6.3hybrid}"
 RUN_STEP5_V6_DYNAMIC_PRIORITY="${RUN_STEP5_V6_DYNAMIC_PRIORITY:-1}"
@@ -64,7 +65,7 @@ STEP5_V6_PRIORITY_K="${STEP5_V6_PRIORITY_K:-30}"
 STEP5_V6_PRIORITY_MAX_SHIFT="${STEP5_V6_PRIORITY_MAX_SHIFT:-2}"
 STEP5_V6_PRIORITY_MIN_NEFF="${STEP5_V6_PRIORITY_MIN_NEFF:-8}"
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
-RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-1}"
+RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-0}"
 RUN_CORE_MINIMAL_OUTPUTS="${RUN_CORE_MINIMAL_OUTPUTS:-1}"    # 1=keep only step4 + step5 v6 + step7 orders in core out-dir
 ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"
 STEP97_WRITE_RAW="${STEP97_WRITE_RAW:-0}"  # 0=disable market_data/raw/options writes
@@ -222,6 +223,7 @@ run_step5_v6_gate() {
   fi
   if [ "$RUN_STEP5_V6_AUX_OUTPUTS" != "1" ]; then
     gate_cmd+=(--no-aux-outputs)
+    gate_cmd+=(--prod-minimal)
   fi
 
   run_and_log_step "$step_timing_tag" "${gate_cmd[@]}" >&2 || fail_run "Step5 V6 gate failed for $input_csv"
@@ -634,6 +636,10 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     STEP5_T2_LATEST=""
     STEP5_V6_T1=""
     STEP5_V6_T2=""
+    STEP5_SIGNAL_SIDE_ARGS=()
+    if [ "$RUN_STEP5_SIGNALS_SIDECAR" != "1" ]; then
+      STEP5_SIGNAL_SIDE_ARGS+=(--no-signals-output)
+    fi
     STEP5_PIDS=()
     if [ -n "$STEP3_T1" ]; then
       run_and_log_step core_step05_t1 "$PY" "$ROOT_DIR/scripts/step5_entry_trigger.py" \
@@ -687,6 +693,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --pause-sec 0.0 \
         --workers "${QM_WORKERS}" \
         "${SHARED_OHLCV_STEP_ARGS[@]}" \
+        "${STEP5_SIGNAL_SIDE_ARGS[@]}" \
         --skip-5b \
         --show-top 50 \
         --verbose &
@@ -744,6 +751,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --pause-sec 0.0 \
         --workers "${QM_WORKERS}" \
         "${SHARED_OHLCV_STEP_ARGS[@]}" \
+        "${STEP5_SIGNAL_SIDE_ARGS[@]}" \
         --skip-5b \
         --show-top 50 \
         --verbose &
@@ -759,16 +767,20 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     if [ -n "$STEP5_T1_LATEST" ] && [ -f "$STEP5_T1_LATEST" ]; then
       STEP5_V6_T1="$(run_step5_v6_gate "$STEP5_T1_LATEST" "$STEP1_T1" "$TAPE_DIR/step01_history.parquet" "${STEP5_T1_LATEST%.csv}_v6e.csv" "core_step05_v6_gate_t1")"
       record_tape "step05_v6_T1" "$STEP5_V6_T1" "$RUN_DATE"
-      record_tape "step05_v6_blocked_T1" "${STEP5_T1_LATEST%.csv}_v6e_blocked.csv" "$RUN_DATE"
-      record_tape "step05_v6_decisions_T1" "${STEP5_T1_LATEST%.csv}_v6e_decisions.csv" "$RUN_DATE"
+      if [ "$RUN_STEP5_V6_AUX_OUTPUTS" = "1" ]; then
+        record_tape "step05_v6_blocked_T1" "${STEP5_T1_LATEST%.csv}_v6e_blocked.csv" "$RUN_DATE"
+        record_tape "step05_v6_decisions_T1" "${STEP5_T1_LATEST%.csv}_v6e_decisions.csv" "$RUN_DATE"
+      fi
     fi
     STEP5_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
     record_tape "step05_T2" "$STEP5_T2_LATEST" "$RUN_DATE"
     if [ -n "$STEP5_T2_LATEST" ] && [ -f "$STEP5_T2_LATEST" ]; then
       STEP5_V6_T2="$(run_step5_v6_gate "$STEP5_T2_LATEST" "$STEP1_T2" "$TAPE_DIR/step01_history.parquet" "${STEP5_T2_LATEST%.csv}_v6e.csv" "core_step05_v6_gate_t2")"
       record_tape "step05_v6_T2" "$STEP5_V6_T2" "$RUN_DATE"
-      record_tape "step05_v6_blocked_T2" "${STEP5_T2_LATEST%.csv}_v6e_blocked.csv" "$RUN_DATE"
-      record_tape "step05_v6_decisions_T2" "${STEP5_T2_LATEST%.csv}_v6e_decisions.csv" "$RUN_DATE"
+      if [ "$RUN_STEP5_V6_AUX_OUTPUTS" = "1" ]; then
+        record_tape "step05_v6_blocked_T2" "${STEP5_T2_LATEST%.csv}_v6e_blocked.csv" "$RUN_DATE"
+        record_tape "step05_v6_decisions_T2" "${STEP5_T2_LATEST%.csv}_v6e_decisions.csv" "$RUN_DATE"
+      fi
     fi
 
     # Step 5b: Enrichment (single orchestrator-managed run).

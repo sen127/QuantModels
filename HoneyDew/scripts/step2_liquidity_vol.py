@@ -699,7 +699,7 @@ def main() -> int:
     ap.add_argument(
         "--write-legacy-ohlcv-raw",
         action="store_true",
-        help="Also write per-ticker OHLCV files to legacy location (deprecated; now consolidated into market_data).",
+        help=argparse.SUPPRESS,
     )
     ap.add_argument(
         "--max-cache-age-days",

@@ -1000,6 +1000,17 @@ def _attach_price_features(df: pd.DataFrame) -> pd.DataFrame:
     return out2
 
 
+def _prefilter_gate_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep only rows with directional base state (LONG/SHORT/BOTH)."""
+    if df.empty:
+        return df.copy()
+    out = df.copy()
+    keep_mask = out.get("final_direction", pd.Series(index=out.index, dtype=object)).apply(
+        lambda x: bool(_norm_dir_set(x) & {"LONG", "SHORT"})
+    )
+    return out.loc[keep_mask].copy()
+
+
 def _scope_ok(scope: str, regime: str, is_peak_bull: bool) -> bool:
     r = str(regime or "").upper().strip()
     pb = bool(is_peak_bull) or r == "PEAK_BULL"
@@ -1295,6 +1306,7 @@ def _apply_systems(
     include_short_converted: bool = True,
     priority_overrides: Optional[Dict[str, int]] = None,
     short_rules: Sequence[ShortSystemRule] = SHORT_SYSTEM_RULES,
+    collect_aux: bool = True,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     p_overrides = priority_overrides or {}
     short_order = [r.system_id for r in short_rules]
@@ -1386,7 +1398,7 @@ def _apply_systems(
             row_out["is_short_to_long_converted"] = 1
             allowed_long_rows.append(row_out)
         else:
-            if has_long:
+            if has_long and collect_aux:
                 row_blocked = dict(base)
                 row_blocked["v6_gate_pass"] = 0
                 row_blocked["v6_gate_reason"] = block_reason
@@ -1422,24 +1434,26 @@ def _apply_systems(
                 row_short["is_short_to_long_converted"] = 0
                 allowed_short_rows.append(row_short)
             else:
-                row_short_blocked = dict(base)
-                row_short_blocked["v6_gate_pass"] = 0
-                row_short_blocked["v6_gate_reason"] = short_block_reason
-                row_short_blocked["v6_direction"] = "SHORT"
-                row_short_blocked["is_short_to_long_converted"] = 0
-                blocked_rows.append(row_short_blocked)
+                if collect_aux:
+                    row_short_blocked = dict(base)
+                    row_short_blocked["v6_gate_pass"] = 0
+                    row_short_blocked["v6_gate_reason"] = short_block_reason
+                    row_short_blocked["v6_direction"] = "SHORT"
+                    row_short_blocked["is_short_to_long_converted"] = 0
+                    blocked_rows.append(row_short_blocked)
 
-        dec = dict(base)
-        dec["v6_matched_systems"] = ",".join(matched)
-        dec["v6_short_matched_systems"] = ",".join(short_matched)
-        dec["v6_primary_system"] = primary
-        dec["v6_primary_short_system"] = short_primary
-        dec["v6_short_converted"] = int(converted)
-        dec["v6_has_long_base"] = int(has_long)
-        dec["v6_has_short_base"] = int(has_short)
-        dec["v6_block_reason"] = block_reason
-        dec["v6_short_block_reason"] = short_block_reason
-        decision_rows.append(dec)
+        if collect_aux:
+            dec = dict(base)
+            dec["v6_matched_systems"] = ",".join(matched)
+            dec["v6_short_matched_systems"] = ",".join(short_matched)
+            dec["v6_primary_system"] = primary
+            dec["v6_primary_short_system"] = short_primary
+            dec["v6_short_converted"] = int(converted)
+            dec["v6_has_long_base"] = int(has_long)
+            dec["v6_has_short_base"] = int(has_short)
+            dec["v6_block_reason"] = block_reason
+            dec["v6_short_block_reason"] = short_block_reason
+            decision_rows.append(dec)
 
     allowed_long = pd.DataFrame(allowed_long_rows)
     allowed_short = pd.DataFrame(allowed_short_rows)
@@ -1498,6 +1512,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Write only --output-combined (skip long/short/blocked/decisions/summary sidecar outputs).",
     )
+    ap.add_argument(
+        "--prod-minimal",
+        action="store_true",
+        help="Production fast path: prefilter to directional base rows before gate evaluation (after feature attachment).",
+    )
     ap.add_argument("--step1-csv", default="", type=str, help="Optional Step1 candidates CSV for current run/tier.")
     ap.add_argument(
         "--step01-history",
@@ -1541,15 +1560,17 @@ def main() -> int:
     s1_hist = _load_step1_like(step1_hist)
     work = _attach_ats_features(df, step1_curr=s1_curr, step1_hist=s1_hist)
     work = _attach_price_features(work)
+    gate_input = _prefilter_gate_rows(work) if bool(args.prod_minimal) else work.copy()
     priority_override_path = Path(args.priority_override_json).expanduser().resolve() if str(args.priority_override_json).strip() else None
     priority_overrides = _load_priority_overrides(priority_override_path) if priority_override_path is not None else {}
     short_rules = _short_suite_rules(args.short_suite)
 
     combined, allowed_long, allowed_short, blocked, decisions = _apply_systems(
-        work,
+        gate_input,
         include_short_converted=(not bool(args.no_short_convert)),
         priority_overrides=priority_overrides,
         short_rules=short_rules,
+        collect_aux=(not bool(args.no_aux_outputs)),
     )
 
     out_combined = Path(args.output_combined).expanduser().resolve() if str(args.output_combined).strip() else _default_output(inp, "_v6e")
@@ -1573,7 +1594,9 @@ def main() -> int:
 
     summary = {
         "input_rows": int(len(df)),
-        "gate_input_rows": int(len(df)),
+        "gate_input_rows": int(len(gate_input)),
+        "prefilter_enabled": bool(args.prod_minimal),
+        "prefilter_dropped_rows": int(max(0, len(df) - len(gate_input))),
         "combined_rows": int(len(combined)),
         "allowed_long_rows": int(len(allowed_long)),
         "allowed_short_rows": int(len(allowed_short)),

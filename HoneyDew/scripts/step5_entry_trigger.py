@@ -182,6 +182,7 @@ class Params:
     config_yaml: Path
     workers: int
     ohlcv_snapshot_parquet: Optional[Path]
+    no_signals_output: bool
 
 
 def parse_args() -> Params:
@@ -301,6 +302,11 @@ def parse_args() -> Params:
     ap.add_argument("--config-yaml", type=str, default="", help="Optional path to config.yaml used to load Tiingo API key. Defaults to HoneyDew/config/config.yaml")
     ap.add_argument("--workers", type=int, default=default_workers, help="Parallel ticker workers.")
     ap.add_argument("--ohlcv-snapshot-parquet", type=str, default="", help="Optional immutable OHLCV snapshot parquet/csv to reuse for this run.")
+    ap.add_argument(
+        "--no-signals-output",
+        action="store_true",
+        help="Skip writing step5_signals_*.csv sidecar file (keeps step5_entry output and signals log).",
+    )
 
     a = ap.parse_args()
     enable_early_long_pass = bool(getattr(a, "enable_early_long_pass", False))
@@ -377,6 +383,7 @@ def parse_args() -> Params:
         config_yaml=Path(a.config_yaml).expanduser().resolve() if str(getattr(a, "config_yaml", "")).strip() else Path(""),
         workers=max(1, int(getattr(a, "workers", default_workers))),
         ohlcv_snapshot_parquet=Path(a.ohlcv_snapshot_parquet).expanduser().resolve() if str(getattr(a, "ohlcv_snapshot_parquet", "")).strip() else None,
+        no_signals_output=bool(getattr(a, "no_signals_output", False)),
     )
 
     # Auto-detect tier_mode from the input CSV filename if not explicitly provided.
@@ -4084,17 +4091,25 @@ def main() -> int:
             print(f"Signals log write failed: {type(e).__name__}: {e}")
 
     sig_path = p.out_dir / f"step5_signals_{p.in_csv.stem}.csv"
-    if p.scan_days and p.scan_days > 1:
+    if p.no_signals_output:
+        if p.scan_days and p.scan_days > 1:
+            signals_count = int(len(signal_rows))
+        else:
+            signals_count = int((out["entry_signal"] == 1).sum())
+        signals = pd.DataFrame()
+    elif p.scan_days and p.scan_days > 1:
         signals = pd.DataFrame(signal_rows)
         if not signals.empty:
             signals = enrich_quality_and_classes(signals)
         signals = compute_and_rank_subset(signals, p)
         # Do NOT re-sort by ticker/date; keep best-first ordering.
         signals.to_csv(sig_path, index=False)
+        signals_count = int(len(signals))
     else:
         signals = out[out["entry_signal"] == 1].copy()
         signals = compute_and_rank_subset(signals, p)
         signals.to_csv(sig_path, index=False)
+        signals_count = int(len(signals))
 
     if p.enable_watchlist:
         watch = out[out.get("watch_signal", 0) == 1].copy()
@@ -4109,8 +4124,11 @@ def main() -> int:
     print(f"Failures: {failures}")
     print(f"Entry table written: {out_path_all}")
     print(f"Signals log (append): {actual_log_path}")
-    print(f"Signals written:     {sig_path}")
-    print(f"Signals count: {len(signals)}")
+    if p.no_signals_output:
+        print("Signals sidecar output: skipped (--no-signals-output)")
+    else:
+        print(f"Signals written:     {sig_path}")
+    print(f"Signals count: {signals_count}")
     if p.enable_watchlist:
         print(f"Watchlist written:   {watch_path}")
         print(f"Watchlist count: {len(watch)}")
