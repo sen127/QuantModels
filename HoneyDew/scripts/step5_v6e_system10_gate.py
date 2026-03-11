@@ -58,6 +58,8 @@ FEATURE_COLS = [
     "v6_tstat_5",
     "v6_mom_5d",
     "v6_price_vs_52w_high",
+    "v6_dd_52w",
+    "v6_latent_score",
 ]
 
 
@@ -135,6 +137,12 @@ V62_LONG_RULES: Tuple[SystemRule, ...] = (
     SystemRule("A2", "V62 NEUT T2 A_EXP ATS Lift", "NEUTRAL", "T2", "A_EXPANDED", (("v6_sma20_dist", "<", 0.05), ("v6_ats_z", "<", 0.5), ("v6_ats_z_slope_4w", ">", 1.0)), 0.05, 0.9000, 0.04072963, 0.10598255, -0.00252313, 0, "v6.2", True),
 )
 
+V63_LONG_RULES: Tuple[SystemRule, ...] = (
+    SystemRule("BL1", "V63 BEAR T2 B_LAT RSI Slide + Not Extended", "BEAR", "T2", "B_LATENT", (("v6_rsi_slope", "<", -1.0), ("ret_60d", ">", 0.0), ("v6_dd_52w", ">", -0.30)), 0.05, 1.0000, 0.1330, 0.5000, 0.0000, 0, "v6.3"),
+    SystemRule("BL2", "V63 BEAR T2 A_EXP Golden Cross + Quiet ATS", "BEAR", "T2", "A_EXPANDED", (("v6_sma50_vs_200", ">", 0.0), ("v6_ats_z", "<", 0.5), ("ret_60d", ">", -0.10)), 0.05, 1.0000, 0.0620, 0.1800, 0.0000, 0, "v6.3"),
+    SystemRule("BL3", "V63 BEAR BL Steep RSI Decline + Shallow DD", "BEAR", "ANY", "B_LATENT", (("v6_rsi_slope", "<", -1.5), ("ret_60d", ">", 0.0), ("v6_dd_52w", ">", -0.20)), 0.05, 1.0000, 0.0820, 0.2200, 0.0000, 0, "v6.3"),
+)
+
 
 def _rank_long_rules_by_quality(rules: Sequence[SystemRule]) -> Tuple[SystemRule, ...]:
     # Global ranking policy requested by research:
@@ -151,7 +159,9 @@ def _rank_long_rules_by_quality(rules: Sequence[SystemRule]) -> Tuple[SystemRule
     return tuple(replace(r, priority=(idx + 1) * 10) for idx, r in enumerate(ranked))
 
 
-SYSTEM_RULES: Tuple[SystemRule, ...] = _rank_long_rules_by_quality(tuple(list(V61_LONG_RULES) + list(V62_LONG_RULES)))
+SYSTEM_RULES: Tuple[SystemRule, ...] = _rank_long_rules_by_quality(
+    tuple(list(V61_LONG_RULES) + list(V62_LONG_RULES) + list(V63_LONG_RULES))
+)
 
 SYSTEM_BY_ID = {r.system_id: r for r in SYSTEM_RULES}
 SYSTEM_ORDER = [r.system_id for r in SYSTEM_RULES]
@@ -188,11 +198,18 @@ V62_SHORT_RULES: Tuple[ShortSystemRule, ...] = (
     ShortSystemRule("SS2_M6", "V62 SHORT M6 T2 MID RSI+Slope200+ATSratio", "6.2", "BULL", "T2", "MID", (("v6_rsi14", "<", 32.0), ("v6_sma200_slope_20d", ">", 0.002), ("v6_ats_ratio_to_8w", "<", 0.60)), 0.08, 0.875, 0.0830, 0.1600, 0.0000, 350),
 )
 
+V63_NEUTRAL_SHORT_ADDS: Tuple[ShortSystemRule, ...] = (
+    ShortSystemRule("SN4", "V63 SHORT SN4 NEUTRAL T2 B_LAT RSI Fall+OffPeak+WeakLat", "6.3", "NEUTRAL", "T2", "B_LATENT", (("v6_rsi_slope", "<", 0.0), ("v6_ats_pct_off_peak_12w", ">", 0.50), ("v6_latent_score", "<", 10.0)), 0.08, 0.857, 0.0433, 0.1252, -0.0336, 360),
+    ShortSystemRule("SN1", "V63 SHORT SN1 NEUTRAL T1 B_LAT RSI Bounce+VWAP+WeakLat (VIX_DN)", "6.3", "NEUTRAL", "T1", "B_LATENT", (("v6_rsi_accel", ">", 3.0), ("v6_vwap_dist_atr", "<", 1.0), ("v6_latent_score", "<", 15.0)), 0.08, 0.627, 0.0142, 0.1096, -0.1025, 370),
+)
+
 
 def _short_suite_rules(short_suite: str) -> Tuple[ShortSystemRule, ...]:
     s = str(short_suite or "").strip().lower()
     if s == "v6.1":
         return V61_SHORT_RULES
+    if s in {"v6.3", "v6.3hybrid", "v6.2_plus_v63"}:
+        return tuple(list(V62_SHORT_RULES) + list(V63_NEUTRAL_SHORT_ADDS))
     return V62_SHORT_RULES
 
 
@@ -278,9 +295,19 @@ def _load_input(path: Path) -> pd.DataFrame:
     df["entry_signal"] = pd.to_numeric(_get_first_present(df, ["entry_signal", "step05__entry_signal"], default=0), errors="coerce").fillna(0).astype(int)
     df["lane_norm"] = _get_first_present(df, ["lane_norm", "step05__lane_norm", "lane", "step05__lane"]).astype(str).str.upper().str.strip()
     df["v6_lane_raw"] = _get_first_present(df, ["v6_lane_raw", "lane", "step05__lane", "lane_norm", "step05__lane_norm"]).astype(str).str.upper().str.strip()
-    df["entry_regime"] = _get_first_present(df, ["entry_regime", "step05__entry_regime", "market_regime", "step04__regime"]).astype(str).str.upper().str.strip()
-    df["market_regime"] = _get_first_present(df, ["market_regime", "step04__regime", "entry_regime", "step05__entry_regime"]).astype(str).str.upper().str.strip()
-    df["is_peak_bull"] = pd.to_numeric(_get_first_present(df, ["is_peak_bull", "step04__is_peak_bull"], default=0), errors="coerce").fillna(0).astype(int)
+    df["entry_regime"] = _get_first_present(
+        df,
+        ["entry_regime", "step05__entry_regime", "step05__market_regime", "step04__regime", "market_regime"],
+    ).astype(str).str.upper().str.strip()
+    # Prefer step05/step04 macro regime fields over generic market_regime aliases.
+    df["market_regime"] = _get_first_present(
+        df,
+        ["step05__market_regime", "step04__regime", "market_regime", "entry_regime", "step05__entry_regime"],
+    ).astype(str).str.upper().str.strip()
+    df["is_peak_bull"] = pd.to_numeric(
+        _get_first_present(df, ["step05__is_peak_bull", "is_peak_bull", "step04__is_peak_bull"], default=0),
+        errors="coerce",
+    ).fillna(0).astype(int)
     df["anomaly_week_end_date"] = _get_first_present(df, ["anomaly_week_end_date", "step05__anomaly_week_end_date"]).map(_to_ts)
     df["ret_20d"] = pd.to_numeric(_get_first_present(df, ["ret_20d", "step05__ret_20d"], default=np.nan), errors="coerce")
     df["ret_60d"] = pd.to_numeric(_get_first_present(df, ["ret_60d", "step05__ret_60d"], default=np.nan), errors="coerce")
@@ -291,6 +318,18 @@ def _load_input(path: Path) -> pd.DataFrame:
     df["v6_quality_score"] = pd.to_numeric(_get_first_present(df, ["v6_quality_score", "quality_score", "step05__quality_score"], default=np.nan), errors="coerce")
     df["v6_ats_phase_label"] = _get_first_present(df, ["v6_ats_phase_label", "ats_phase_label"], default="").astype(str).str.upper().str.strip()
     df["target_hold_bdays"] = pd.to_numeric(_get_first_present(df, ["target_hold_bdays", "step05__target_hold_bdays"], default=np.nan), errors="coerce")
+    df["v6_days_to_earnings"] = pd.to_numeric(
+        _get_first_present(df, ["v6_days_to_earnings", "days_to_earnings", "step05__days_to_earnings"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_vix_close"] = pd.to_numeric(
+        _get_first_present(df, ["v6_vix_close", "step04__vix_close", "vix_close"], default=np.nan),
+        errors="coerce",
+    )
+    df["v6_vix_sma"] = pd.to_numeric(
+        _get_first_present(df, ["v6_vix_sma", "step04__vix_sma", "vix_sma"], default=np.nan),
+        errors="coerce",
+    )
 
     # Seed V6 features from Step5 output when available (preferred for live parity).
     df["v6_sma20_dist"] = pd.to_numeric(
@@ -372,6 +411,7 @@ def _load_input(path: Path) -> pd.DataFrame:
         _get_first_present(df, ["dd_52w", "step05__dd_52w"], default=np.nan),
         errors="coerce",
     )
+    df["v6_dd_52w"] = dd52
     px52_from_dd = np.where(np.isfinite(dd52), 1.0 - dd52, np.nan)
     df["v6_price_vs_52w_high"] = np.where(np.isfinite(px52_seed), px52_seed, px52_from_dd)
     df["v6_ats_quiet_streak_weeks"] = pd.to_numeric(
@@ -396,6 +436,10 @@ def _load_input(path: Path) -> pd.DataFrame:
             ["v6_ats_ratio_to_8w", "ats_ratio_to_8w", "step05__ats_ratio_to_8w", "ats_shares_ratio_prev8", "step05__ats_shares_ratio_prev8"],
             default=np.nan,
         ),
+        errors="coerce",
+    )
+    df["v6_latent_score"] = pd.to_numeric(
+        _get_first_present(df, ["v6_latent_score", "latent_score", "step05__latent_score"], default=np.nan),
         errors="coerce",
     )
     df["v6_t_ret"] = pd.to_numeric(_get_first_present(df, ["v6_t_ret", "t_ret", "step05__t_ret"], default=np.nan), errors="coerce")
@@ -480,9 +524,23 @@ def _load_step1_like(path: Optional[Path]) -> pd.DataFrame:
     if path is None or (not path.exists()):
         return empty
     if path.suffix.lower() == ".parquet":
-        d = pd.read_parquet(path).copy()
+        # Read only columns needed by this gate to reduce IO.
+        try:
+            d = pd.read_parquet(
+                path,
+                columns=["issueSymbolIdentifier", "ticker", "week", "z_score", "percentile", "ats_weekly_shares"],
+            ).copy()
+        except Exception:
+            d = pd.read_parquet(path).copy()
     else:
-        d = pd.read_csv(path).copy()
+        # CSV inputs can vary; ask for usecols opportunistically and fallback to full read.
+        try:
+            d = pd.read_csv(
+                path,
+                usecols=["issueSymbolIdentifier", "ticker", "week", "z_score", "percentile", "ats_weekly_shares"],
+            ).copy()
+        except Exception:
+            d = pd.read_csv(path).copy()
     if d.empty:
         return empty
     tcol = "issueSymbolIdentifier" if "issueSymbolIdentifier" in d.columns else ("ticker" if "ticker" in d.columns else "")
@@ -866,11 +924,17 @@ def _attach_price_features(df: pd.DataFrame) -> pd.DataFrame:
     if out.empty or get_ohlcv_daily is None:
         return out
 
-    tickers = sorted({t for t in out["ticker"].astype(str) if t})
+    # Fast path: only fetch OHLCV for rows that actually need fallback feature fill.
+    feat_missing = out[FEATURE_COLS].isna().any(axis=1)
+    if not feat_missing.any():
+        return out
+
+    sub = out.loc[feat_missing].copy()
+    tickers = sorted({t for t in sub["ticker"].astype(str) if t})
     if not tickers:
         return out
 
-    s0 = out["signal_date"].dropna()
+    s0 = sub["signal_date"].dropna()
     if s0.empty:
         return out
     start_date = (s0.min() - pd.Timedelta(days=420)).date()
@@ -949,7 +1013,85 @@ def _scope_ok(scope: str, regime: str, is_peak_bull: bool) -> bool:
         return pb
     if scope == "ANY_NON_BEAR":
         return r != "BEAR"
+    if scope == "BEAR":
+        return r == "BEAR"
     return False
+
+
+def _is_vix_dn(row: pd.Series) -> bool:
+    vix_close = _safe_num(row.get("v6_vix_close", np.nan))
+    vix_sma = _safe_num(row.get("v6_vix_sma", np.nan))
+    if np.isfinite(vix_close) and np.isfinite(vix_sma):
+        return bool(vix_close < vix_sma)
+    return False
+
+
+def _is_neutral_vix_dn(row: pd.Series) -> bool:
+    regime = str(row.get("market_regime", row.get("entry_regime", ""))).upper().strip()
+    return bool(regime == "NEUTRAL" and _is_vix_dn(row))
+
+
+def _is_n2_earnings_veto(row: pd.Series, matched: Sequence[str]) -> bool:
+    if "N2" not in matched:
+        return False
+    dte = _safe_num(row.get("v6_days_to_earnings", np.nan))
+    return bool(np.isfinite(dte) and dte >= 0 and dte <= 5)
+
+
+def _apply_bl_earnings_prune(row: pd.Series, matched: Sequence[str]) -> Tuple[List[str], bool]:
+    dte = _safe_num(row.get("v6_days_to_earnings", np.nan))
+    dte_finite = bool(np.isfinite(dte))
+
+    keep: List[str] = []
+    dropped_any = False
+    for sid in matched:
+        ok = True
+        if sid in {"BL1", "BL3"}:
+            # Final spec: require finite earnings horizon (exclude EARN_NA).
+            ok = dte_finite
+        elif sid == "BL2":
+            # Final spec: allow [0,5] or NA; block other finite values.
+            ok = (not dte_finite) or (0 <= dte <= 5)
+        if ok:
+            keep.append(sid)
+        else:
+            dropped_any = True
+    return keep, dropped_any
+
+
+def _apply_long_post_match_policies(row: pd.Series, matched: Sequence[str]) -> Tuple[List[str], str]:
+    ids = list(matched)
+    if not ids:
+        return ids, ""
+
+    if "S10G" in ids:
+        keep = [sid for sid in ids if sid != "S10G"]
+        if keep:
+            ids = keep
+        else:
+            return [], "s10g_pure_block"
+
+    if _is_neutral_vix_dn(row):
+        ids = [sid for sid in ids if sid in {"N1", "S4"}]
+        if not ids:
+            return [], "neutral_vix_dn_not_n1_s4"
+
+    if _is_n2_earnings_veto(row, ids):
+        return [], "n2_earnings_veto_0_5d"
+
+    ids, bl_pruned = _apply_bl_earnings_prune(row, ids)
+    if not ids and bl_pruned:
+        return [], "bl_earnings_prune"
+
+    return ids, ""
+
+
+def _is_short_t2_bull_nonpeak_blatent_veto(row: pd.Series) -> bool:
+    lane_raw = str(row.get("v6_lane_raw", "")).upper().strip()
+    regime = str(row.get("market_regime", "")).upper().strip()
+    tier_mode = str(row.get("v6_tier_mode", "")).upper().strip()
+    is_pb = int(pd.to_numeric(row.get("is_peak_bull"), errors="coerce") == 1)
+    return bool(tier_mode == "T2" and lane_raw == "B_LATENT" and regime == "BULL" and is_pb == 0)
 
 
 def _eval_cond(val: float, op: str, threshold: float) -> bool:
@@ -966,12 +1108,19 @@ def _eval_cond(val: float, op: str, threshold: float) -> bool:
     return False
 
 
-def _v62_prefilter_ok(row: pd.Series) -> bool:
-    sector = _safe_num(row.get("v6_sector"))
-    if np.isfinite(sector) and int(round(sector)) == 40:
-        return False
+def _v62_long_prefilter_ok(row: pd.Series) -> bool:
     q = _safe_num(row.get("v6_quality_score"))
     if np.isfinite(q) and int(round(q)) == 10:
+        return False
+    phase = str(row.get("v6_ats_phase_label", "")).upper().strip()
+    if phase == "SATURATED_HIGH":
+        return False
+    return True
+
+
+def _v62_short_prefilter_ok(row: pd.Series) -> bool:
+    q = _safe_num(row.get("v6_quality_score"))
+    if np.isfinite(q) and int(round(q)) in {9, 10}:
         return False
     phase = str(row.get("v6_ats_phase_label", "")).upper().strip()
     if phase == "SATURATED_HIGH":
@@ -990,9 +1139,9 @@ def _rule_match(rule: SystemRule, row: pd.Series) -> bool:
         return False
     if not _scope_ok(rule.scope, regime, is_pb):
         return False
-    if regime == "BEAR":
+    if regime == "BEAR" and str(rule.scope).upper().strip() != "BEAR":
         return False
-    if bool(rule.prefilter_v62) and (not _v62_prefilter_ok(row)):
+    if bool(rule.prefilter_v62) and (not _v62_long_prefilter_ok(row)):
         return False
     for col, op, thr in rule.conds:
         v = _safe_num(row.get(col))
@@ -1009,7 +1158,16 @@ def _short_rule_match(rule: ShortSystemRule, row: pd.Series) -> bool:
         return False
     if lane_raw != rule.lane:
         return False
-    if str(rule.scope).upper().strip() == "BULL" and regime != "BULL":
+    scope = str(rule.scope).upper().strip()
+    if scope == "BULL" and regime != "BULL":
+        return False
+    if scope == "NEUTRAL" and regime != "NEUTRAL":
+        return False
+    if _is_short_t2_bull_nonpeak_blatent_veto(row):
+        return False
+    if rule.system_id == "SN1" and (not _is_vix_dn(row)):
+        return False
+    if str(rule.version).strip() == "6.2" and (not _v62_short_prefilter_ok(row)):
         return False
     for col, op, thr in rule.conds:
         v = _safe_num(row.get(col))
@@ -1125,7 +1283,9 @@ def _build_short_block_reason(
     if miss:
         return "missing_features:" + ",".join(miss)
     regime = str(row.get("market_regime", "")).upper().strip()
-    if any(str(r.scope).upper().strip() == "BULL" for r in short_rules) and regime != "BULL":
+    if _is_short_t2_bull_nonpeak_blatent_veto(row):
+        return "short_t2_bull_nonpeak_blatent_veto"
+    if any(str(r.scope).upper().strip() == "BULL" for r in short_rules) and regime not in {"BULL", "NEUTRAL"}:
         return "short_regime_not_bull"
     return "no_short_system_match"
 
@@ -1149,6 +1309,9 @@ def _apply_systems(
         has_long = "LONG" in dset
         has_short = "SHORT" in dset
         matched = [rule.system_id for rule in SYSTEM_RULES if has_long and _rule_match(rule, r)]
+        long_policy_reason = ""
+        if has_long:
+            matched, long_policy_reason = _apply_long_post_match_policies(r, matched)
         short_matched = [rule.system_id for rule in short_rules if has_short and _short_rule_match(rule, r)]
         converted = False
         converted_match = False
@@ -1157,9 +1320,13 @@ def _apply_systems(
             s2 = SYSTEM_BY_ID["S2"]
             converted_match = _rule_match(s2, r)
             converted = bool(converted_match)
+            # Long-side NEUTRAL_VIX_DN policy applies to converted longs too.
+            if converted and _is_neutral_vix_dn(r):
+                converted = False
+                converted_match = False
         primary = _pick_primary_system(matched)
         short_primary = _pick_primary_short_system(short_matched, short_order=short_order, short_by_id=short_by_id)
-        block_reason = _build_block_reason(r, matched, has_long)
+        block_reason = long_policy_reason or _build_block_reason(r, matched, has_long)
         short_block_reason = _build_short_block_reason(r, short_matched, has_short, short_rules=short_rules)
 
         base = r.to_dict()
@@ -1347,8 +1514,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument(
         "--short-suite",
         default="v6.2",
-        choices=["v6.1", "v6.2"],
-        help="Short system suite version to run (default: v6.2).",
+        choices=["v6.1", "v6.2", "v6.3", "v6.3hybrid", "v6.2_plus_v63"],
+        help="Short system suite version to run (default: v6.2). v6.3/v6.3hybrid adds SN1(VIX_DN)+SN4 on top of v6.2.",
     )
     ap.add_argument("--no-short-convert", action="store_true", help="Disable S2 short-to-long conversion.")
     ap.add_argument("--verbose", action="store_true")
@@ -1406,6 +1573,7 @@ def main() -> int:
 
     summary = {
         "input_rows": int(len(df)),
+        "gate_input_rows": int(len(df)),
         "combined_rows": int(len(combined)),
         "allowed_long_rows": int(len(allowed_long)),
         "allowed_short_rows": int(len(allowed_short)),

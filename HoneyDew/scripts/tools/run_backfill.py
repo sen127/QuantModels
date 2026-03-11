@@ -360,14 +360,8 @@ def main():
     parser.add_argument(
         "--skip-final-5b",
         action="store_true",
-        default=True,
-        help="Skip the final Step5b enrichment run after the day loop (default: skip).",
-    )
-    parser.add_argument(
-        "--run-final-5b",
-        dest="skip_final_5b",
-        action="store_false",
-        help="Run the final Step5b enrichment run after the day loop.",
+        default=False,
+        help="Skip the final Step5b enrichment run after the day loop.",
     )
     parser.add_argument(
         "--step5-cache-only",
@@ -501,53 +495,20 @@ def main():
     parser.add_argument(
         "--v6-short-suite",
         type=str,
-        choices=["v6.1", "v6.2"],
-        default="v6.2",
-        help="Short suite version for V6 gate (default: v6.2).",
+        choices=["v6.1", "v6.2", "v6.3", "v6.3hybrid", "v6.2_plus_v63"],
+        default="v6.3hybrid",
+        help="Short suite version for V6 gate (default: v6.3hybrid).",
     )
     parser.add_argument(
         "--v6-priority-override-json",
         type=str,
-        default="",
-        help="Optional JSON file with v6 dynamic priority overrides.",
-    )
-    parser.add_argument(
-        "--v6-aux-outputs",
-        action="store_true",
-        help="Write V6 sidecar CSVs (long/short/blocked/decisions). Default is lean combined-only output.",
+        default=str(ROOT_DIR / "HoneyDew/config/v6_dynamic_priority.json"),
+        help="JSON file with v6 dynamic priority overrides.",
     )
     parser.add_argument(
         "--skip-step7",
         action="store_true",
         help="Skip Step7 allocator during backfill day loop.",
-    )
-    parser.add_argument(
-        "--step7-keep-caps",
-        action="store_true",
-        help="Keep Step7 policy/portfolio caps enabled (slippage cap is always kept enabled).",
-    )
-    parser.add_argument(
-        "--step7-max-long-positions",
-        type=int,
-        default=0,
-        help="Deprecated in uncapped Step7 mode (ignored).",
-    )
-    parser.add_argument(
-        "--step7-max-short-positions",
-        type=int,
-        default=0,
-        help="Deprecated in uncapped Step7 mode (ignored).",
-    )
-    parser.add_argument(
-        "--step7-max-positions",
-        type=int,
-        default=0,
-        help="Deprecated in uncapped Step7 mode (ignored).",
-    )
-    parser.add_argument(
-        "--step7-compact",
-        action="store_true",
-        help="Deprecated in uncapped Step7 mode (ignored).",
     )
     args = parser.parse_args()
     
@@ -1003,8 +964,6 @@ def main():
                 args_v6 += ["--short-suite", str(args.v6_short_suite).strip()]
             if str(args.v6_priority_override_json).strip():
                 args_v6 += ["--priority-override-json", str(args.v6_priority_override_json).strip()]
-            if not bool(args.v6_aux_outputs):
-                args_v6.append("--no-aux-outputs")
             if not run_step("step5_v6e_system10_gate.py", args_v6, show_step_output=args.show_step_output):
                 print("Failed at Step 5 V6 gate")
                 continue
@@ -1022,11 +981,8 @@ def main():
                     "--equity", "50000",
                     "--side", "BOTH",
                     "--risk-pct", "0.0075",
-                    "--portfolio-risk-pct", "0.04",
                     "--no-step7b",
                 ]
-                if not bool(args.step7_keep_caps):
-                    args_s7 += ["--disable-policy-gates", "--disable-portfolio-risk-cap"]
                 if step4_csv_for_step5:
                     args_s7 += ["--regime-csv", step4_csv_for_step5]
                 if not run_step("step7_rank_allocator.py", args_s7, show_step_output=args.show_step_output):

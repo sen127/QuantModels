@@ -62,16 +62,10 @@ class Params:
     asof_date: str
 
     # Daily review selection
-    total_review: int
-    max_tier2: int
-    max_tier1: int
+    watch_cap: int
 
-    # Side filtering and minimum-trades logic
+    # Side filtering
     side: str  # LONG, SHORT, BOTH
-    min_trades: int
-    fill_min_trades_from: str  # NONE, WATCH, RESEARCH
-    fill_risk_mult: float
-    show_all: bool
 
     # Risk sizing
     equity: float
@@ -79,13 +73,7 @@ class Params:
     risk_dollars: float
     regime_csv: Optional[Path]
     strict_regime: bool
-    portfolio_risk_pct: float
-    enforce_policy_gates: bool
     enforce_slippage_cap: bool
-    enforce_portfolio_risk_cap: bool
-    max_positions: int
-    max_long_positions: int
-    max_short_positions: int
 
     # Readiness
     slippage_cap_pct: float
@@ -100,7 +88,6 @@ class Params:
     time_stop_days: int
 
     # Output
-    include_tier0: bool
     write_trade_sheet_output: bool
     write_blocked_output: bool
     verbose: bool
@@ -135,19 +122,6 @@ REQUIRED_COLS = [
 ]
 
 
-SHIPPING_CLUSTER_TICKERS = {
-    "FRO",
-    "TRMD",
-    "ASC",
-    "STNG",
-    "TNK",
-    "LPG",
-    "EURN",
-    "DHT",
-    "HAFNI",
-}
-
-
 LONG_CLASS_PRIORITY = {
     "LONG_ELITE",
     "SKIP_TIER_A",
@@ -157,6 +131,8 @@ LONG_CLASS_PRIORITY = {
     "COVERAGE_PREMIUM_A",
     "COVERAGE",
 }
+
+MEGATECH_EARNINGS_TICKERS = {"AAPL", "MSFT", "AMZN", "GOOGL", "META", "NVDA", "TSLA"}
 
 
 def _safe_float(x, default=np.nan) -> float:
@@ -191,55 +167,23 @@ def parse_args() -> Params:
         help="YYYY-MM-DD for filenames and reference (default: today)",
     )
 
-    ap.add_argument("--total-review", default=10, type=int, help="Deprecated in uncapped mode (ignored).")
-    ap.add_argument(
-        "--top-k",
-        type=int,
-        default=None,
-        help="Deprecated in uncapped mode (ignored).",
-    )
-    ap.add_argument("--max-tier2", default=8, type=int, help="Deprecated in uncapped mode (ignored).")
-    ap.add_argument("--max-tier1", default=5, type=int, help="Watchlist cap in review sheet (entry signals remain uncapped).")
-    ap.add_argument("--include-tier0", action="store_true", help="Deprecated in uncapped mode (ignored).")
+    ap.add_argument("--watch-cap", default=5, type=int, help="Maximum watch-only rows to include for visibility.")
     ap.add_argument("--no-trade-sheet-output", action="store_true", help="Do not write step7_trade_sheet_*.csv output file.")
     ap.add_argument("--no-blocked-output", action="store_true", help="Do not write step7_blocked_*.csv output file.")
 
-    # Side filtering and minimum-trades logic
+    # Side filtering
     ap.add_argument("--side", default="BOTH", choices=["LONG", "SHORT", "BOTH"], help="Filter allocation by side. STILL computes plans for all rows.")
-    ap.add_argument("--min-trades", default=0, type=int, help="If >0, ensure at least this many allocated trades (optionally filled from WATCH/RESEARCH).")
-    ap.add_argument("--fill-min-trades-from", default="NONE", choices=["NONE", "WATCH", "RESEARCH"], help="If allocated trades < min-trades, optionally fill from WATCH (tier1) or RESEARCH (tier0).")
-    ap.add_argument("--fill-risk-mult", default=0.25, type=float, help="When filling (non-tier2), risk budget multiplier (e.g., 0.25 = quarter size).")
-    ap.add_argument("--show-all", action="store_true", help="Deprecated in uncapped mode (always full review universe).")
 
     ap.add_argument("--equity", default=50000.0, type=float, help="Account equity; used if risk-dollars is 0")
     ap.add_argument("--risk-pct", default=0.0075, type=float, help="Per-trade risk as fraction of equity (0.0075 = 0.75%%)")
     ap.add_argument("--risk-dollars", default=0.0, type=float, help="Per-trade fixed risk dollars (overrides equity*risk-pct)")
     ap.add_argument("--regime-csv", default="", type=str, help="Optional Step 4 market regime CSV. If provided, risk budget is scaled by risk_mult.")
     ap.add_argument("--strict-regime", action="store_true", help="If set and --regime-csv is provided but cannot be read, exit with error instead of falling back to risk_mult=1.0")
-    ap.add_argument("--portfolio-risk-pct", default=0.04, type=float, help="Maximum aggregate risk budget as pct of equity.")
-    ap.add_argument(
-        "--disable-policy-gates",
-        action="store_true",
-        help="Disable Step7 policy gates (quality/lane/regime/short-class checks).",
-    )
     ap.add_argument(
         "--disable-slippage-cap",
         action="store_true",
         help="Disable Step7 slippage-cap readiness check.",
     )
-    ap.add_argument(
-        "--disable-portfolio-risk-cap",
-        action="store_true",
-        help="Disable Step7 portfolio aggregate risk cap.",
-    )
-    ap.add_argument(
-        "--disable-all-caps",
-        action="store_true",
-        help="Disable policy/slippage/portfolio caps together.",
-    )
-    ap.add_argument("--max-positions", default=5, type=int, help="Deprecated in uncapped mode (ignored).")
-    ap.add_argument("--max-long-positions", default=None, type=int, help="Deprecated in uncapped mode (ignored).")
-    ap.add_argument("--max-short-positions", default=None, type=int, help="Deprecated in uncapped mode (ignored).")
 
     ap.add_argument("--slippage-cap-pct", default=0.03, type=float, help="Max allowed trigger distance as pct of last_close")
     ap.add_argument("--slippage-atr-mult", default=1.5, type=float, help="Max allowed trigger distance as atr_mult*atr_pct*last_close")
@@ -294,39 +238,24 @@ def parse_args() -> Params:
         except Exception:
             raise SystemExit(f"Invalid --asof-date '{asof}'. Expected YYYY-MM-DD or 'today'.")
 
-    top_k = a.top_k if a.top_k is not None else a.total_review
-
     return Params(
         in_csv=Path(a.in_csv),
         out_dir=Path(a.out_dir),
         asof_date=asof,
-        total_review=int(top_k),
-        max_tier2=int(a.max_tier2),
-        max_tier1=int(a.max_tier1),
+        watch_cap=int(a.watch_cap),
         side=str(a.side).upper(),
-        min_trades=int(a.min_trades),
-        fill_min_trades_from=str(a.fill_min_trades_from).upper(),
-        fill_risk_mult=float(a.fill_risk_mult),
-        show_all=bool(a.show_all),
         equity=float(a.equity),
         risk_pct=float(a.risk_pct),
         risk_dollars=float(a.risk_dollars),
         regime_csv=Path(a.regime_csv) if str(a.regime_csv).strip() else None,
         strict_regime=bool(a.strict_regime),
-        portfolio_risk_pct=float(a.portfolio_risk_pct),
-        enforce_policy_gates=not bool(a.disable_all_caps or a.disable_policy_gates),
-        enforce_slippage_cap=not bool(a.disable_all_caps or a.disable_slippage_cap),
-        enforce_portfolio_risk_cap=not bool(a.disable_all_caps or a.disable_portfolio_risk_cap),
-        max_positions=int(a.max_positions),
-        max_long_positions=int(a.max_long_positions) if a.max_long_positions is not None else int(a.max_positions),
-        max_short_positions=int(a.max_short_positions) if a.max_short_positions is not None else int(a.max_positions),
+        enforce_slippage_cap=not bool(a.disable_slippage_cap),
         slippage_cap_pct=float(a.slippage_cap_pct),
         slippage_atr_mult=float(a.slippage_atr_mult),
         stop_buffer_atr_mult=float(a.stop_buffer_atr_mult),
         stop_buffer_min_pct=float(a.stop_buffer_min_pct),
         entry_type=str(a.entry_type).upper(),
         time_stop_days=int(a.time_stop_days),
-        include_tier0=bool(a.include_tier0),
         write_trade_sheet_output=not bool(a.no_trade_sheet_output),
         write_blocked_output=not bool(a.no_blocked_output),
         verbose=bool(a.verbose),
@@ -505,7 +434,7 @@ def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     entry = out[out["entry_signal"].fillna(0).astype(int) == 1].copy()
     entry["review_source"] = "ENTRY"
 
-    watch_cap = max(0, int(getattr(p, "max_tier1", 0)))
+    watch_cap = max(0, int(getattr(p, "watch_cap", 0)))
     watch = out[
         (out["entry_signal"].fillna(0).astype(int) != 1)
         & (out["watch_signal"].fillna(0).astype(int) == 1)
@@ -617,14 +546,43 @@ def _regime_size_mult(row: pd.Series, side: str) -> float:
 
 
 def _sector_bucket(row: pd.Series) -> str:
-    t = str(row.get("ticker", "")).upper().strip()
-    if t in SHIPPING_CLUSTER_TICKERS:
-        return "SHIPPING_CLUSTER"
     for c in ("gics_sector", "sector", "industry"):
         v = str(row.get(c, "")).strip().upper()
         if v and v not in {"NAN", "NONE"}:
             return v
     return ""
+
+
+def _is_megatech_earnings_riskoff(row: pd.Series, side: str) -> bool:
+    if str(side).upper().strip() != "LONG":
+        return False
+    tkr = str(row.get("ticker", "")).upper().strip()
+    if tkr not in MEGATECH_EARNINGS_TICKERS:
+        return False
+
+    dte = _safe_float(row.get("v6_days_to_earnings"), default=np.nan)
+    if not np.isfinite(dte):
+        dte = _safe_float(row.get("days_to_earnings"), default=np.nan)
+    if not (np.isfinite(dte) and dte >= 0 and dte <= 2):
+        return False
+
+    regime = _effective_regime(row)
+    if regime not in {"NEUTRAL", "BEAR"}:
+        return False
+
+    vix_close = _safe_float(row.get("v6_vix_close"), default=np.nan)
+    if not np.isfinite(vix_close):
+        vix_close = _safe_float(row.get("step04__vix_close"), default=np.nan)
+    if not np.isfinite(vix_close):
+        vix_close = _safe_float(row.get("vix_close"), default=np.nan)
+
+    vix_sma = _safe_float(row.get("v6_vix_sma"), default=np.nan)
+    if not np.isfinite(vix_sma):
+        vix_sma = _safe_float(row.get("step04__vix_sma"), default=np.nan)
+    if not np.isfinite(vix_sma):
+        vix_sma = _safe_float(row.get("vix_sma"), default=np.nan)
+
+    return bool(np.isfinite(vix_close) and np.isfinite(vix_sma) and vix_close > vix_sma)
 
 
 def _kelly_metrics_for_class(signal_class: str) -> Tuple[float, float, float, float, float]:
@@ -806,26 +764,17 @@ def compute_stop_price(row: pd.Series, p: Params, side: str, entry_price: float 
     return float("nan"), "stop_bad_side"
 
 
-def policy_gate_check(row: pd.Series, side: str, *, enforce_policy: bool = True) -> Tuple[int, str]:
-    """Hard policy gates owned by Step7 (Step5 only tags)."""
+def policy_gate_check(row: pd.Series, side: str) -> Tuple[int, str]:
+    """Step7 keeps only execution-stage sector exclusions and basic executable-row checks."""
     if side not in {"LONG", "SHORT"}:
         return 0, "bad_direction"
-    if not bool(enforce_policy):
-        return 1, ""
 
     signal_class = str(row.get("signal_class", "")).upper().strip()
     v6_system_id = str(row.get("v6_system_id", "")).upper().strip()
     v6_version = str(row.get("v6_version", "")).strip()
-    is_v6_short_v61 = v6_system_id.startswith("SHS")
     is_v6_short_v62 = v6_system_id.startswith("SS2_") or (str(v6_version).strip() == "6.2" and side == "SHORT")
+    is_v6_long_v62 = str(v6_version).strip() == "6.2" and side == "LONG"
     book = str(row.get("book", "")).upper().strip()
-    regime = _effective_regime(row)
-    entry_regime = str(row.get("entry_regime", "")).upper().strip()
-    lane = str(row.get("lane_norm", "")).upper().strip() or str(row.get("lane", "")).upper().strip()
-    quality_score = _safe_float(row.get("quality_score"), default=np.nan)
-    short_allowed = int(pd.to_numeric(row.get("short_allowed"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("short_allowed"), errors="coerce")) else 0
-    is_clear_downtrend = int(pd.to_numeric(row.get("is_clear_downtrend"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_clear_downtrend"), errors="coerce")) else 0
-    is_strong_uptrend = int(pd.to_numeric(row.get("is_strong_uptrend"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("is_strong_uptrend"), errors="coerce")) else 0
 
     # Watch-only rows never become executable orders.
     if book == "WATCH":
@@ -834,52 +783,25 @@ def policy_gate_check(row: pd.Series, side: str, *, enforce_policy: bool = True)
     if int(row.get("entry_signal", 0)) != 1:
         return 0, "not_entry_signal"
 
+    if _is_megatech_earnings_riskoff(row, side):
+        return 0, "megatech_earnings_riskoff"
+
+    if is_v6_long_v62:
+        sec = _safe_float(row.get("v6_sector"), default=np.nan)
+        if not np.isfinite(sec):
+            sec = _safe_float(row.get("sector"), default=np.nan)
+        if np.isfinite(sec) and int(round(sec)) == 40:
+            return 0, "long_v62_sector_excluded"
+
     if side == "SHORT":
-        # V6 short suites are pre-gated in Step5. Keep Step7 checks minimal:
-        # - v6.2 additionally enforces excluded sectors/quality/phase here.
-        if is_v6_short_v61 or is_v6_short_v62:
-            if regime != "BULL":
-                return 0, "short_regime_not_bull"
-            if is_v6_short_v62:
-                sec = _safe_float(row.get("v6_sector"), default=np.nan)
-                if not np.isfinite(sec):
-                    sec = _safe_float(row.get("sector"), default=np.nan)
-                if np.isfinite(sec) and int(round(sec)) in {10, 15, 55}:
-                    return 0, "short_v62_sector_excluded"
-
-                qv = _safe_float(row.get("v6_quality_score"), default=np.nan)
-                if not np.isfinite(qv):
-                    qv = quality_score
-                if np.isfinite(qv) and int(round(qv)) in {9, 10}:
-                    return 0, "short_v62_quality_excluded"
-
-                phase = str(row.get("v6_ats_phase_label", "")).upper().strip()
-                if not phase:
-                    phase = str(row.get("ats_phase_label", "")).upper().strip()
-                if phase == "SATURATED_HIGH":
-                    return 0, "short_v62_phase_excluded"
+        if is_v6_short_v62:
+            sec = _safe_float(row.get("v6_sector"), default=np.nan)
+            if not np.isfinite(sec):
+                sec = _safe_float(row.get("sector"), default=np.nan)
+            if np.isfinite(sec) and int(round(sec)) in {10, 15, 55}:
+                return 0, "short_v62_sector_excluded"
+        elif signal_class == "SHORT_PREMIUM":
             return 1, ""
-        if short_allowed != 1:
-            return 0, "short_policy_block"
-        if signal_class != "SHORT_PREMIUM":
-            return 0, "short_non_premium"
-        if is_strong_uptrend == 1:
-            return 0, "short_strong_uptrend"
-        if regime != "BULL":
-            return 0, "short_regime_not_bull"
-        if lane and lane != "MID":
-            return 0, "short_lane_not_mid"
-    elif side == "LONG":
-        if np.isfinite(quality_score) and quality_score <= 2:
-            return 0, "quality_le_2"
-        # Trend guardrail contract:
-        # Downtrend flags constrain trend-following/breakout longs only.
-        # Latent/reversal longs are allowed to pass.
-        if entry_regime == "BREAKOUT" and is_clear_downtrend == 1:
-            return 0, "trend_long_clear_downtrend"
-        if signal_class in {"LONG_ELITE", "SKIP_TIER_A", "SKIP_TIER_B", "SKIP_TIER_C"}:
-            if lane and lane != "B_LATENT":
-                return 0, "precision_lane_not_b_latent"
     return 1, ""
 
 
@@ -961,7 +883,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         stop_price, stop_rule = compute_stop_price(row, p, side, entry_price=entry_price)
         rps, tp1, tp2, tp3 = compute_targets(entry_price, stop_price, side)
 
-        policy_pass, policy_reason = policy_gate_check(row, side, enforce_policy=p.enforce_policy_gates)
+        policy_pass, policy_reason = policy_gate_check(row, side)
         readiness_pass, readiness_fail_reason = readiness_check(
             row,
             p,
@@ -1087,9 +1009,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     )
 
     # Portfolio-level controls and final allocation pass.
-    portfolio_cap = float(max(0.0, p.equity) * max(0.0, p.portfolio_risk_pct)) if p.enforce_portfolio_risk_cap else 0.0
     used_risk = 0.0
-    used_positions = 0
     used_long_positions = 0
     used_short_positions = 0
     action_rank = 0
@@ -1112,20 +1032,12 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
             out.at[idx, "blocked_reason_code"] = "no_risk_budget"
             continue
 
-        if p.enforce_portfolio_risk_cap and portfolio_cap > 0 and (used_risk + alloc_risk) > portfolio_cap:
-            out.at[idx, "shares"] = 0
-            out.at[idx, "notional"] = 0.0
-            out.at[idx, "readiness_pass"] = 0
-            out.at[idx, "blocked_reason_code"] = "portfolio_risk_cap"
-            continue
-
         shares = int(pd.to_numeric(r.get("shares"), errors="coerce"))
         if shares <= 0:
             out.at[idx, "readiness_pass"] = 0
             out.at[idx, "blocked_reason_code"] = "zero_shares"
             continue
 
-        used_positions += 1
         if side == "LONG":
             used_long_positions += 1
         elif side == "SHORT":
@@ -1137,10 +1049,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     if "action_ready_rank" not in out.columns:
         out["action_ready_rank"] = 0
     out["action_ready_rank"] = pd.to_numeric(out["action_ready_rank"], errors="coerce").fillna(0).astype(int)
-    out["portfolio_risk_cap_dollars"] = float(portfolio_cap)
     out["portfolio_risk_used_dollars"] = float(used_risk)
-    out["max_long_positions"] = 0
-    out["max_short_positions"] = 0
     out["used_long_positions"] = int(used_long_positions)
     out["used_short_positions"] = int(used_short_positions)
     return out

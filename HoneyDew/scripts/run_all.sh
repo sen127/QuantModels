@@ -54,7 +54,7 @@ RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
 RUN_STEP5_V6_AUX_OUTPUTS="${RUN_STEP5_V6_AUX_OUTPUTS:-0}"   # 0=minimal (combined only), 1=write v6 sidecar files
 STEP5_V6_NO_SHORT_CONVERT="${STEP5_V6_NO_SHORT_CONVERT:-0}"
-STEP5_V6_SHORT_SUITE="${STEP5_V6_SHORT_SUITE:-v6.2}"
+STEP5_V6_SHORT_SUITE="${STEP5_V6_SHORT_SUITE:-v6.3hybrid}"
 RUN_STEP5_V6_DYNAMIC_PRIORITY="${RUN_STEP5_V6_DYNAMIC_PRIORITY:-1}"
 STEP5_V6_PRIORITY_JSON="${STEP5_V6_PRIORITY_JSON:-$ROOT_DIR/config/v6_dynamic_priority.json}"
 STEP5_V6_PRIORITY_LOOKBACK_DAYS="${STEP5_V6_PRIORITY_LOOKBACK_DAYS:-35}"
@@ -87,7 +87,6 @@ STEP5_FACTOR_V2_ATR_HARD_MAX_PCT="${STEP5_FACTOR_V2_ATR_HARD_MAX_PCT:-0.07}"
 STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT="${STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT:-0.14}"
 STEP114_CONFIG_FILE="${STEP114_CONFIG_FILE:-$ROOT_DIR/config/step114_strategy_v1.json}"
 STEP7_CORE_LIVE_ROOT="${STEP7_CORE_LIVE_ROOT:-$ROOT_DIR/data/live/step7_core}"
-STEP7_DISABLE_CAPS="${STEP7_DISABLE_CAPS:-1}"  # 1=disable Step7 policy/portfolio caps (slippage cap stays ON)
 STEP7_WRITE_TRADE_SHEET="${STEP7_WRITE_TRADE_SHEET:-1}"      # 1=write trade sheet (pre-slippage visibility)
 STEP5B_CACHE_DIR="${STEP5B_CACHE_DIR:-$ROOT_DIR/data/cache/metadata/av_overview}"
 STEP5B_MAX_CACHE_AGE_DAYS="${STEP5B_MAX_CACHE_AGE_DAYS:-7}"
@@ -190,6 +189,7 @@ run_step5_v6_gate() {
   local step1_csv="${2:-}"
   local step01_hist="${3:-}"
   local output_csv="$4"
+  local step_timing_tag="${5:-core_step05_v6_gate}"
 
   if [ "$RUN_STEP5_V6_GATE" != "1" ]; then
     echo "$input_csv"
@@ -224,7 +224,7 @@ run_step5_v6_gate() {
     gate_cmd+=(--no-aux-outputs)
   fi
 
-  "${gate_cmd[@]}" >&2 || fail_run "Step5 V6 gate failed for $input_csv"
+  run_and_log_step "$step_timing_tag" "${gate_cmd[@]}" >&2 || fail_run "Step5 V6 gate failed for $input_csv"
   echo "$output_csv"
 }
 
@@ -238,7 +238,7 @@ update_v6_dynamic_priorities() {
     echo "[run_all] WARN: dynamic priority updater missing: $upd_script"
     return 0
   fi
-  if ! "$PY" "$upd_script" \
+  if ! run_and_log_step core_step05_v6_dynamic_priority "$PY" "$upd_script" \
     --exits-csv "$exits_csv" \
     --out-json "$STEP5_V6_PRIORITY_JSON" \
     --asof-date "$RUN_DATE" \
@@ -757,14 +757,18 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     STEP5_T1_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
     record_tape "step05_T1" "$STEP5_T1_LATEST" "$RUN_DATE"
     if [ -n "$STEP5_T1_LATEST" ] && [ -f "$STEP5_T1_LATEST" ]; then
-      STEP5_V6_T1="$(run_step5_v6_gate "$STEP5_T1_LATEST" "$STEP1_T1" "$TAPE_DIR/step01_history.parquet" "${STEP5_T1_LATEST%.csv}_v6e.csv")"
+      STEP5_V6_T1="$(run_step5_v6_gate "$STEP5_T1_LATEST" "$STEP1_T1" "$TAPE_DIR/step01_history.parquet" "${STEP5_T1_LATEST%.csv}_v6e.csv" "core_step05_v6_gate_t1")"
       record_tape "step05_v6_T1" "$STEP5_V6_T1" "$RUN_DATE"
+      record_tape "step05_v6_blocked_T1" "${STEP5_T1_LATEST%.csv}_v6e_blocked.csv" "$RUN_DATE"
+      record_tape "step05_v6_decisions_T1" "${STEP5_T1_LATEST%.csv}_v6e_decisions.csv" "$RUN_DATE"
     fi
     STEP5_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
     record_tape "step05_T2" "$STEP5_T2_LATEST" "$RUN_DATE"
     if [ -n "$STEP5_T2_LATEST" ] && [ -f "$STEP5_T2_LATEST" ]; then
-      STEP5_V6_T2="$(run_step5_v6_gate "$STEP5_T2_LATEST" "$STEP1_T2" "$TAPE_DIR/step01_history.parquet" "${STEP5_T2_LATEST%.csv}_v6e.csv")"
+      STEP5_V6_T2="$(run_step5_v6_gate "$STEP5_T2_LATEST" "$STEP1_T2" "$TAPE_DIR/step01_history.parquet" "${STEP5_T2_LATEST%.csv}_v6e.csv" "core_step05_v6_gate_t2")"
       record_tape "step05_v6_T2" "$STEP5_V6_T2" "$RUN_DATE"
+      record_tape "step05_v6_blocked_T2" "${STEP5_T2_LATEST%.csv}_v6e_blocked.csv" "$RUN_DATE"
+      record_tape "step05_v6_decisions_T2" "${STEP5_T2_LATEST%.csv}_v6e_decisions.csv" "$RUN_DATE"
     fi
 
     # Step 5b: Enrichment (single orchestrator-managed run).
@@ -894,9 +898,6 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         STEP5_T2="$STEP5_V6_T2"
       fi
       STEP7_ALLOC_EXTRA_ARGS=()
-      if [ "$STEP7_DISABLE_CAPS" = "1" ]; then
-        STEP7_ALLOC_EXTRA_ARGS+=(--disable-policy-gates --disable-portfolio-risk-cap)
-      fi
       if [ "$STEP7_WRITE_TRADE_SHEET" != "1" ]; then
         STEP7_ALLOC_EXTRA_ARGS+=(--no-trade-sheet-output)
       fi
@@ -908,7 +909,6 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --equity 50000 \
           --side BOTH \
           --risk-pct 0.0075 \
-          --portfolio-risk-pct 0.04 \
           --no-blocked-output \
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
@@ -923,7 +923,6 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --equity 50000 \
           --side BOTH \
           --risk-pct 0.0075 \
-          --portfolio-risk-pct 0.04 \
           --no-blocked-output \
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
@@ -1153,9 +1152,6 @@ if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
     --intraday-lookback-hours 6
     --verbose
   )
-  if [ "$STEP7_DISABLE_CAPS" = "1" ]; then
-    STEP7_CORE_CMD+=(--disable-policy-gates --disable-portfolio-risk-cap)
-  fi
   if [ -n "$STEP4_INTRADAY_REGIME" ]; then
     STEP7_CORE_CMD+=(--regime-csv "$STEP4_INTRADAY_REGIME")
   fi
