@@ -81,6 +81,7 @@ utilities/cache/
 
 # Runtime manifests/log snapshots (ephemeral)
 LeapFrog/data/logs/json/run_manifest_*.json
+LeapFrog/data/logs/json/*_latest.meta.json
 HoneyDew/data/archive/runs/
 
 # Research run artifacts (date-stamped output folders)
