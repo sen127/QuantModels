@@ -1107,13 +1107,21 @@ def _get_forward_returns_and_sma(signals: pd.DataFrame) -> tuple[pd.DataFrame, p
     # Pull through today so we can measure post-signal peak/trough timing to latest bar.
     end_date = max((max_date + pd.Timedelta(days=60)).date(), datetime.now().date())
 
-    bars = get_ohlcv_daily(
-        tickers=tickers,
-        start_date=start_date,
-        end_date=end_date,
-        source_order_override=["db"],  # Force Postgres-only fetch as requested.
-        allow_db_writes=False,
-    )
+    # Fetch in batches to avoid large-universe fetch instability on backfill runs.
+    batch_size = 250
+    bars_parts: list[pd.DataFrame] = []
+    for i in range(0, len(tickers), batch_size):
+        batch = tickers[i : i + batch_size]
+        b = get_ohlcv_daily(
+            tickers=batch,
+            start_date=start_date,
+            end_date=end_date,
+            source_order_override=["cache", "db"],
+            allow_db_writes=False,
+        )
+        if not b.empty:
+            bars_parts.append(b)
+    bars = pd.concat(bars_parts, ignore_index=True) if bars_parts else pd.DataFrame()
     if bars.empty:
         print("Warning: no OHLCV returned from Postgres; return columns will be blank.")
         return rets[ret_cols], smas[sma_cols]

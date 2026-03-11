@@ -78,3 +78,11 @@ __pycache__/
 HoneyDew/data/
 market_data/processed/
 utilities/cache/
+
+# Runtime manifests/log snapshots (ephemeral)
+LeapFrog/data/logs/json/run_manifest_*.json
+HoneyDew/data/archive/runs/
+
+# Research run artifacts (date-stamped output folders)
+research/models/HoneyDew/20*/
+research/models/HoneyDew/*_merged/

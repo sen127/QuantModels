@@ -267,41 +267,27 @@ def _ensure_dirs(root: Path) -> Dict[str, Path]:
 
 def _build_params(args: argparse.Namespace, in_csv: Path) -> Step7Params:
     regime_csv = Path(args.regime_csv) if str(args.regime_csv).strip() else None
-    disable_all_caps = bool(getattr(args, "disable_all_caps", False))
-    disable_policy_gates = bool(getattr(args, "disable_policy_gates", False))
     disable_slippage_cap = bool(getattr(args, "disable_slippage_cap", False))
-    disable_portfolio_risk_cap = bool(getattr(args, "disable_portfolio_risk_cap", False))
     return Step7Params(
         in_csv=in_csv,
         out_dir=Path(args.output_root),
         asof_date=str(args.asof_date),
-        total_review=0,
-        max_tier2=9999,
-        max_tier1=9999,
+        watch_cap=9999,
         side=str(args.side).upper().strip(),
-        min_trades=0,
-        fill_min_trades_from="NONE",
-        fill_risk_mult=0.0,
-        show_all=True,
         equity=float(args.equity),
         risk_pct=float(args.risk_pct),
         risk_dollars=float(args.risk_dollars),
         regime_csv=regime_csv,
         strict_regime=False,
-        portfolio_risk_pct=0.04,
-        enforce_policy_gates=not bool(disable_all_caps or disable_policy_gates),
-        enforce_slippage_cap=not bool(disable_all_caps or disable_slippage_cap),
-        enforce_portfolio_risk_cap=not bool(disable_all_caps or disable_portfolio_risk_cap),
-        max_positions=int(args.max_positions),
-        max_long_positions=int(args.max_long_positions) if args.max_long_positions is not None else int(args.max_positions),
-        max_short_positions=int(args.max_short_positions) if args.max_short_positions is not None else int(args.max_positions),
+        enforce_slippage_cap=not bool(disable_slippage_cap),
         slippage_cap_pct=float(args.slippage_cap_pct),
         slippage_atr_mult=float(args.slippage_atr_mult),
         stop_buffer_atr_mult=float(args.stop_buffer_atr_mult),
         stop_buffer_min_pct=float(args.stop_buffer_min_pct),
         entry_type="STOP",
         time_stop_days=int(args.time_stop_days),
-        include_tier0=True,
+        write_trade_sheet_output=True,
+        write_blocked_output=True,
         verbose=bool(args.verbose),
         skip_step7b=True,
         step7b_signals_parquet=None,
@@ -583,9 +569,6 @@ def _apply_rechecks(
     asof_date: str,
     asof_hhmm: str,
     fail_windows: int,
-    max_positions: int,
-    max_long_positions: int,
-    max_short_positions: int,
     run_id: str,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     by_key: Dict[Tuple[str, str], pd.Series] = {}
@@ -756,18 +739,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--regime-csv", default="", help="Optional Step4 CSV for risk_mult scaling.")
 
     ap.add_argument("--side", choices=["LONG", "SHORT", "BOTH"], default="BOTH")
-    ap.add_argument("--disable-policy-gates", action="store_true", help="Disable Step7 policy gates for intraday recheck.")
     ap.add_argument("--disable-slippage-cap", action="store_true", help="Disable Step7 slippage-cap check for intraday recheck.")
-    ap.add_argument("--disable-portfolio-risk-cap", action="store_true", help="Disable Step7 portfolio risk cap settings for intraday recheck.")
-    ap.add_argument("--disable-all-caps", action="store_true", help="Disable policy/slippage/portfolio caps together for intraday recheck.")
     ap.add_argument("--slippage-cap-pct", type=float, default=0.03)
     ap.add_argument("--slippage-atr-mult", type=float, default=1.5)
     ap.add_argument("--stop-buffer-atr-mult", type=float, default=0.5)
     ap.add_argument("--stop-buffer-min-pct", type=float, default=0.002)
     ap.add_argument("--time-stop-days", type=int, default=10)
-    ap.add_argument("--max-positions", type=int, default=5, help="Deprecated in uncapped mode (ignored).")
-    ap.add_argument("--max-long-positions", type=int, default=5, help="Deprecated in uncapped mode (ignored).")
-    ap.add_argument("--max-short-positions", type=int, default=2, help="Deprecated in uncapped mode (ignored).")
     ap.add_argument("--fail-windows", type=int, default=2, help="Consecutive recheck fails required before EXIT.")
     ap.add_argument("--intraday-lookback-hours", type=int, default=6)
     ap.add_argument(
@@ -801,9 +778,6 @@ def main() -> int:
         asof_date=asof_date,
         asof_hhmm=asof_hhmm,
         fail_windows=int(args.fail_windows),
-        max_positions=int(args.max_positions),
-        max_long_positions=int(args.max_long_positions),
-        max_short_positions=int(args.max_short_positions),
         run_id=run_id,
     )
 
@@ -869,13 +843,7 @@ def main() -> int:
             "slippage_atr_mult": float(args.slippage_atr_mult),
             "intraday_lookback_hours": int(args.intraday_lookback_hours),
             "lane_guard_long_only": str(args.lane_guard_long_only),
-            "max_positions": int(args.max_positions),
-            "max_long_positions": int(args.max_long_positions),
-            "max_short_positions": int(args.max_short_positions),
-            "disable_policy_gates": bool(args.disable_policy_gates),
             "disable_slippage_cap": bool(args.disable_slippage_cap),
-            "disable_portfolio_risk_cap": bool(args.disable_portfolio_risk_cap),
-            "disable_all_caps": bool(args.disable_all_caps),
         },
     }
     _append_csv(dirs["ledger"] / "run_summary.csv", pd.DataFrame([summary]))

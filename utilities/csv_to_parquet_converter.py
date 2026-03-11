@@ -48,6 +48,24 @@ def _read_csv_safe(path: Path, sep: str | None, infer_types: bool) -> pd.DataFra
     return pd.read_csv(path, **read_kwargs)
 
 
+def _is_effectively_empty_csv(path: Path) -> bool:
+    try:
+        st = path.stat()
+    except Exception:
+        return False
+
+    if st.st_size == 0:
+        return True
+    if st.st_size > 4096:
+        return False
+
+    try:
+        txt = path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return False
+    return txt.strip() == ""
+
+
 def _hash_df(df: pd.DataFrame) -> pd.Series:
     # Stable row hashes; include index=False to avoid index differences.
     return pd.util.hash_pandas_object(df, index=False)
@@ -91,7 +109,10 @@ def _convert_one(
         return False, "exists"
 
     try:
-        df = _read_csv_safe(csv_path, sep=sep, infer_types=infer_types)
+        if _is_effectively_empty_csv(csv_path):
+            df = pd.DataFrame()
+        else:
+            df = _read_csv_safe(csv_path, sep=sep, infer_types=infer_types)
         df.to_parquet(pq_path, index=False, compression=compression)
     except Exception as exc:
         return False, f"convert_error: {type(exc).__name__}: {exc}"

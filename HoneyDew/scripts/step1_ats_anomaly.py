@@ -95,6 +95,7 @@ def load_all_weekly_files(
     verbose: bool,
     tier_mode: str = "ALL",
     input_weeks: int = 0,
+    latest_week: Optional[str] = None,
 ) -> pd.DataFrame:
     all_files = sorted([p for p in ats_dir.glob("ATS_*.*") if p.is_file()])
     if not all_files:
@@ -116,6 +117,20 @@ def load_all_weekly_files(
         meta = [x for x in meta if x[2] == tmode]
         if not meta:
             raise FileNotFoundError(f"No ATS files found for tier_mode={tmode} in {ats_dir}")
+
+    anchor_week: Optional[pd.Timestamp] = None
+    if latest_week:
+        anchor_week = pd.to_datetime(latest_week, errors="coerce")
+        if pd.isna(anchor_week):
+            anchor_week = None
+
+    if anchor_week is not None:
+        before = len(meta)
+        meta = [x for x in meta if x[1] <= anchor_week]
+        _log(
+            f"Anchored ATS input to latest-week={anchor_week.strftime('%Y-%m-%d')}: kept {len(meta)} files (from {before})",
+            verbose,
+        )
 
     if int(input_weeks) > 0:
         # Keep only the most recent N distinct weeks, then include all files from those weeks.
@@ -181,6 +196,7 @@ def load_from_postgres(
     *,
     tier_mode: str = "ALL",
     input_weeks: int = 0,
+    latest_week: Optional[str] = None,
     verbose: bool = False,
 ) -> pd.DataFrame:
     if not postgres_available():
@@ -192,6 +208,15 @@ def load_from_postgres(
     if tmode in {"T1", "T2"}:
         clauses.append("tier = %s")
         params.append(tmode)
+
+    anchor_week: Optional[pd.Timestamp] = None
+    if latest_week:
+        anchor_week = pd.to_datetime(latest_week, errors="coerce")
+        if pd.isna(anchor_week):
+            anchor_week = None
+    if anchor_week is not None:
+        clauses.append("week <= %s")
+        params.append(anchor_week.date())
 
     base_where = " AND ".join(clauses)
     if int(input_weeks) > 0:
@@ -554,6 +579,7 @@ def main() -> int:
         raw = load_from_postgres(
             tier_mode=args.tier_mode,
             input_weeks=p.input_weeks,
+            latest_week=args.latest_week,
             verbose=p.verbose,
         )
     else:
@@ -564,6 +590,7 @@ def main() -> int:
             verbose=p.verbose,
             tier_mode=args.tier_mode,
             input_weeks=p.input_weeks,
+            latest_week=args.latest_week,
         )
 
     if raw is None or raw.empty:
