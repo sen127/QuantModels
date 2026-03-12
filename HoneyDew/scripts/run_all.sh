@@ -1191,6 +1191,7 @@ if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
     echo "[run_all] WARN: Step7 intraday skipped (no step5_entry_*_T1/T2 files in $CORE_OUT_DIR)"
   else
     "${STEP7_CORE_CMD[@]}"
+    update_v6_dynamic_priorities
     cp -f "$STEP7_CORE_LIVE_ROOT/signals/latest_actions.csv" "$SNIPER_OUT_DIR/step7_core_actions.csv" 2>/dev/null || true
     cp -f "$STEP7_CORE_LIVE_ROOT/signals/latest_candidates.csv" "$SNIPER_OUT_DIR/step7_core_candidates.csv" 2>/dev/null || true
   fi
