@@ -212,6 +212,13 @@ def main():
                     "--batch-size", "100",
                 ],
             )
+            run_task(
+                "AV Earnings Calendar Daily",
+                "market_data/scripts/postgres/av_earnings_calendar_daily.py",
+                [
+                    "--horizon", "12month",
+                ],
+            )
         # Task: HoneyDew Full Run (ATS Anomaly + Nightly Setup) at 10 PM
         run_shell_task(
             "HoneyDew Full Run",
