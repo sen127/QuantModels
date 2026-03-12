@@ -16,6 +16,10 @@ import re
 import math
 from pathlib import Path
 import hashlib
+try:
+    import psycopg2
+except Exception:  # pragma: no cover - optional runtime dependency
+    psycopg2 = None
 
 # Project Root Setup
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -262,6 +266,13 @@ def _latest_existing_file(patterns):
         return ""
     return max(files, key=lambda f: os.path.getmtime(f))
 
+
+def _fmt_file_mtime(path):
+    try:
+        return datetime.datetime.fromtimestamp(os.path.getmtime(path)).isoformat()
+    except Exception:
+        return "n/a"
+
 def _prefer_explicit_or_latest(explicit_path: str, patterns):
     explicit_path = str(explicit_path or "").strip()
     if explicit_path and os.path.isfile(explicit_path):
@@ -299,6 +310,83 @@ def _load_step99_spot_map():
         if px > 0:
             out[t] = float(px)
     return out
+
+
+def _load_next_earnings_map(tickers, asof_date=None):
+    out = {}
+    if psycopg2 is None:
+        return out
+    uniq = sorted({str(t or "").upper().strip() for t in (tickers or []) if str(t or "").strip()})
+    if not uniq:
+        return out
+    if asof_date is None:
+        asof_date = datetime.date.today()
+    table = str(os.getenv("HD_EARNINGS_TABLE", "av_earnings_calendar_daily")).strip() or "av_earnings_calendar_daily"
+    try:
+        conn = psycopg2.connect(
+            host=os.environ["PGHOST"],
+            port=int(os.environ.get("PGPORT", "5432")),
+            dbname=os.environ["PGDATABASE"],
+            user=os.environ["PGUSER"],
+            password=os.environ["PGPASSWORD"],
+        )
+    except Exception:
+        return out
+
+    try:
+        sql = f"""
+            SELECT ticker, report_date, time_of_day
+              FROM public.{table}
+             WHERE is_active = TRUE
+               AND ticker = ANY(%s)
+               AND report_date >= %s
+             ORDER BY ticker ASC, report_date ASC
+        """
+        with conn.cursor() as cur:
+            cur.execute(sql, (uniq, asof_date))
+            rows = cur.fetchall()
+    except Exception:
+        rows = []
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    seen = set()
+    for tkr, rd, tod in rows:
+        t = str(tkr or "").upper().strip()
+        if not t or t in seen:
+            continue
+        try:
+            d = pd.Timestamp(rd).date()
+            days = int((d - asof_date).days)
+        except Exception:
+            continue
+        out[t] = {
+            "next_earnings_date": str(d),
+            "days_to_earnings": days,
+            "time_of_day": str(tod or "").strip(),
+        }
+        seen.add(t)
+    return out
+
+
+def _earnings_note_for_ticker(ticker, earnings_map, max_days=5):
+    info = (earnings_map or {}).get(str(ticker or "").upper().strip())
+    if not info:
+        return ""
+    d = _num0(info.get("days_to_earnings", math.nan))
+    if not pd.notna(d):
+        return ""
+    d = int(d)
+    if d < 0 or d > int(max_days):
+        return ""
+    dtxt = "today" if d == 0 else f"in {d}d"
+    tlabel = str(info.get("time_of_day", "")).strip()
+    if tlabel:
+        tlabel = f" ({tlabel})"
+    return f"Earnings {dtxt} on {info.get('next_earnings_date', 'n/a')}{tlabel}"
 
 
 def _read_first_existing(paths):
@@ -476,6 +564,7 @@ def get_report_data():
             df = pd.read_csv(regime_file)
             if not df.empty:
                 data.update({"regime": df.iloc[0]['regime'], "regime_score": df.iloc[0]['regime_score'], "regime_narrative": df.iloc[0]['narrative']})
+            print(f"REPORT_REGIME_FILE={regime_file} mtime={_fmt_file_mtime(regime_file)} rows={len(df)}")
         except: pass
 
     # 2. News Sig
@@ -505,6 +594,7 @@ def get_report_data():
                     scores = [x["score"] for x in in_window]
                     avg_score = sum(scores) / len(scores)
                     data["news_sig"][t] = _format_news_sig(avg_score, len(in_window), in_window[0]["title"])
+            print(f"REPORT_NEWS_FILE={news_file} mtime={_fmt_file_mtime(news_file)} rows={len(df)} tickers={len(data['news_sig'])}")
         except: pass
 
     # 3. HoneyDew Metrics Lookup
@@ -513,6 +603,7 @@ def get_report_data():
     if os.path.exists(cand_path):
         try:
             df = pd.read_csv(cand_path)
+            print(f"REPORT_STEP114_CANDIDATES_FILE={cand_path} mtime={_fmt_file_mtime(cand_path)} rows={len(df)}")
             for _, r in df.iterrows():
                 metrics_map[(str(r['ticker']).upper(), str(r['side']).upper())] = {
                     "gex": r.get('gex_component', 0), "flow": r.get('flow_component', 0), 
@@ -525,10 +616,21 @@ def get_report_data():
     # 4. HoneyDew Active (prefer unified combined active ledger)
     combined_active_path = os.path.join(PROJECT_ROOT, "HoneyDew/data/signals/active_signals_combined.csv")
     combined_loaded = False
-    use_combined_active = str(os.getenv("REPORT_USE_COMBINED_ACTIVE", "1")).strip().lower() in {"1", "true", "yes", "on"}
-    if use_combined_active and os.path.exists(combined_active_path):
+    use_combined_active = str(os.getenv("REPORT_USE_COMBINED_ACTIVE", "0")).strip().lower() in {"1", "true", "yes", "on"}
+    max_combined_age_min = int(str(os.getenv("REPORT_COMBINED_ACTIVE_MAX_AGE_MIN", "45")).strip() or "45")
+    combined_is_fresh = False
+    if os.path.exists(combined_active_path):
+        try:
+            age_min = (datetime.datetime.now().timestamp() - os.path.getmtime(combined_active_path)) / 60.0
+            combined_is_fresh = age_min <= float(max_combined_age_min)
+            if not combined_is_fresh:
+                print(f"REPORT_COMBINED_ACTIVE_STALE age_min={age_min:.1f} max={max_combined_age_min}; falling back to live state files")
+        except Exception:
+            combined_is_fresh = False
+    if use_combined_active and combined_is_fresh and os.path.exists(combined_active_path):
         try:
             adf = pd.read_csv(combined_active_path)
+            print(f"REPORT_ACTIVE_SOURCE=combined mtime={_fmt_file_mtime(combined_active_path)} rows={len(adf)}")
             if not adf.empty:
                 if "record_type" in adf.columns:
                     adf = adf[adf["record_type"].astype(str).str.lower().eq("active_position")]
@@ -633,6 +735,7 @@ def get_report_data():
         if os.path.exists(pos_path):
             try:
                 df = pd.read_csv(pos_path)
+                print(f"REPORT_ACTIVE_SOURCE=step114_state mtime={_fmt_file_mtime(pos_path)} rows={len(df)}")
                 target_keys = set(
                     (
                         str(r.get("ticker", "")).upper().strip(),
@@ -702,6 +805,7 @@ def get_report_data():
         if os.path.exists(core_pos_path):
             try:
                 cdf = pd.read_csv(core_pos_path)
+                print(f"REPORT_CORE_ACTIVE_FILE={core_pos_path} mtime={_fmt_file_mtime(core_pos_path)} rows={len(cdf)}")
                 step99_spot = _load_step99_spot_map()
                 for _, r in cdf.iterrows():
                     t = str(r.get("ticker", "")).upper().strip()
@@ -931,6 +1035,10 @@ def main():
     args = ap.parse_args()
     load_env()
     raw = get_report_data()
+    earnings_map = _load_next_earnings_map(
+        [x.get("ticker", "") for x in (raw.get("active", []) + raw.get("candidates", []) + raw.get("watchlist", []))],
+        asof_date=datetime.date.today(),
+    )
     use_ai = str(os.getenv("REPORT_USE_AI", "0")).strip().lower() in {"1", "true", "yes", "on"}
     market_summary = f"Market posture is {raw['regime']} (Score {raw['regime_score']:.1f}). {raw['regime_narrative']}"
 
@@ -1005,6 +1113,7 @@ def main():
         dil = x['metrics'].get('dilution_pct', math.nan)
         dil_txt = f"{float(dil):.1f}%" if pd.notna(dil) else "n/a"
         lines.append(f"{i}. [{x['source']}] {x['ticker']} ({x['side']}): PnL {x['pnl']:+.2f}% ({x['age']}d). Entry:{_fmt_num(x['entry'])}, Market:{_fmt_num(x['market'])}, Stop:{_fmt_num(x['stop'])}, Target:{_fmt_num(x['target'])}, RR:{_fmt_rr(rr)}.")
+        earn_note = _earnings_note_for_ticker(x.get("ticker"), earnings_map, max_days=5)
         reason_txt = str(x.get('reason', '')).replace('_', ' ').replace(';', ', ').strip()
         if reason_txt:
             reason_txt = reason_txt[0].upper() + reason_txt[1:]
@@ -1034,8 +1143,12 @@ def main():
                 f"    Metrics:[Class:{cls}, Book:{book}, Q:{_fmt_num(q)}, RR:{_fmt_rr(x['metrics'].get('rr_model', 0))}, "
                 f"Hold:{x['age']}/{hold}d, PlannedExit:{pexit}, Kelly:{kelly_pct}, Risk:{risk_txt}, CoreRecheck:{x['recheck']}]"
             )
+            if earn_note:
+                lines.append(f"    Earnings:[{earn_note}]")
         else:
             lines.append(f"    Metrics:[GEX:{x['metrics'].get('gex',0):.2f}, Flow:{x['metrics'].get('flow',0):.2f}, Grav:{x['metrics'].get('grav',0):.2f}, Clear:{x['metrics'].get('clear',0):.2f}]")
+            if earn_note:
+                lines.append(f"    Earnings:[{earn_note}]")
         lines.append(f"    NewsSig:[{x['news_sig']}]")
         if use_ai:
             note = _sanitize_ai_reasoning(reasonings.get(x['ticker'], ''), x['side'], x['metrics'], x['source'])
@@ -1246,6 +1359,7 @@ def main():
 
                 state_v = ""
                 metrics_v = ""
+                earnings_v = ""
                 news_v = ""
                 ai_v = ""
                 for d in details:
@@ -1253,6 +1367,8 @@ def main():
                         state_v = pretty(d[len("State:["):-1] if d.endswith("]") else d)
                     elif d.startswith("Metrics:["):
                         metrics_v = pretty(d[len("Metrics:["):-1] if d.endswith("]") else d)
+                    elif d.startswith("Earnings:["):
+                        earnings_v = pretty(d[len("Earnings:["):-1] if d.endswith("]") else d)
                     elif d.startswith("NewsSig:["):
                         news_v = pretty(d[len("NewsSig:["):-1] if d.endswith("]") else d)
                     elif d.startswith("AI Opinion:"):
@@ -1265,6 +1381,8 @@ def main():
                     out.append(_kv_row("State", state_v))
                 if metrics_v:
                     out.append(_kv_row("Metrics", metrics_v))
+                if earnings_v:
+                    out.append(_kv_row("Earnings", earnings_v))
                 if news_v:
                     out.append(_kv_row("News", news_v))
                 if ai_v:
@@ -1314,6 +1432,7 @@ def main():
 
                 state_v = ""
                 metrics_v = ""
+                earnings_v = ""
                 news_v = ""
                 ai_v = ""
                 for d in details:
@@ -1321,6 +1440,8 @@ def main():
                         state_v = pretty(d[len("State:["):-1] if d.endswith("]") else d)
                     elif d.startswith("Metrics:["):
                         metrics_v = pretty(d[len("Metrics:["):-1] if d.endswith("]") else d)
+                    elif d.startswith("Earnings:["):
+                        earnings_v = pretty(d[len("Earnings:["):-1] if d.endswith("]") else d)
                     elif d.startswith("NewsSig:["):
                         news_v = pretty(d[len("NewsSig:["):-1] if d.endswith("]") else d)
                     elif d.startswith("AI Opinion:"):
@@ -1332,6 +1453,8 @@ def main():
                     out.append(_kv_row("State", state_v))
                 if metrics_v:
                     out.append(_kv_row("Metrics", metrics_v))
+                if earnings_v:
+                    out.append(_kv_row("Earnings", earnings_v))
                 if news_v:
                     out.append(_kv_row("News", news_v))
                 if ai_v:
