@@ -23,6 +23,10 @@ from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
+try:
+    import psycopg2
+except Exception:  # pragma: no cover - optional runtime dependency
+    psycopg2 = None
 
 # Project Root Setup
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -196,6 +200,83 @@ def _latest_for_asof(out_dir: Path, pattern: str, asof_date: str) -> Path | None
     return _latest(out_dir.glob(wildcard))
 
 
+def _load_next_earnings_map(tickers: Iterable[str], *, asof_date: str) -> dict[str, dict[str, str | int]]:
+    out: dict[str, dict[str, str | int]] = {}
+    if psycopg2 is None:
+        return out
+    uniq = sorted({str(t or "").upper().strip() for t in tickers if str(t or "").strip()})
+    if not uniq:
+        return out
+    table = str(os.getenv("HD_EARNINGS_TABLE", "av_earnings_calendar_daily")).strip() or "av_earnings_calendar_daily"
+    try:
+        asof_dt = pd.Timestamp(asof_date).date()
+    except Exception:
+        asof_dt = dt.date.today()
+    try:
+        conn = psycopg2.connect(
+            host=os.environ["PGHOST"],
+            port=int(os.environ.get("PGPORT", "5432")),
+            dbname=os.environ["PGDATABASE"],
+            user=os.environ["PGUSER"],
+            password=os.environ["PGPASSWORD"],
+        )
+    except Exception:
+        return out
+    try:
+        sql = f"""
+            SELECT ticker, report_date, time_of_day
+              FROM public.{table}
+             WHERE is_active = TRUE
+               AND ticker = ANY(%s)
+               AND report_date >= %s
+             ORDER BY ticker ASC, report_date ASC
+        """
+        with conn.cursor() as cur:
+            cur.execute(sql, (uniq, asof_dt))
+            rows = cur.fetchall()
+    except Exception:
+        rows = []
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    seen: set[str] = set()
+    for tkr, rd, tod in rows:
+        t = str(tkr or "").upper().strip()
+        if not t or t in seen:
+            continue
+        try:
+            d = pd.Timestamp(rd).date()
+            days = int((d - asof_dt).days)
+        except Exception:
+            continue
+        out[t] = {
+            "next_earnings_date": str(d),
+            "days_to_earnings": days,
+            "time_of_day": str(tod or "").strip(),
+        }
+        seen.add(t)
+    return out
+
+
+def _earnings_note(ticker: object, earnings_map: dict[str, dict[str, str | int]], *, max_days: int = 5) -> str:
+    info = earnings_map.get(str(ticker or "").upper().strip(), {})
+    if not info:
+        return ""
+    try:
+        d = int(info.get("days_to_earnings"))  # type: ignore[arg-type]
+    except Exception:
+        return ""
+    if d < 0 or d > int(max_days):
+        return ""
+    date_txt = str(info.get("next_earnings_date", "n/a"))
+    tod_txt = str(info.get("time_of_day", "")).strip()
+    when = "today" if d == 0 else f"in {d}d"
+    tod_suffix = f" ({tod_txt})" if tod_txt else ""
+    return f"{when} on {date_txt}{tod_suffix}"
+
+
 def _load_regime_summary(out_dir: Path, asof_date: str) -> dict[str, str]:
     regime_path = _latest_for_asof(out_dir, "step4_market_regime_{asof_date}*.csv", asof_date)
     if regime_path is None:
@@ -319,7 +400,7 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str) -> pd.DataFrame:
     return df
 
 
-def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str]) -> str:
+def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str], earnings_map: dict[str, dict[str, str | int]]) -> str:
     lines = []
     lines.append(f"HoneyDew Core Orders Report ({asof_date})")
     lines.append("")
@@ -349,6 +430,8 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
+            earn = _earnings_note(r.get("ticker", ""), earnings_map)
+            earn_seg = f" | Earnings={earn}" if earn else ""
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
                 f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
@@ -356,7 +439,7 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
                 f"Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} | "
                 f"Entry={_fmt_num(r.get('entry_price'))} Stop={_fmt_num(r.get('stop_price'))} TP2={_fmt_num(r.get('tp2'))} | "
                 f"Shares={_fmt_int(r.get('shares'))} Hold={_fmt_int(r.get('target_hold_bdays'))}d | "
-                f"Kelly={_fmt_pct(r.get('kelly_fraction'))} Risk=${_fmt_usd(r.get('alloc_risk_budget_dollars'))}"
+                f"Kelly={_fmt_pct(r.get('kelly_fraction'))} Risk=${_fmt_usd(r.get('alloc_risk_budget_dollars'))}{earn_seg}"
             )
         lines.append("")
     else:
@@ -374,12 +457,14 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
+            earn = _earnings_note(r.get("ticker", ""), earnings_map)
+            earn_seg = f" | Earnings={earn}" if earn else ""
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
                 f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
                 f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
                 f"reason={r.get('blocked_reason_code','')} | Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} "
-                f"Shares={_fmt_int(r.get('shares'))}"
+                f"Shares={_fmt_int(r.get('shares'))}{earn_seg}"
             )
         lines.append("")
         rc = slippage_blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
@@ -400,7 +485,7 @@ def _badge(side: str) -> str:
     return f"<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#f2f2f2;color:#333;font-weight:700;font-size:11px;'>{html.escape(s)}</span>"
 
 
-def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str]) -> str:
+def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str], earnings_map: dict[str, dict[str, str | int]]) -> str:
     out: list[str] = []
     out.append("<html><head><meta charset='utf-8'>")
     out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
@@ -449,6 +534,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
+            earn = _earnings_note(r.get("ticker", ""), earnings_map)
             out.append("<div style='background:#ffffff;border:1px solid #e6e6e6;border-radius:10px;padding:10px;margin:8px 0;'>")
             out.append("<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>")
             out.append(f"<div style='font-weight:900;'><b>{html.escape(str(r.get('ticker','')))}</b></div>")
@@ -472,6 +558,8 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
                 f"Kelly={_fmt_pct(r.get('kelly_fraction'))}, Risk=${_fmt_usd(r.get('alloc_risk_budget_dollars'))}"
                 "</div>"
             )
+            if earn:
+                out.append(f"<div style='margin-top:4px;color:#8a1020;'><b>Earnings:</b> {html.escape(earn)}</div>")
             out.append("</div>")
     out.append("</section>")
 
@@ -487,13 +575,14 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
         out.append("<div style='overflow-x:auto;'>")
         out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;'>")
         out.append("<thead><tr>")
-        for h in ["Ticker", "Side", "Class", "Book", "System", "Ver", "Conv", "WR", "Avg", "MaxW", "MaxL", "Stop", "Reason", "Q", "RR", "Shares"]:
+        for h in ["Ticker", "Side", "Class", "Book", "System", "Ver", "Conv", "WR", "Avg", "MaxW", "MaxL", "Stop", "Reason", "Q", "RR", "Shares", "Earnings<=5d"]:
             out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 4px;color:#334155;'>{h}</th>")
         out.append("</tr></thead><tbody>")
         for _, r in show.iterrows():
             wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
+            earn = _earnings_note(r.get("ticker", ""), earnings_map)
             out.append("<tr>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('ticker','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('side','')))}</td>")
@@ -511,6 +600,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('quality_score'))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('rr_final'))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_int(r.get('shares'))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(earn)}</td>")
             out.append("</tr>")
         out.append("</tbody></table></div>")
 
@@ -598,9 +688,10 @@ def main() -> int:
     blocked_all = df[~df.index.isin(allowed.index)].copy()
     slippage_mask = blocked_all["blocked_reason_code"].fillna("").astype(str).str.strip().str.contains("slippage_cap", case=False, na=False)
     slippage_blocked = blocked_all[slippage_mask].copy()
+    earnings_map = _load_next_earnings_map(df.get("ticker", pd.Series(dtype="object")).astype(str).tolist(), asof_date=asof_date)
 
-    txt = _render_text(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime)
-    html_body = _render_html(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime)
+    txt = _render_text(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime, earnings_map=earnings_map)
+    html_body = _render_html(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime, earnings_map=earnings_map)
 
     subject = f"{asof_date} | HoneyDew Core Orders | Allowed {len(allowed)} | Slippage Blocked {len(slippage_blocked)}"
     if args.dry_run:
