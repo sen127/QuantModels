@@ -46,13 +46,15 @@ except Exception:
         "SHORT_PREMIUM": {"p": 0.900, "avg_win": 0.0400, "avg_loss": 0.0200},
         "SHORT_STD": {"p": 0.600, "avg_win": 0.0118, "avg_loss": 0.0190},
     }
-    STEP5_RISK_SETTINGS = {
+STEP5_RISK_SETTINGS = {
         "kelly_fraction": 0.25,
         "kelly_clip_max": 0.15,
         "default_p": 0.50,
         "default_avg_win": 0.03,
         "default_avg_loss": 0.03,
     }
+
+NONPOSITIVE_RISK_MULT_FLOOR = 0.25
 
 
 @dataclass
@@ -74,6 +76,7 @@ class Params:
     regime_csv: Optional[Path]
     strict_regime: bool
     enforce_slippage_cap: bool
+    enforce_vwap_unpinned: bool
 
     # Readiness
     slippage_cap_pct: float
@@ -184,6 +187,11 @@ def parse_args() -> Params:
         action="store_true",
         help="Disable Step7 slippage-cap readiness check.",
     )
+    ap.add_argument(
+        "--disable-vwap-gate",
+        action="store_true",
+        help="Disable Step7 vwap_unpinned readiness check.",
+    )
 
     ap.add_argument("--slippage-cap-pct", default=0.03, type=float, help="Max allowed trigger distance as pct of last_close")
     ap.add_argument("--slippage-atr-mult", default=1.5, type=float, help="Max allowed trigger distance as atr_mult*atr_pct*last_close")
@@ -250,6 +258,7 @@ def parse_args() -> Params:
         regime_csv=Path(a.regime_csv) if str(a.regime_csv).strip() else None,
         strict_regime=bool(a.strict_regime),
         enforce_slippage_cap=not bool(a.disable_slippage_cap),
+        enforce_vwap_unpinned=not bool(a.disable_vwap_gate),
         slippage_cap_pct=float(a.slippage_cap_pct),
         slippage_atr_mult=float(a.slippage_atr_mult),
         stop_buffer_atr_mult=float(a.stop_buffer_atr_mult),
@@ -487,10 +496,6 @@ def load_market_risk_mult(p: Params) -> Tuple[float, str]:
 
         # Step 4 outputs one-row summary. Use the first row.
         row0 = rg.iloc[0]
-        rm = _safe_float(row0.get("risk_mult"), default=np.nan)
-        if not np.isfinite(rm) or rm <= 0:
-            raise ValueError("missing/invalid risk_mult")
-
         # Optional context string for logs
         asof = str(row0.get("asof", "")).strip()
         regime = str(row0.get("regime", "")).strip()
@@ -498,7 +503,14 @@ def load_market_risk_mult(p: Params) -> Tuple[float, str]:
         if asof or regime:
             src = f"{src} (asof={asof}, regime={regime})"
 
-        return float(rm), src
+        rm = _safe_float(row0.get("risk_mult"), default=np.nan)
+        if np.isfinite(rm) and rm > 0:
+            return float(rm), src
+        if np.isfinite(rm) and rm <= 0:
+            floor = float(max(0.0, NONPOSITIVE_RISK_MULT_FLOOR))
+            return floor, f"{src} (risk_mult={rm} -> clamped_floor={floor})"
+        raise ValueError("missing/invalid risk_mult")
+
     except Exception as e:
         if p.strict_regime:
             raise SystemExit(f"Failed to load regime CSV '{p.regime_csv}': {e}")
@@ -531,6 +543,35 @@ def _effective_regime(row: pd.Series) -> str:
     if rg:
         return rg
     return str(row.get("entry_regime", "")).upper().strip()
+
+
+def _vix_state_from_row(row: pd.Series) -> str:
+    vix_close = _safe_float(row.get("v6_vix_close"), default=np.nan)
+    if not np.isfinite(vix_close):
+        vix_close = _safe_float(row.get("step04__vix_close"), default=np.nan)
+    if not np.isfinite(vix_close):
+        vix_close = _safe_float(row.get("vix_close"), default=np.nan)
+
+    vix_sma = _safe_float(row.get("v6_vix_sma"), default=np.nan)
+    if not np.isfinite(vix_sma):
+        vix_sma = _safe_float(row.get("step04__vix_sma"), default=np.nan)
+    if not np.isfinite(vix_sma):
+        vix_sma = _safe_float(row.get("vix_sma"), default=np.nan)
+
+    if np.isfinite(vix_close) and np.isfinite(vix_sma):
+        return "VIX_UP" if vix_close >= vix_sma else "VIX_DN"
+    return "VIX_NA"
+
+
+def _regime8_from_row(row: pd.Series, vix_state: Optional[str] = None) -> str:
+    regime = _effective_regime(row)
+    is_peak = _safe_float(row.get("is_peak_bull"), default=0.0)
+    if regime == "BULL" and np.isfinite(is_peak) and int(is_peak) == 1:
+        regime = "PEAK_BULL"
+    if not regime:
+        regime = "UNKNOWN"
+    vs = str(vix_state or "").upper().strip() or _vix_state_from_row(row)
+    return f"{regime}_{vs}"
 
 
 def _regime_size_mult(row: pd.Series, side: str) -> float:
@@ -813,6 +854,7 @@ def readiness_check(
     *,
     enforce_side_filter: bool = True,
     enforce_slippage_cap: bool = True,
+    enforce_vwap_unpinned: bool = True,
 ) -> Tuple[int, str]:
     # Hard filters for trade-now rows. We still output all rows for review.
     if str(row.get("why", "")).strip().lower() == "download_fail":
@@ -830,8 +872,9 @@ def readiness_check(
     if not np.isfinite(last_close) or last_close <= 0:
         return 0, "missing_last_close"
 
-    if int(vwap_unpinned) != 1:
-        return 0, "vwap_pinned"
+    if bool(enforce_vwap_unpinned):
+        if int(vwap_unpinned) != 1:
+            return 0, "vwap_pinned"
 
     if side not in {"LONG", "SHORT"}:
         return 0, "bad_direction"
@@ -891,6 +934,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
             side,
             enforce_side_filter=True,
             enforce_slippage_cap=p.enforce_slippage_cap,
+            enforce_vwap_unpinned=p.enforce_vwap_unpinned,
         )
         gate_pass = int(policy_pass == 1 and readiness_pass == 1)
         blocked_reason = str(policy_reason or readiness_fail_reason or "")
@@ -943,6 +987,8 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
                 "time_stop_days": int(row.get("target_hold_bdays", p.time_stop_days) or p.time_stop_days),
                 "target_hold_bdays": int(pd.to_numeric(row.get("target_hold_bdays"), errors="coerce")) if np.isfinite(pd.to_numeric(row.get("target_hold_bdays"), errors="coerce")) else int(p.time_stop_days),
                 "regime": _effective_regime(row),
+                "v6_vix_state": str(row.get("v6_vix_state", "")).upper().strip() or _vix_state_from_row(row),
+                "v6_regime8": str(row.get("v6_regime8", "")).upper().strip() or _regime8_from_row(row),
                 "lane_norm": str(row.get("lane_norm", "")).upper().strip(),
                 "watch_score": float(_safe_float(row.get("watch_score"), 0.0)),
                 "action_tier": int(row.get("action_tier", 0)),

@@ -330,6 +330,16 @@ def _load_input(path: Path) -> pd.DataFrame:
         _get_first_present(df, ["v6_vix_sma", "step04__vix_sma", "vix_sma"], default=np.nan),
         errors="coerce",
     )
+    vix_state = np.where(
+        np.isfinite(df["v6_vix_close"]) & np.isfinite(df["v6_vix_sma"]),
+        np.where(df["v6_vix_close"] >= df["v6_vix_sma"], "VIX_UP", "VIX_DN"),
+        "VIX_NA",
+    )
+    regime_base = df["market_regime"].astype(str).str.upper().str.strip()
+    regime_base = np.where((regime_base == "BULL") & (df["is_peak_bull"] == 1), "PEAK_BULL", regime_base)
+    regime_base = np.where(pd.Series(regime_base, index=df.index).str.len() > 0, regime_base, "UNKNOWN")
+    df["v6_vix_state"] = pd.Series(vix_state, index=df.index, dtype="object")
+    df["v6_regime8"] = pd.Series(regime_base, index=df.index, dtype="object") + "_" + df["v6_vix_state"]
 
     # Seed V6 features from Step5 output when available (preferred for live parity).
     df["v6_sma20_dist"] = pd.to_numeric(
