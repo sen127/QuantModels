@@ -950,8 +950,8 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --no-blocked-output \
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
-          "${STEP7_NIGHTLY_GATE_ARGS[@]}" \
-          "${STEP7_ALLOC_EXTRA_ARGS[@]}" \
+          ${STEP7_NIGHTLY_GATE_ARGS[@]+"${STEP7_NIGHTLY_GATE_ARGS[@]}"} \
+          ${STEP7_ALLOC_EXTRA_ARGS[@]+"${STEP7_ALLOC_EXTRA_ARGS[@]}"} \
           --verbose &
         STEP7_PIDS+=($!)
       fi
@@ -965,8 +965,8 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --no-blocked-output \
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
-          "${STEP7_NIGHTLY_GATE_ARGS[@]}" \
-          "${STEP7_ALLOC_EXTRA_ARGS[@]}" \
+          ${STEP7_NIGHTLY_GATE_ARGS[@]+"${STEP7_NIGHTLY_GATE_ARGS[@]}"} \
+          ${STEP7_ALLOC_EXTRA_ARGS[@]+"${STEP7_ALLOC_EXTRA_ARGS[@]}"} \
           --verbose &
         STEP7_PIDS+=($!)
       fi
