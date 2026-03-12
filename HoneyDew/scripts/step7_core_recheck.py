@@ -428,11 +428,7 @@ def _compose_candidates(args: argparse.Namespace, asof_date: str, asof_hhmm: str
         stop_price, stop_rule = compute_stop_price(row_live, params_for_first, side, entry_price=entry_price)
         rps, tp1, tp2, _tp3 = compute_targets(entry_price, stop_price, side)
         lane_norm = str(row_live.get("lane_norm", "")).upper().strip()
-        policy_pass, policy_reason = policy_gate_check(
-            row_live,
-            side,
-            enforce_policy=bool(params_for_first.enforce_policy_gates),
-        )
+        policy_pass, policy_reason = policy_gate_check(row_live, side)
         if lane_guard_enabled and side == "LONG" and lane_norm != lane_guard_target:
             policy_pass, policy_reason = 0, f"lane_guard_long_not_{lane_guard_target.lower()}"
 
