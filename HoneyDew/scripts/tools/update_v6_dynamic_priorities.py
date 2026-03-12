@@ -111,6 +111,18 @@ def _load_recent_exits(exits_csv: Path, asof: pd.Timestamp, lookback_days: int) 
     return out
 
 
+def _filter_known_system_rows(exits: pd.DataFrame, static_systems: List[StaticSystem]) -> pd.DataFrame:
+    if exits.empty:
+        return exits.copy()
+    known = {str(s.system_id).strip().upper() for s in static_systems}
+    if not known:
+        return pd.DataFrame(columns=list(exits.columns))
+    out = exits.copy()
+    out["v6_system_id"] = out["v6_system_id"].astype(str).str.upper().str.strip()
+    out = out[out["v6_system_id"].isin(known)].copy()
+    return out
+
+
 def _weighted_stats(ret: pd.Series, w: pd.Series) -> Dict[str, float]:
     r = pd.to_numeric(ret, errors="coerce").astype(float).values
     ww = pd.to_numeric(w, errors="coerce").astype(float).values
@@ -248,14 +260,38 @@ def main() -> int:
         try:
             prior = json.loads(out_json.read_text(encoding="utf-8"))
             if isinstance(prior, dict) and str(prior.get("update_week", "")).strip() == week_tag:
-                if args.verbose:
-                    print(f"[v6-priority] skip: already updated for week {week_tag}")
-                return 0
+                prev_rows_used = pd.to_numeric(
+                    (prior.get("inputs", {}) or {}).get("rows_used"),
+                    errors="coerce",
+                )
+                # If last weekly write had no usable rows, allow same-week retry.
+                if np.isfinite(prev_rows_used) and float(prev_rows_used) <= 0.0:
+                    if args.verbose:
+                        print(
+                            f"[v6-priority] retry: prior weekly payload for {week_tag} had rows_used<=0; "
+                            "attempting recompute"
+                        )
+                else:
+                    if args.verbose:
+                        print(f"[v6-priority] skip: already updated for week {week_tag}")
+                    return 0
         except Exception:
             pass
 
     static_systems = _load_static_systems()
-    exits = _load_recent_exits(exits_csv, asof=asof, lookback_days=int(args.lookback_days))
+    exits_raw = _load_recent_exits(exits_csv, asof=asof, lookback_days=int(args.lookback_days))
+    exits = _filter_known_system_rows(exits_raw, static_systems=static_systems)
+
+    # Do not stamp/lock the week with an empty sample. Keep prior JSON until
+    # at least one valid system-attributed exit exists (unless explicitly forced).
+    if exits.empty and (not bool(args.force)) and out_json.exists():
+        if args.verbose:
+            print(
+                f"[v6-priority] skip: no valid system-attributed exits in lookback "
+                f"(rows_seen={len(exits_raw)}); keeping existing {out_json}"
+            )
+        return 0
+
     tbl = _compute_dynamic(
         static_systems=static_systems,
         exits=exits,
@@ -279,6 +315,7 @@ def main() -> int:
             "k": float(args.k),
             "max_rank_shift": int(args.max_rank_shift),
             "min_n_eff": float(args.min_n_eff),
+            "rows_seen": int(len(exits_raw)),
             "rows_used": int(len(exits)),
         },
         "priority_overrides": {str(r["system_id"]): int(r["new_priority"]) for _, r in tbl.iterrows()},
@@ -319,4 +356,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
