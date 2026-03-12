@@ -68,7 +68,11 @@ STEP5_V6_PRIORITY_FREQUENCY="${STEP5_V6_PRIORITY_FREQUENCY:-always}" # always=ro
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
 RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-0}"
 RUN_CORE_MINIMAL_OUTPUTS="${RUN_CORE_MINIMAL_OUTPUTS:-1}"    # 1=keep only step4 + step5 v6 + step7 orders in core out-dir
+RUN_EARNINGS_CALENDAR_SYNC="${RUN_EARNINGS_CALENDAR_SYNC:-1}" # 1=pull AV earnings calendar once before Step5
+EARNINGS_CALENDAR_HORIZON="${EARNINGS_CALENDAR_HORIZON:-12month}"
+EARNINGS_STALE_DAYS="${EARNINGS_STALE_DAYS:-14}"
 ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"
+EARNINGS_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/av_earnings_calendar_daily.py"
 STEP97_WRITE_RAW="${STEP97_WRITE_RAW:-0}"  # 0=disable market_data/raw/options writes
 RUN_ARCHIVE="${RUN_ARCHIVE:-0}"   # 1=archive outputs -> parquet after run
 STEP97_USE_TI_FILTER="${STEP97_USE_TI_FILTER:-0}"  # 1=enable SMA/RSI filter for Step97 ticker build
@@ -634,6 +638,20 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       --verbose
     STEP4_LATEST="$(latest_file "$CORE_OUT_DIR" "step4_market_regime_*.csv")"
     record_tape "step04" "$STEP4_LATEST" "$RUN_DATE"
+
+    # Earnings calendar sync (single AV call; used by Step5/Step7 earnings proximity rules).
+    if [ "$RUN_EARNINGS_CALENDAR_SYNC" = "1" ]; then
+      if [ -f "$EARNINGS_SYNC_SCRIPT" ]; then
+        if ! run_and_log_step core_pre_earnings_calendar "$PY" "$EARNINGS_SYNC_SCRIPT" \
+          --horizon "$EARNINGS_CALENDAR_HORIZON" \
+          --asof-date "$RUN_DATE" \
+          --stale-days "$EARNINGS_STALE_DAYS"; then
+          echo "[run_all] WARN: earnings calendar sync failed; continuing with existing DB rows."
+        fi
+      else
+        echo "[run_all] WARN: earnings sync script missing: $EARNINGS_SYNC_SCRIPT"
+      fi
+    fi
 
     # Step 5: Entry
     STEP3_T1="$(latest_file "$CORE_OUT_DIR" "step3_ranked_step2_tradable_*_T1.csv")"

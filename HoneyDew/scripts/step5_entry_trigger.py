@@ -518,6 +518,137 @@ def _attach_security_master_classification(df: pd.DataFrame) -> pd.DataFrame:
     return merged
 
 
+def _safe_sql_ident(name: str, default: str) -> str:
+    s = str(name or "").strip()
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s):
+        return s
+    return default
+
+
+def _query_earnings_calendar_rows(
+    tickers: List[str],
+    *,
+    asof_date: str,
+    min_signal_date: date,
+    table_name: str,
+) -> pd.DataFrame:
+    cols = ["ticker", "report_date", "source"]
+    if not tickers or postgres_available is None or query_postgres_df_readonly is None:
+        return pd.DataFrame(columns=cols)
+    try:
+        if not postgres_available():
+            return pd.DataFrame(columns=cols)
+    except Exception:
+        return pd.DataFrame(columns=cols)
+
+    uniq = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
+    if not uniq:
+        return pd.DataFrame(columns=cols)
+
+    asof_ts = pd.to_datetime(asof_date, errors="coerce")
+    asof_dt = pd.Timestamp(asof_ts).date() if not pd.isna(asof_ts) else date.today()
+    table = _safe_sql_ident(table_name, "av_earnings_calendar_daily")
+    q = f"""
+        SELECT
+            ticker,
+            report_date,
+            source
+        FROM public.{table}
+        WHERE ticker = ANY(%s)
+          AND report_date >= %s
+          AND first_seen_asof <= %s
+          AND last_seen_asof >= %s
+        ORDER BY ticker, report_date
+    """
+    try:
+        got = query_postgres_df_readonly(q, params=[list(uniq), min_signal_date, asof_dt, asof_dt])
+    except Exception:
+        return pd.DataFrame(columns=cols)
+    if got is None or got.empty:
+        return pd.DataFrame(columns=cols)
+
+    out = got.copy()
+    out["ticker"] = _norm_ticker_series(out.get("ticker", pd.Series(dtype=object)))
+    out["report_date"] = pd.to_datetime(out.get("report_date"), errors="coerce").dt.normalize()
+    out["source"] = out.get("source", "").astype(str)
+    out = out.dropna(subset=["ticker", "report_date"]).drop_duplicates(subset=["ticker", "report_date"], keep="first")
+    out = out.sort_values(["ticker", "report_date"], ascending=[True, True]).reset_index(drop=True)
+    return out[["ticker", "report_date", "source"]]
+
+
+def _attach_earnings_calendar_from_db(df: pd.DataFrame, *, asof_date: str, verbose: bool = False) -> pd.DataFrame:
+    out = df.copy()
+    for c, default_v in [("next_earnings_date", ""), ("days_to_earnings", np.nan), ("earnings_source", "")]:
+        if c not in out.columns:
+            out[c] = default_v
+    if out.empty or "ticker" not in out.columns or "signal_date" not in out.columns:
+        return out
+
+    left = pd.DataFrame(
+        {
+            "_row_id": out.index,
+            "ticker": _norm_ticker_series(out["ticker"]),
+            "signal_date": pd.to_datetime(out["signal_date"], errors="coerce").dt.normalize(),
+        }
+    )
+    left = left.dropna(subset=["ticker", "signal_date"]).sort_values(["signal_date", "ticker"], ascending=[True, True])
+    if left.empty:
+        return out
+
+    min_signal_date = pd.Timestamp(left["signal_date"].min()).date()
+    table_name = os.getenv("HD_EARNINGS_TABLE", "av_earnings_calendar_daily")
+    cal = _query_earnings_calendar_rows(
+        tickers=left["ticker"].dropna().astype(str).tolist(),
+        asof_date=asof_date,
+        min_signal_date=min_signal_date,
+        table_name=table_name,
+    )
+    if cal.empty:
+        if verbose:
+            print(f"Step5 earnings lookup: no rows from public.{_safe_sql_ident(table_name, 'av_earnings_calendar_daily')} for asof={asof_date}")
+        return out
+
+    joined = pd.merge_asof(
+        left.sort_values(["signal_date", "ticker"]),
+        cal.sort_values(["report_date", "ticker"]),
+        by="ticker",
+        left_on="signal_date",
+        right_on="report_date",
+        direction="forward",
+        allow_exact_matches=True,
+    )
+
+    calc_next = pd.Series(pd.NaT, index=out.index, dtype="datetime64[ns]")
+    calc_days = pd.Series(pd.NA, index=out.index, dtype="Int64")
+    calc_src = pd.Series("", index=out.index, dtype=object)
+
+    ridx = joined["_row_id"].values
+    calc_next.loc[ridx] = joined["report_date"].values
+    day_delta = (joined["report_date"] - joined["signal_date"]).dt.days
+    calc_days.loc[ridx] = day_delta.astype("Int64").values
+    calc_src.loc[ridx] = joined["source"].fillna("").astype(str).values
+
+    cur_next = pd.to_datetime(out.get("next_earnings_date"), errors="coerce")
+    cur_days = pd.to_numeric(out.get("days_to_earnings"), errors="coerce").astype("Int64")
+    cur_src = out.get("earnings_source", "").astype(str)
+
+    final_next = cur_next.where(cur_next.notna(), calc_next)
+    final_days = cur_days.where(cur_days.notna(), calc_days)
+    fill_src = cur_src.astype(str).str.strip().eq("") & final_next.notna()
+    final_src = cur_src.mask(fill_src, calc_src)
+
+    out["next_earnings_date"] = pd.to_datetime(final_next, errors="coerce").dt.strftime("%Y-%m-%d")
+    out.loc[pd.to_datetime(final_next, errors="coerce").isna(), "next_earnings_date"] = ""
+    out["days_to_earnings"] = pd.to_numeric(final_days, errors="coerce").astype("Int64")
+    out["earnings_source"] = final_src.astype(str)
+    out.loc[pd.to_datetime(final_next, errors="coerce").isna(), "earnings_source"] = ""
+
+    if verbose:
+        hits = int(pd.to_datetime(out["next_earnings_date"], errors="coerce").notna().sum())
+        print(f"Step5 earnings lookup: populated {hits}/{len(out)} rows from public.{_safe_sql_ident(table_name, 'av_earnings_calendar_daily')}")
+    return out
+
+
 def load_universe(p: Params) -> pd.DataFrame:
     cols = [
         "ticker",
@@ -4028,6 +4159,10 @@ def main() -> int:
     out["tier_mode"] = out["tier_mode"].fillna("").astype(str)
     out["asof_date"] = out["asof_date"].fillna("").astype(str)
     out["signal_date"] = out["signal_date"].fillna("").astype(str)
+
+    # Populate earnings proximity fields from canonical DB table (if available).
+    # This is consumed by V6 gate and Step7 event/risk policies.
+    out = _attach_earnings_calendar_from_db(out, asof_date=str(p.asof_date or ""), verbose=bool(p.verbose))
 
     # Build signal_key once for CSV + parquet (do not mutate later)
     for c in ["ticker", "signal_date", "tier_mode", "entry_regime", "entry_direction"]:
