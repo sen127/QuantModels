@@ -63,6 +63,7 @@ STEP5_V6_PRIORITY_GAMMA="${STEP5_V6_PRIORITY_GAMMA:-0.75}"
 STEP5_V6_PRIORITY_K="${STEP5_V6_PRIORITY_K:-30}"
 STEP5_V6_PRIORITY_MAX_SHIFT="${STEP5_V6_PRIORITY_MAX_SHIFT:-2}"
 STEP5_V6_PRIORITY_MIN_NEFF="${STEP5_V6_PRIORITY_MIN_NEFF:-8}"
+STEP5_V6_PRIORITY_FREQUENCY="${STEP5_V6_PRIORITY_FREQUENCY:-always}" # always=rolling updates every run; weekly=once per ISO week
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
 RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-1}"
 RUN_CORE_MINIMAL_OUTPUTS="${RUN_CORE_MINIMAL_OUTPUTS:-1}"    # 1=keep only step4 + step5 v6 + step7 orders in core out-dir
@@ -100,6 +101,11 @@ STEP_TIMINGS_LOG="${STEP_TIMINGS_LOG:-$ROOT_DIR/logs/step_timings.log}"
 SHARED_OHLCV_DIR="${SHARED_OHLCV_DIR:-$ROOT_DIR/data/cache/ohlcv/shared}"
 SHARED_OHLCV_SOURCE_ORDER="${SHARED_OHLCV_SOURCE_ORDER:-cache,db}"
 SHARED_OHLCV_WINDOW_DAYS="${SHARED_OHLCV_WINDOW_DAYS:-425}"  # max(260+10, 260+10, max(365,200)+60)
+
+if [ "$STEP5_V6_PRIORITY_FREQUENCY" != "weekly" ] && [ "$STEP5_V6_PRIORITY_FREQUENCY" != "always" ]; then
+  echo "[run_all] WARN: invalid STEP5_V6_PRIORITY_FREQUENCY=$STEP5_V6_PRIORITY_FREQUENCY (expected weekly|always); defaulting to always"
+  STEP5_V6_PRIORITY_FREQUENCY="always"
+fi
 
 # Ensure basic structure
 mkdir -p "$CORE_OUT_DIR" "$TAPE_DIR" "$(dirname "$STEP_TIMINGS_LOG")" "$SHARED_OHLCV_DIR"
@@ -251,7 +257,8 @@ update_v6_dynamic_priorities() {
     --gamma "$STEP5_V6_PRIORITY_GAMMA" \
     --k "$STEP5_V6_PRIORITY_K" \
     --max-rank-shift "$STEP5_V6_PRIORITY_MAX_SHIFT" \
-    --min-n-eff "$STEP5_V6_PRIORITY_MIN_NEFF"; then
+    --min-n-eff "$STEP5_V6_PRIORITY_MIN_NEFF" \
+    --frequency "$STEP5_V6_PRIORITY_FREQUENCY"; then
     echo "[run_all] WARN: dynamic v6 priority update failed; continuing with static priorities."
   fi
 }

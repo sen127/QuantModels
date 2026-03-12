@@ -81,9 +81,41 @@ def _now_ctx(asof_date: str = "", asof_hhmm: str = "") -> Tuple[str, str, pd.Tim
 def _append_csv(path: Path, df: pd.DataFrame) -> None:
     if df is None or df.empty:
         return
-    old = pd.read_csv(path) if path.exists() and path.stat().st_size > 0 else pd.DataFrame()
-    out = pd.concat([old, df], ignore_index=True) if not old.empty else df.copy()
-    atomic_write_csv(out, path, index=False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.stat().st_size <= 0:
+        atomic_write_csv(df, path, index=False)
+        return
+
+    # Fast path: read only header and append rows directly.
+    try:
+        existing_cols = list(pd.read_csv(path, nrows=0).columns)
+    except Exception:
+        existing_cols = []
+
+    if not existing_cols:
+        # Fallback for malformed/unknown legacy files.
+        old = pd.read_csv(path) if path.exists() and path.stat().st_size > 0 else pd.DataFrame()
+        out = pd.concat([old, df], ignore_index=True) if not old.empty else df.copy()
+        atomic_write_csv(out, path, index=False)
+        return
+
+    incoming_cols = list(df.columns)
+    new_cols = [c for c in incoming_cols if c not in existing_cols]
+    if new_cols:
+        # One-time schema migration when new fields are introduced.
+        old = pd.read_csv(path)
+        for c in new_cols:
+            old[c] = np.nan
+        old = old[existing_cols + new_cols]
+        atomic_write_csv(old, path, index=False)
+        existing_cols = existing_cols + new_cols
+
+    out = df.copy()
+    missing_cols = [c for c in existing_cols if c not in out.columns]
+    for c in missing_cols:
+        out[c] = np.nan
+    out = out[existing_cols]
+    out.to_csv(path, mode="a", header=False, index=False)
 
 
 def _safe_int(x, default: int = 0) -> int:
