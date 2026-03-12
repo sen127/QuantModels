@@ -312,6 +312,7 @@ def _build_params(args: argparse.Namespace, in_csv: Path) -> Step7Params:
         regime_csv=regime_csv,
         strict_regime=False,
         enforce_slippage_cap=not bool(disable_slippage_cap),
+        enforce_vwap_unpinned=True,
         slippage_cap_pct=float(args.slippage_cap_pct),
         slippage_atr_mult=float(args.slippage_atr_mult),
         stop_buffer_atr_mult=float(args.stop_buffer_atr_mult),

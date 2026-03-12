@@ -93,11 +93,14 @@ STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT="${STEP5_FACTOR_V2_RANGE_HARD_MAX_PCT:-0.14}"
 STEP114_CONFIG_FILE="${STEP114_CONFIG_FILE:-$ROOT_DIR/config/step114_strategy_v1.json}"
 STEP7_CORE_LIVE_ROOT="${STEP7_CORE_LIVE_ROOT:-$ROOT_DIR/data/live/step7_core}"
 STEP7_WRITE_TRADE_SHEET="${STEP7_WRITE_TRADE_SHEET:-1}"      # 1=write trade sheet (pre-slippage visibility)
+STEP7_NIGHTLY_DISABLE_SLIPPAGE_CAP="${STEP7_NIGHTLY_DISABLE_SLIPPAGE_CAP:-1}"  # 1=nightly core Step7 ignores slippage gate
+STEP7_NIGHTLY_DISABLE_VWAP_GATE="${STEP7_NIGHTLY_DISABLE_VWAP_GATE:-1}"         # 1=nightly core Step7 ignores vwap_unpinned gate
 STEP5B_CACHE_DIR="${STEP5B_CACHE_DIR:-$ROOT_DIR/data/cache/metadata/av_overview}"
 STEP5B_MAX_CACHE_AGE_DAYS="${STEP5B_MAX_CACHE_AGE_DAYS:-7}"
 STEP5B_ENABLE_YAHOO_FALLBACK="${STEP5B_ENABLE_YAHOO_FALLBACK:-0}"
 STEP5B_PAUSE_SEC="${STEP5B_PAUSE_SEC:-0.0}"
 STEP_TIMINGS_LOG="${STEP_TIMINGS_LOG:-$ROOT_DIR/logs/step_timings.log}"
+RUN_ARCHIVE_STRICT="${RUN_ARCHIVE_STRICT:-0}"   # 1=archive conversion failure aborts run, 0=warn and continue core
 SHARED_OHLCV_DIR="${SHARED_OHLCV_DIR:-$ROOT_DIR/data/cache/ohlcv/shared}"
 SHARED_OHLCV_SOURCE_ORDER="${SHARED_OHLCV_SOURCE_ORDER:-cache,db}"
 SHARED_OHLCV_WINDOW_DAYS="${SHARED_OHLCV_WINDOW_DAYS:-425}"  # max(260+10, 260+10, max(365,200)+60)
@@ -335,8 +338,11 @@ finalize_archive() {
   done
 
   if [ "$rc" -ne 0 ]; then
-    echo "[run_all] ERROR: Parquet conversion failed after ${max_attempts} attempts. Leaving CSV files in place." >&2
-    exit "$rc"
+    if [ "$RUN_ARCHIVE_STRICT" = "1" ]; then
+      echo "[run_all] ERROR: Parquet conversion failed after ${max_attempts} attempts. Leaving CSV files in place." >&2
+      exit "$rc"
+    fi
+    echo "[run_all] WARN: Parquet conversion failed after ${max_attempts} attempts. Continuing core run with CSV files in archive." >&2
   fi
 }
 
@@ -926,6 +932,13 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
       if [ "$STEP7_WRITE_TRADE_SHEET" != "1" ]; then
         STEP7_ALLOC_EXTRA_ARGS+=(--no-trade-sheet-output)
       fi
+      STEP7_NIGHTLY_GATE_ARGS=()
+      if [ "$STEP7_NIGHTLY_DISABLE_SLIPPAGE_CAP" = "1" ]; then
+        STEP7_NIGHTLY_GATE_ARGS+=(--disable-slippage-cap)
+      fi
+      if [ "$STEP7_NIGHTLY_DISABLE_VWAP_GATE" = "1" ]; then
+        STEP7_NIGHTLY_GATE_ARGS+=(--disable-vwap-gate)
+      fi
       STEP7_PIDS=()
       if [ -n "$STEP5_T1" ]; then
         run_and_log_step core_step07_t1 "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
@@ -937,6 +950,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --no-blocked-output \
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
+          "${STEP7_NIGHTLY_GATE_ARGS[@]}" \
           "${STEP7_ALLOC_EXTRA_ARGS[@]}" \
           --verbose &
         STEP7_PIDS+=($!)
@@ -951,6 +965,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --no-blocked-output \
           --no-step7b \
           --regime-csv "$STEP4_LATEST" \
+          "${STEP7_NIGHTLY_GATE_ARGS[@]}" \
           "${STEP7_ALLOC_EXTRA_ARGS[@]}" \
           --verbose &
         STEP7_PIDS+=($!)
