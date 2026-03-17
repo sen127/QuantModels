@@ -39,6 +39,31 @@ SYSTEM_COLS = [
     "is_short_to_long_converted",
 ]
 
+READABLE_LEAD_COLS = [
+    "signal_key",
+    "ticker",
+    "signal_date",
+    "v6_direction",
+    "v6_signal_side",
+    "v6_system_id",
+    "v6_system_name",
+    "v6_system_scope",
+    "v6_system_tag",
+    "v6_regime8",
+    "v6_priority",
+    "v6_priority_source",
+    "v6_wr_prior",
+    "v6_avg_5d",
+    "v6_max_win_5d",
+    "v6_max_loss_5d",
+    "v6_gate_reason",
+    "is_short_to_long_converted",
+    "v6_tier_mode",
+    "v6_lane_raw",
+    "market_regime",
+    "v6_days_to_earnings",
+]
+
 FEATURE_COLS = [
     "v6_sma20_dist",
     "v6_sma200_slope_20d",
@@ -61,6 +86,37 @@ FEATURE_COLS = [
     "v6_dd_52w",
     "v6_latent_score",
 ]
+
+
+def _format_pct_for_label(v: Any) -> str:
+    x = pd.to_numeric(v, errors="coerce")
+    if not np.isfinite(x):
+        return "na"
+    return f"{float(x) * 100.0:.1f}%"
+
+
+def _apply_readable_layout(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    out = df.copy()
+    if "v6_direction" in out.columns and "v6_signal_side" not in out.columns:
+        out["v6_signal_side"] = out["v6_direction"]
+    if "v6_system_tag" not in out.columns:
+        sid = out.get("v6_system_id", pd.Series("", index=out.index)).astype(str).str.strip()
+        scope = out.get("v6_system_scope", pd.Series("", index=out.index)).astype(str).str.strip()
+        side = out.get("v6_direction", pd.Series("", index=out.index)).astype(str).str.strip()
+        out["v6_system_tag"] = sid + "|" + scope + "|" + side
+    if "v6_signal_label" not in out.columns:
+        sid = out.get("v6_system_id", pd.Series("", index=out.index)).astype(str).str.strip()
+        side = out.get("v6_direction", pd.Series("", index=out.index)).astype(str).str.strip()
+        wr = out.get("v6_wr_prior", pd.Series(np.nan, index=out.index)).map(_format_pct_for_label)
+        mxw = out.get("v6_max_win_5d", pd.Series(np.nan, index=out.index)).map(_format_pct_for_label)
+        mxl = out.get("v6_max_loss_5d", pd.Series(np.nan, index=out.index)).map(_format_pct_for_label)
+        out["v6_signal_label"] = sid + " | " + side + " | WR " + wr + " | MaxW " + mxw + " | MaxL " + mxl
+    lead = [c for c in READABLE_LEAD_COLS if c in out.columns]
+    # Keep all original columns, only move key decision fields to the front.
+    tail = [c for c in out.columns if c not in lead]
+    return out[lead + tail]
 
 
 @dataclass(frozen=True)
@@ -1595,11 +1651,12 @@ def main() -> int:
         for p in [out_long, out_short, out_blocked, out_decisions, out_summary]:
             p.parent.mkdir(parents=True, exist_ok=True)
 
-    combined.to_csv(out_combined, index=False)
+    combined_out = _apply_readable_layout(combined)
+    combined_out.to_csv(out_combined, index=False)
     if not bool(args.no_aux_outputs):
-        allowed_long.to_csv(out_long, index=False)
-        allowed_short.to_csv(out_short, index=False)
-        blocked.to_csv(out_blocked, index=False)
+        _apply_readable_layout(allowed_long).to_csv(out_long, index=False)
+        _apply_readable_layout(allowed_short).to_csv(out_short, index=False)
+        _apply_readable_layout(blocked).to_csv(out_blocked, index=False)
         decisions.to_csv(out_decisions, index=False)
 
     summary = {

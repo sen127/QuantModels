@@ -355,7 +355,31 @@ def main():
         "--workers",
         type=int,
         default=12,
-        help="Parallel workers for Steps 2/3/5 (default 12).",
+        help="Base worker fallback for Steps 2/3/5/API stages (default 12).",
+    )
+    parser.add_argument(
+        "--workers-step2",
+        type=int,
+        default=None,
+        help="Override workers for Step2 liquidity stage.",
+    )
+    parser.add_argument(
+        "--workers-step3",
+        type=int,
+        default=None,
+        help="Override workers for Step3 VWAP stage.",
+    )
+    parser.add_argument(
+        "--workers-step5",
+        type=int,
+        default=None,
+        help="Override workers for Step5 entry stage.",
+    )
+    parser.add_argument(
+        "--workers-api",
+        type=int,
+        default=None,
+        help="Override workers for API-sensitive stages (final Step5b enrichment).",
     )
     parser.add_argument(
         "--skip-final-5b",
@@ -535,6 +559,10 @@ def main():
     tier_mode = str(args.tier_mode).upper()
     source = str(args.source).lower()
     qm_workers = int(args.workers)
+    workers_step2 = int(args.workers_step2) if args.workers_step2 is not None else qm_workers
+    workers_step3 = int(args.workers_step3) if args.workers_step3 is not None else qm_workers
+    workers_step5 = int(args.workers_step5) if args.workers_step5 is not None else qm_workers
+    workers_api = int(args.workers_api) if args.workers_api is not None else qm_workers
     ats_source = str(args.ats_source).strip().lower()
     ats_asof = str(args.ats_asof).strip() or None
     ats_lag_bdays = max(0, int(args.ats_lag_bdays))
@@ -789,7 +817,7 @@ def main():
             "--max-cache-age-days", str(args.max_cache_age_days),
             "--refresh-buffer-bdays", str(args.refresh_buffer_bdays),
             "--pause-sec", "0.1",
-            "--workers", str(qm_workers),
+            "--workers", str(workers_step2),
             "--min-adv-usd", min_adv_usd,
             "--min-atr-pct", min_atr_pct,
             "--max-atr-pct", max_atr_pct,
@@ -830,7 +858,7 @@ def main():
             "--min-travel-60d", min_travel_60d,
             "--min-vol-persist", min_vol_persist_s3,
             "--pause-sec", "0.1",
-            "--workers", str(qm_workers),
+            "--workers", str(workers_step3),
             "--anchor", "latest",
         ]
         if not run_step("step3_vwap_behavior.py", args_s3, show_step_output=args.show_step_output):
@@ -931,7 +959,7 @@ def main():
             "--anomaly-anchor-post-bdays", anom_post,
             "--cache-dir", OHLCV_DIR,
             "--pause-sec", "0.0",
-            "--workers", str(qm_workers),
+            "--workers", str(workers_step5),
             "--signals-log", str(STEP5_SIGNALS_LOG),
             "--skip-5b"
         ]
@@ -1019,7 +1047,7 @@ def main():
                 "--asof-date",
                 str(end_dt.date()),
                 "--workers",
-                str(qm_workers),
+                str(workers_api),
             ],
             check=True,
         )

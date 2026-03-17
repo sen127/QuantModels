@@ -18,6 +18,14 @@ if [ -f "$ENV_FILE" ]; then
 fi
 
 : "${QM_WORKERS:?QM_WORKERS must be set in .env}"
+# Worker profile (safe defaults preserve existing behavior):
+# - Step2/Step3 historically used 5
+# - Step5 historically used QM_WORKERS
+# - API-sensitive stages (Step5b/TI/Step97) historically used QM_WORKERS
+QM_WORKERS_STEP2="${QM_WORKERS_STEP2:-5}"
+QM_WORKERS_STEP3="${QM_WORKERS_STEP3:-5}"
+QM_WORKERS_STEP5="${QM_WORKERS_STEP5:-${QM_WORKERS}}"
+QM_WORKERS_API="${QM_WORKERS_API:-${QM_WORKERS}}"
 
 NON_DAILY_SOURCE="${NON_DAILY_SOURCE:-alphavantage}"
 NON_DAILY_SOURCE_LC="$(printf '%s' "$NON_DAILY_SOURCE" | tr '[:upper:]' '[:lower:]')"
@@ -545,7 +553,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --max-cache-age-days 1 \
         --refresh-buffer-bdays 3 \
         --pause-sec 0.1 \
-        --workers 5 \
+        --workers "${QM_WORKERS_STEP2}" \
         --min-adv-usd 3000000 \
         --min-atr-pct 0.012 \
         --max-atr-pct 0.08 \
@@ -565,7 +573,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --max-cache-age-days 1 \
         --refresh-buffer-bdays 3 \
         --pause-sec 0.1 \
-        --workers 5 \
+        --workers "${QM_WORKERS_STEP2}" \
         --min-adv-usd 1500000 \
         --min-atr-pct 0.015 \
         --max-atr-pct 0.085 \
@@ -600,7 +608,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --min-travel-60d 0.18 \
         --min-vol-persist 0.40 \
         --pause-sec 0.1 \
-        --workers 5 \
+        --workers "${QM_WORKERS_STEP3}" \
         --anchor latest \
         --show-top 25 \
         "${SHARED_OHLCV_STEP_ARGS[@]}" \
@@ -620,7 +628,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --min-travel-60d 0.16 \
         --min-vol-persist 0.35 \
         --pause-sec 0.1 \
-        --workers 5 \
+        --workers "${QM_WORKERS_STEP3}" \
         --anchor latest \
         --show-top 25 \
         "${SHARED_OHLCV_STEP_ARGS[@]}" \
@@ -722,7 +730,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --anomaly-anchor-post-bdays 25 \
         --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
         --pause-sec 0.0 \
-        --workers "${QM_WORKERS}" \
+        --workers "${QM_WORKERS_STEP5}" \
         "${SHARED_OHLCV_STEP_ARGS[@]}" \
         "${STEP5_SIGNAL_SIDE_ARGS[@]}" \
         --skip-5b \
@@ -780,7 +788,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --anomaly-anchor-post-bdays 20 \
         --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
         --pause-sec 0.0 \
-        --workers "${QM_WORKERS}" \
+        --workers "${QM_WORKERS_STEP5}" \
         "${SHARED_OHLCV_STEP_ARGS[@]}" \
         "${STEP5_SIGNAL_SIDE_ARGS[@]}" \
         --skip-5b \
@@ -828,7 +836,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
             --cache-dir "$STEP5B_CACHE_DIR" \
             --max-cache-age-days "$STEP5B_MAX_CACHE_AGE_DAYS" \
             --pause-sec "$STEP5B_PAUSE_SEC" \
-            --workers "${QM_WORKERS}" \
+            --workers "${QM_WORKERS_API}" \
             --verbose
         else
           echo "[run_all] WARN: Step5b skipped; missing Step5 universe log: $STEP5_UNIVERSE_LOG_PATH"
@@ -851,7 +859,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
           --table av_technical_indicators_daily \
           --interval daily \
           --series-type close \
-          --workers "${QM_WORKERS}" \
+          --workers "${QM_WORKERS_API}" \
           --rpm "${AV_RPM:-550}" \
           --batch-size 100 \
           --asof-date "$RUN_DATE"; then
@@ -1054,7 +1062,7 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
     if [ "${RUN_SNIPER_INTRADAY_RAW_PULL:-0}" != "1" ]; then
       UNIFIED_CMD+=(--skip-intraday-pull)
     fi
-    UNIFIED_CMD+=(--step97-workers "${STEP97_WORKERS:-${QM_WORKERS}}")
+    UNIFIED_CMD+=(--step97-workers "${STEP97_WORKERS:-${QM_WORKERS_API}}")
     if [ "${STEP97_REQUESTS_PER_MINUTE:-0}" -gt 0 ]; then
       UNIFIED_CMD+=(--step97-requests-per-minute "${STEP97_REQUESTS_PER_MINUTE:-0}")
     fi
@@ -1085,7 +1093,7 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
       --backoff-base-seconds "${STEP97_BACKOFF_BASE_SECONDS:-1.0}"
       --sleep-cap-seconds "${STEP97_SLEEP_CAP_SECONDS:-20.0}"
     )
-    STEP97_CMD+=(--workers "${STEP97_WORKERS:-${QM_WORKERS}}")
+    STEP97_CMD+=(--workers "${STEP97_WORKERS:-${QM_WORKERS_API}}")
     if [ "${STEP97_WRITE_RAW:-0}" != "1" ]; then
       STEP97_CMD+=(--no-raw)
     fi
