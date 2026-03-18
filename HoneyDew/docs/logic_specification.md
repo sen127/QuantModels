@@ -1,224 +1,209 @@
-# HoneyDew: System Architecture & Logic Specification
+# HoneyDew Logic Specification (Prod v6)
 
-## 1. System Overview
-**HoneyDew** is a hybrid **Dark Pool (ATS) + Technical + Options GEX** strategy. It identifies equities with unusual institutional accumulation (ATS footprints), waits for constructive price consolidation (AVWAP/Compression), and triggers entries based on volume expansion and options market confirmation (Gamma structures).
+Last reviewed: 2026-03-18  
+Primary source of truth: code in `HoneyDew/scripts/` (especially `run_all.sh`, `step4_market_regime.py`, `step5_entry_trigger.py`, `step5_v6e_system10_gate.py`, `step7_rank_allocator.py`).
 
-**Core Philosophy:** "Follow the whales (ATS), wait for the squeeze (Compression), enter on the explosion (Breakout), verify with the dealer (GEX)."
-The decision matrix formulas and ranking logic across the HoneyDew model steps are
-  summarized below:
+## 1) Orchestration Overview
+HoneyDew runs in two execution blocks:
+1. Core nightly block (signal generation and sizing)
+2. Sniper intraday block (options-aware execution validation)
 
+`run_all.sh` default runtime profile (prod v6):
+1. `RUN_CORE_BLOCK=1`
+2. `RUN_STEP5_V6_GATE=1`
+3. `RUN_STEP5_V6_DYNAMIC_PRIORITY=1`
+4. `RUN_STEP5_V6_AUX_OUTPUTS=0`
+5. `RUN_STEP5_SIGNALS_SIDECAR=0`
+6. `RUN_CORE_MINIMAL_OUTPUTS=1`
+7. `RUN_STEP6=0`
+8. `RUN_STEP7=1`
+9. `RUN_COMBINED_SIGNAL_LEDGER=0`
+10. `RUN_SNIPER_BLOCK=1`
 
-  Step 1: ATS Anomaly Detection
-   * Scoring Formula: insti_score = base * venue_mult
-       * base = (z_score.clip(lower=0) * 0.7) + (percentile * 0.3)
-       * venue_mult = 1.0 + (venue_alpha * log1p(venue_count))
-   * Ranking: Candidates are sorted by insti_score and ats_weekly_shares in descending order.
+## 2) Core Pipeline (Nightly)
 
----
+### Step 1: ATS anomaly ingestion
+Script: `step1_ats_anomaly.py`
 
-## 2. Data Flow Architecture
+Purpose:
+1. Build ATS anomaly candidates from FINRA ATS weekly data.
+2. Keep both candidate and weekly history views.
 
-The system operates in two phases:
-1.  **Daily Batch Pipeline (Steps 1-8):** Filters universe, identifies setups, generates candidate signals.
-2.  **Intraday Gating Pipeline (Steps 97-99):** Real-time validation using options chains and intraday price action.
+Output shape:
+1. Candidate list by tier (T1/T2)
+2. Weekly aggregation history
 
-### Data Sources
-*   **ATS:** FINRA Weekly Tier 1/2 reports (Institutional block trades).
-*   **OHLCV:** Daily/Intraday price data (Tiingo/AlphaVantage/Yahoo).
-*   **Options:** Options chains, OI, Volume (AlphaVantage/Questrade).
-*   **Macro:** SPY, VIX (Market Regime).
+### Step 2: Tradability filter
+Script: `step2_liquidity_vol.py`
 
-  Step 2: Liquidity & Volatility Filters
-   * Filters (Hard Gates):
-       * adv_usd >= min_adv_usd (Primary liquidity floor).
-       * atr_pct must be within a specific range (e.g., 1% to 8%).
-       * capability >= min_capability (Minimum movement potential).
-       * range_eff <= max_range_eff (Filters out excessively noisy tickers).
+Purpose:
+1. Filter candidates on liquidity/volatility/capability constraints.
+2. Keep only names tradable under production constraints.
 
----
+### Step 3: Price-structure and lane classification
+Script: `step3_vwap_behavior.py`
 
-## 3. Daily Decision Pipeline (Steps 1-5)
+Purpose:
+1. Build AVWAP/compression/behavior features.
+2. Assign lane context used by downstream entry logic (`B_LATENT`, `MID`, `A_EXPANDED`).
 
-### Step 1: Anomaly Detection (ATS Ingestion)
-**Goal:** Identify tickers with statistically significant dark pool activity.
-*   **Input:** FINRA ATS Weekly Data.
-*   **Metrics & Logic:**
-    *   **`std_floor_frac` (0.15):** Minimum variation required to consider a deviation.
-    *   **`venue_alpha` (0.35):** Weighting given to "quality" venues vs generic aggregates.
-    *   **Z-Score:** Calculates `(Current_Shares - 12wk_Avg) / 12wk_StdDev`.
-*   **Selection Criteria:**
-    *   **Tier 1 (High Quality):** High Z-score (>2.0), min 3 venues, min 150k shares.
-    *   **Tier 2 (Broad):** Moderate Z-score, min 250k shares.
+### Step 4: Market regime model
+Script: `step4_market_regime.py`
 
+Current regime model is deterministic points-based (not HMM/Markov in prod):
+1. Trend points from SPY relative to SMA fast/slow and SMA fast vs slow
+2. Volatility points from VIX level and VIX-vs-SMA relation
+3. Risk-on points from IWM/SPY and HYG/TLT trend
+4. Macro stress penalty when VIX is high and credit is weak
 
-  Step 3: VWAP Behavior & Pattern Intelligence
-   * Scoring Formula (`pattern_score`):
-       * 35% Liquidity (Log10 of ADV).
-       * 25% ATR% (Optimized for a "sweet spot" around 6%).
-       * 25% Compression (Range relative to ATR).
-       * 10% VWAP Distance (Proximity to anchored VWAP).
-       * 5% Absorption Count (High volume/Low range events).
-   * Scoring Formula (`latent_score` for Lane B):
-       * Focuses on "pressure without expansion": 35% Compression, 30% Vol Persistence, 20%
-         Absorption, 15% Travel.
-   * Ranking: Uses a rank_score which is a weighted mix of latent_score and pattern_score for
-     Lane B, or just pattern_score for others.
+Labeling:
+1. `BULL` if `total_points >= 2`
+2. `BEAR` if `total_points <= -1`
+3. `NEUTRAL` otherwise
 
+Sizing output:
+1. `regime_score` normalized to 0..100
+2. `risk_mult` from score buckets
+3. `is_peak_bull` when `regime == BULL` and score >= 90
 
-### Step 2: Liquidity & Volatility Filter
-**Goal:** Remove untradable names and penny stocks.
-*   **Input:** Step 1 Candidates + Daily OHLCV.
-*   **Metrics:**
-    *   **`min_adv_usd` ($1M - $2M):** Average Daily Dollar Volume (20-day).
-    *   **`atr_pct` (1.2% - 8.0%):** Volatility band. Rejects overly sleepy (<1.2%) or hyper-volatile (>8%) stocks.
-    *   **`range_eff` (<0.25):** Efficiency ratio to filter out "bar-coding" charts.
+### Step 5: Entry trigger and base direction
+Script: `step5_entry_trigger.py`
 
-### Step 3: Behavior & Pattern Intelligence
-**Goal:** Score the "constructiveness" of the chart (Compression & Accumulation).
-*   **Core Concept: Anchored VWAP (AVWAP).** Anchors from the start of the consolidation or the ATS anomaly date.
-*   **Decision Lanes:**
-    *   **Lane A (Expanded):** Stock has already moved (`ret_60d` > 35%). Momentum play.
-    *   **Lane B (Latent):** Stock is quiet (`ret_60d` < 25%). Squeeze play.
-*   **Scoring Metrics (0-100):**
-    *   **`compression_score`:** Ratio of (High-Low Range) to (ATR). Higher is better (tighter).
-    *   **`vol_persist_60d`:** % of days where volume > 0.7 * ADV. Measures sustained interest.
-    *   **`absorption_count`:** Count of days with high volume but low price range (hidden buying).
-    *   **`vwap_dist_pct`:** Distance from AVWAP. Closer is better (mean reversion/support).
+Purpose:
+1. Build entry/watch/research rows with full feature snapshot.
+2. Apply direction model (default in prod is `factor_v4_tight`).
+3. Emit the canonical Step5 entry table.
 
-### Step 4: Market Regime (The Traffic Light)
-**Goal:** Determine global risk-on/risk-off sizing multipliers.
-*   **Inputs:** SPY, VIX, IWM/SPY Ratio, HYG/TLT Ratio.
-*   **Logic:**
-    *   **Trend:** SPY > SMA20 > SMA50 (+1 point).
-    *   **Vol:** VIX < 16 (+1), VIX > 22 (-1).
-    *   **Credit:** HYG/TLT Ratio trending up (Risk On).
-*   **Outputs:**
-    *   **BULL:** Full sizing (1.25x).
-    *   **NEUTRAL:** Normal sizing (1.0x).
-    *   **BEAR:** Reduced sizing (0.5x or 0.0x).
+Important notes:
+1. Step5 always appends the universe ledger to `HoneyDew/data/signals/step5_universe_history.parquet`.
+2. Sidecar `step5_signals_*` outputs are disabled in prod by default.
 
-  Step 4: Market Regime Filter
-   * Scoring Formula: regime_score (0-100) derived from:
-       * Trend Points: SPY vs. Fast/Slow SMAs.
-       * Vol Points: VIX level and trend.
-       * Risk-On Points: IWM/SPY and HYG/TLT ratio trends.
-   * Ranking/Outcome: Determines the risk_mult (position sizing multiplier) applied in Step 7.
+### Step 5 v6 gate: System selection layer
+Script: `step5_v6e_system10_gate.py`
 
-### Step 5: The Entry Trigger
-**Goal:** Generate actionable buy/short signals.
-*   **Regime 1: BREAKOUT**
-    *   **Setup:** Tight consolidation (`range_pct` < 15%).
-    *   **Trigger:** Close > `Range_High` + Buffer (0.1%).
-    *   **Confirmation:** Volume > 1.25x Moving Average.
-    *   **Validation:** Close must be above AVWAP.
-*   **Regime 2: LATENT (Squeeze)**
-    *   **Setup:** High compression score (>20), High volume persistence (>0.60).
-    *   **Trigger:** Price "pinned" to VWAP (distance < 1%).
-    *   **Signal:** Latent triggers allow entry *before* the breakout if structure is perfect.
+Purpose:
+1. Map Step5 rows to v6 long/short system rules.
+2. Assign `v6_system_id`, `v6_priority`, stop cap, and system priors.
+3. Emit a single combined v6 table used by Step7.
 
-  Step 5: Entry Trigger & Watchlist
-   * Scoring Formula (`watch_score`):
-       * Starts with base points: 60 for Entry signals, 30 for Watchlist.
-       * Bonuses: vwap_unpinned (+4), vol_expansion (+3), acceptance (+3), and distance from
-         anchored VWAP.
-       * Regime-Specific: Tighter ranges boost Breakout scores; higher compression boosts
-         Latent scores.
-       * Penalties: Large deductions for failure reasons like vwap_pinned or
-         polarity_conflict.
-   * Ranking: Uses action_tier (2=ENTRY, 1=WATCH, 0=RESEARCH) as the primary sort, then
-     watch_score.
+Current prod configuration:
+1. Long rules loaded from v6.1 + v6.2 + v6.3 catalogs
+2. Short suite set by `STEP5_V6_SHORT_SUITE` (prod default: `v6.3hybrid` via `run_all.sh`)
+3. Dynamic priority overrides loaded from `config/v6_dynamic_priority.json`
 
+### Step 5b enrichment
+Script: `step5b_enrich_universe.py`
 
----
+Purpose:
+1. Enrich step5 universe history with metadata used by downstream components.
+2. Maintain:
+   - `step5b_enriched_history.parquet`
+   - `step5b_enriched_recent30d.parquet`
 
-## 4. Intraday Gamma Gate (Steps 97-99)
+### Step 7: Rank allocator and order sheet
+Script: `step7_rank_allocator.py`
 
-This is the sophisticated "second opinion" engine running closer to execution time.
+Purpose:
+1. Convert v6-gated signals into trade-sheet/orders with risk sizing.
+2. Apply policy/readiness checks.
 
-### Step 97: Options Snapshot
-*   **Action:** Fetches full option chain (All strikes, all expiries) for signal candidates.
-*   **Standardization:** Normalizes data from AlphaVantage/Questrade into a standard Parquet schema.
+Sizing stack:
+1. Base risk budget from `equity` and `risk-pct`
+2. Kelly prior by signal class
+3. Regime multiplier and class multiplier
+4. Hard cap by per-position risk budget
 
+Nightly Step7 defaults in `run_all.sh`:
+1. Slippage cap disabled (`STEP7_NIGHTLY_DISABLE_SLIPPAGE_CAP=1`)
+2. VWAP gate disabled (`STEP7_NIGHTLY_DISABLE_VWAP_GATE=1`)
+3. Blocked output disabled (`--no-blocked-output`)
 
-### Step 98: Topology Scanner
-**Goal:** Map the "terrain" of the options market.
-*   **Metrics:**
-    *   **GEX (Gamma Exposure):** Net Gamma at every strike.
-    *   **Call Wall:** Strike with highest Call GEX (Major Resistance).
-    *   **Put Wall:** Strike with highest Put GEX (Major Support).
-    *   **Gamma Neutral (Zero GEX):** The transition zone between volatility regimes.
-    *   **Net Delta:** Directional bias of the options market (Bullish vs Bearish).
+## 3) Sniper Intraday Block
 
-  Step 98: Options Scan (Gamma Topology)
-   * Formula: gex = cp_sign * gamma * oi * multiplier * spot^2 * 0.01
-       * Determines gamma_bias (UP/DOWN/NEUTRAL) and gamma_regime
-         (PINNING/POCKET/TREND/RANGE).
+### Step 97: Options fetch universe
+Script: `step97_hd_download_options.py`
 
-### Step 99: The Gamma Gate (Decision Matrix)
-**Goal:** Final GO/NO-GO decision.
-*   **Inputs:** Step 5 Signal Direction (Long/Short) + Step 98 Topology.
-*   **Long Logic:**
-    1.  **Room to Run:** Is Current Price < Call Wall? (If Price > Call Wall, upside is capped/exhausted).
-    2.  **Support:** Is Net GEX Positive? (Dealers dampening volatility).
-    3.  **Flow:** Is Call Volume > Put Volume?
-*   **Short Logic:**
-    1.  **Room to Drop:** Is Current Price > Put Wall?
-    2.  **Instability:** Is Net GEX Negative? (Dealers accelerating volatility).
-*   **Output:**
-    *   `GATE_OPEN`: Trade authorized.
-    *   `GATE_CLOSED`: Trade blocked (e.g., trying to buy right into a Call Wall).
+Current prod behavior:
+1. Build rolling 10-business-day ticker set from Step5b history.
+2. Write one stable file (in-place refresh):
+   - `HoneyDew/data/signals/step97_intraday_tickers.parquet`
+   - `HoneyDew/data/signals/step97_intraday_tickers.txt`
 
-Step 99: Gamma Gate (Decision Matrix)
-* Scoring Formula (`gate_score`):
-    * score_raw = 0.30*gamma_sig + 0.25*trend_sig + 0.20*flow_sig + 0.15*pocket_sig +
-        0.10*clearance_sig
-    * gate_score = (score_raw + 1.0) / 2.0
-* Ranking: Focuses on gate_pass (binary decision) based on a trade_threshold.
+### Step 98: Options topology scan
+Script: `step98_hd_options_scan.py`
 
+Purpose:
+1. Compute options feature topology from Step97 chains.
+2. Output features used by Step99.
 
-Step 114: Dual Sniper Engine
-    * Scoring Formula (`side_score`):
-        * LONG: 25% GEX, 18% Flow, 20% Trend, 22% Clearance, 15% Gravity.
-        * SHORT: 35% GEX, 25% Flow, 10% Trend, 20% Clearance, 10% Gravity.
-    * Ranking: Final execution priority is sorted by side_score descending. Requires a "2-window confirmation" (consistent signal for 30 minutes) before entry.
+### Step 99: Gamma gate
+Script: `step99_gamma_gate.py`
 
----
+Purpose:
+1. Apply options gate logic to intraday setup state.
+2. Produce latest snapshot for execution engine.
 
-## 5. Execution & Risk (Step 6-7)
+### Step 114: Dual sniper engine
+Script: `step114_dual_sniper_engine.py`
 
-### Step 6: Risk Invalidation
-**Goal:** Calculate Stops and Position Sizing.
-*   **Stop Loss:** ATR-based trailing stop (usually 2x or 3x ATR from entry).
-*   **Invalidation:** If price closes back inside the consolidation range (False Breakout).
+Purpose:
+1. Final intraday action engine using Step99 snapshot and live state.
+2. Write actions/candidates/state under `data/live/step114`.
 
-### Step 7: Rank Allocator
-**Goal:** Portfolio construction.
-*   **Logic:**
-    1.  Filter by Market Regime Multiplier (Step 4).
-    2.  Rank candidates by `pattern_score` (Step 3).
-    3.  Allocate equity based on account size and risk-per-trade (e.g., 1% risk).
-    4.  Apply `max_open_positions` constraint.
+## 4) Active Storage Layout (Prod)
 
+### `HoneyDew/data/tape` (active)
+Append-only recorded step artifacts used for reproducibility/research replay.
 
-Step 7: Rank Allocator
-    * Ranking: Final prioritization for manual review and sizing:
-    * Sorted by action_tier (Desc),  then watch_score (Desc), then review_rank (Asc).
+Typical core files (tier-suffixed in current prod run_all):
+1. `step01_candidates_T1.parquet`
+2. `step01_candidates_T2.parquet`
+3. `step01_history_T1.parquet`
+4. `step01_history_T2.parquet`
+5. `step02_T1.parquet`
+6. `step02_T2.parquet`
+7. `step03_T1.parquet`
+8. `step03_T2.parquet`
+9. `step04.parquet`
+10. `step05_T1.parquet`
+11. `step05_T2.parquet`
+12. `step05_v6_T1.parquet`
+13. `step05_v6_T2.parquet`
+14. Optional when `RUN_STEP5_V6_AUX_OUTPUTS=1`: `step05_v6_blocked_T*.parquet`, `step05_v6_decisions_T*.parquet`
 
+### `HoneyDew/data/signals` (active)
+1. `step5_universe_history.parquet`
+2. `step5b_enriched_history.parquet`
+3. `step5b_enriched_recent30d.parquet`
+4. `step97_intraday_tickers.parquet`
+5. `step97_intraday_tickers.txt`
 
+Deprecated/stale areas:
+1. `HoneyDew/data/v5_gate` is legacy v5 state and not part of active v6 orchestration.
+2. `active_signals_combined.*` is only generated when `RUN_COMBINED_SIGNAL_LEDGER=1`.
 
----
+## 5) Regime Semantics Used Downstream
+Step7 derives `v6_regime8` from Step4 + VIX state:
+1. `PEAK_BULL_VIX_UP`
+2. `PEAK_BULL_VIX_DN`
+3. `BULL_VIX_UP`
+4. `BULL_VIX_DN`
+5. `NEUTRAL_VIX_UP`
+6. `NEUTRAL_VIX_DN`
+7. `BEAR_VIX_UP`
+8. `BEAR_VIX_DN`
 
-## Summary of Key Decision Metrics (The "Cheat Sheet")
+This 8-state label is used for reporting and policy logic, while `market_regime` and `risk_mult` remain the primary execution inputs.
 
-| Metric | Source | Good Value (Long) | Meaning |
-| :--- | :--- | :--- | :--- |
-| **ATS Z-Score** | Step 1 | `> 2.0` | Heavy dark pool buying detected. |
-| **Adv USD** | Step 2 | `> $2M` | Stock is liquid enough to trade. |
-| **ATR %** | Step 2 | `1.5% - 6%` | Stock moves enough to profit, not too crazy. |
-| **Compression** | Step 3 | `> 50` | Price coil is very tight (energy stored). |
-| **Vol Persistence** | Step 3 | `> 0.60` | Constant accumulation volume (no gaps). |
-| **AVWAP Dist** | Step 3 | `-1% to +2%` | Price is holding the institutional average price. |
-| **Market Score** | Step 4 | `> 70` | General market (SPY) is in an uptrend. |
-| **Vol Expansion** | Step 5 | `True` | Breakout is supported by volume. |
-| **Call Wall** | Step 98 | `> Current Price` | Dealers not yet suppressing price (room to move). |
-| **Net GEX** | Step 98 | `> 0` | Low volatility, "grind up" environment. |
+## 6) What Is Not Part of Prod Logic
+1. Markov/HMM regime switching models are not currently in production Step4.
+2. v5 cooldown/block tapes are not consumed by v6 runtime.
+3. Step6 is optional and disabled by default in the nightly prod path.
+
+## 7) Audit Checklist for Parity
+For any production refactor, parity must hold on:
+1. Same Step5 v6 signal keys
+2. Same `v6_system_id` assignment
+3. Same `v6_priority` source and value (given same dynamic JSON)
+4. Same Step7 readiness outcomes (unless a gate is explicitly toggled)
+5. Same order rows and risk budgets within float tolerance

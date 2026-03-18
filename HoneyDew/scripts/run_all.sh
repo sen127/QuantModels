@@ -1017,40 +1017,36 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
   echo "[run_all] Starting Sniper Run @ $RUN_HHMM..."
   STEP5B_SNIPER_INPUT="$STEP5B_HISTORY_PATH"
   [ -f "$STEP5B_ACTIVE_PATH" ] && STEP5B_SNIPER_INPUT="$STEP5B_ACTIVE_PATH"
-  STEP97_DAY_TICKERS="$ROOT_DIR/data/signals/step97_intraday_tickers_${RUN_DATE}.parquet"
+  STEP97_TICKERS_FILE="${STEP97_TICKERS_FILE:-$ROOT_DIR/data/signals/step97_intraday_tickers.parquet}"
   STEP97_TI_TABLE="${STEP97_TI_TABLE:-av_technical_indicators_daily}"
 
-  # Build/freeze intraday ticker list once per day (rolling + optional TI filter).
-  if [ ! -f "$STEP97_DAY_TICKERS" ]; then
-    echo "[run_all] Building daily intraday ticker list: $STEP97_DAY_TICKERS"
-    BUILD_TICKERS_CMD=(
-      "$PY" "$ROOT_DIR/scripts/step97_hd_download_options.py"
-      --source alphavantage
-      --build-rolling
-      --build-rolling-only
-      --rolling-bdays 10
-      --top-n 200
-      --step5b-history "$STEP5B_SNIPER_INPUT"
-      --rolling-out "$STEP97_DAY_TICKERS"
-      --date "$RUN_DATE"
-    )
-    if [ "${STEP97_USE_TI_FILTER}" = "1" ]; then
-      BUILD_TICKERS_CMD+=(--use-ti-filter --ti-table "$STEP97_TI_TABLE")
-    else
-      echo "[run_all] Step97 TI filter disabled; using plain rolling 10d ticker list."
-    fi
-    "${BUILD_TICKERS_CMD[@]}" || fail_run "Failed to build daily intraday ticker list ($STEP97_DAY_TICKERS)"
+  # Build rolling intraday ticker list on each run and overwrite a single stable artifact.
+  echo "[run_all] Building intraday ticker list: $STEP97_TICKERS_FILE"
+  BUILD_TICKERS_CMD=(
+    "$PY" "$ROOT_DIR/scripts/step97_hd_download_options.py"
+    --source alphavantage
+    --build-rolling
+    --build-rolling-only
+    --rolling-bdays 10
+    --top-n 200
+    --step5b-history "$STEP5B_SNIPER_INPUT"
+    --rolling-out "$STEP97_TICKERS_FILE"
+    --date "$RUN_DATE"
+  )
+  if [ "${STEP97_USE_TI_FILTER}" = "1" ]; then
+    BUILD_TICKERS_CMD+=(--use-ti-filter --ti-table "$STEP97_TI_TABLE")
   else
-    echo "[run_all] Reusing frozen intraday ticker list: $STEP97_DAY_TICKERS"
+    echo "[run_all] Step97 TI filter disabled; using plain rolling 10d ticker list."
   fi
-  require_file "$STEP97_DAY_TICKERS" "step97_intraday_tickers_daily"
+  "${BUILD_TICKERS_CMD[@]}" || fail_run "Failed to build intraday ticker list ($STEP97_TICKERS_FILE)"
+  require_file "$STEP97_TICKERS_FILE" "step97_intraday_tickers"
 
   if [ "${SNIPER_ORCH_MODE:-legacy}" = "unified" ]; then
     UNIFIED_CMD=(
       "$PY" "$ROOT_DIR/scripts/sniper_unified_runner.py"
       --date "$RUN_DATE"
       --top-n 200
-      --tickers-file "$STEP97_DAY_TICKERS"
+      --tickers-file "$STEP97_TICKERS_FILE"
       --step5b-history "$STEP5B_SNIPER_INPUT"
       --intraday-provider "$NON_DAILY_SOURCE"
       --intraday-source "${STEP99_INTRADAY_SOURCE:-db}"
@@ -1087,7 +1083,7 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
     STEP97_CMD=(
       "$PY" "$ROOT_DIR/scripts/step97_hd_download_options.py"
       --source alphavantage --top-n 200
-      --tickers-file "$STEP97_DAY_TICKERS"
+      --tickers-file "$STEP97_TICKERS_FILE"
       --max-inflight "${STEP97_MAX_INFLIGHT:-4}"
       --max-attempts "${STEP97_MAX_ATTEMPTS:-3}"
       --backoff-base-seconds "${STEP97_BACKOFF_BASE_SECONDS:-1.0}"
@@ -1102,7 +1098,7 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
     fi
     "${STEP97_CMD[@]}"
 
-    STEP97_ROLLING="$STEP97_DAY_TICKERS"
+    STEP97_ROLLING="$STEP97_TICKERS_FILE"
     require_file "$STEP97_ROLLING" "step97_rolling_tickers"
 
     SNAP_HHMM="$(resolve_step97_hhmm_from_db "$RUN_DATE" "$RUN_HHMM")"

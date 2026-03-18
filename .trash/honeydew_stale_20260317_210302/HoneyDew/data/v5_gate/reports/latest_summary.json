@@ -1,0 +1,32 @@
+[
+  {
+    "run_id":"v5_20260304T112506Z_f02cd61a",
+    "run_ts":"2026-03-04T11:25:06Z",
+    "input":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/HoneyDew\/data\/outputs\/step5_entry_step3_ranked_step2_tradable_step1_candidates_2026-01-26_T2.csv",
+    "asof_date":"2026-03-04",
+    "candidate_mode":"direction",
+    "cooldown_days":30,
+    "perf_threshold":0.07,
+    "block_days":180,
+    "eval_bdays":4,
+    "candidates_total":217,
+    "allowed_total":0,
+    "allowed_long":0,
+    "allowed_short":0,
+    "blocked_total":217,
+    "blocked_cooldown":69,
+    "blocked_180d":148,
+    "state_rows":2839,
+    "state_pending":134,
+    "state_cooldown_active":794,
+    "state_block_active":2516,
+    "evals_settled_this_run":0,
+    "outputs":{
+      "combined":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/HoneyDew\/data\/outputs\/step5_entry_step3_ranked_step2_tradable_step1_candidates_2026-01-26_T2_v5.csv",
+      "long":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/HoneyDew\/data\/outputs\/step5_entry_step3_ranked_step2_tradable_step1_candidates_2026-01-26_T2_v5_long.csv",
+      "short":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/HoneyDew\/data\/outputs\/step5_entry_step3_ranked_step2_tradable_step1_candidates_2026-01-26_T2_v5_short.csv",
+      "blocked":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/HoneyDew\/data\/outputs\/step5_entry_step3_ranked_step2_tradable_step1_candidates_2026-01-26_T2_v5_blocked.csv",
+      "state":"\/Users\/bhimmishra\/code_with_bhim\/QuantModels\/HoneyDew\/data\/v5_gate\/state\/v5_dual_track_state.parquet"
+    }
+  }
+]
