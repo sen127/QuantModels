@@ -1,6 +1,6 @@
 {
   "version": "v6_dynamic_priority_v1",
-  "asof_date": "2026-03-18",
+  "asof_date": "2026-03-19",
   "update_week": "2026-W12",
   "frequency": "always",
   "inputs": {
@@ -11,8 +11,8 @@
     "k": 30.0,
     "max_rank_shift": 2,
     "min_n_eff": 8.0,
-    "rows_seen": 129,
-    "rows_used": 49
+    "rows_seen": 130,
+    "rows_used": 50
   },
   "priority_overrides": {
     "BL1": 10,
@@ -75,11 +75,11 @@
       "new_priority": 10,
       "static_rank": 1,
       "new_rank": 1,
-      "n": 48,
-      "n_eff": 47.91578551832389,
-      "mu_ew": -0.0038173208950007006,
-      "sigma_ew": 0.004090062018186239,
-      "score_dyn_raw": -0.7317271775356095,
+      "n": 49,
+      "n_eff": 48.903685542055555,
+      "mu_ew": -0.003798589447138358,
+      "sigma_ew": 0.004045307094370108,
+      "score_dyn_raw": -0.7390701590193446,
       "score_final": 1.2742922563984218,
       "priority_moved": 0
     },
