@@ -894,6 +894,44 @@ def _coerce_date(s: pd.Series) -> pd.Series:
     return pd.to_datetime(s, errors="coerce").dt.date
 
 
+def _load_live_overlay_tickers() -> List[str]:
+    """Return tickers that must stay inside the live Sniper monitoring surface.
+
+    This keeps current Step114 actives, live actions, and watch/confirmed names
+    from aging out of the Step97->99 refresh loop when they fall outside the
+    rolling Step5B lookback window.
+    """
+    live_root = ROOT / "data" / "live" / "step114"
+    sources = [
+        (live_root / "state" / "active_positions.csv", None),
+        (live_root / "signals" / "latest_actions.csv", None),
+        (live_root / "signals" / "latest_candidates.csv", {"WATCH", "CONFIRMED"}),
+    ]
+    tickers: List[str] = []
+    for path, allowed_states in sources:
+        if not path.exists():
+            continue
+        try:
+            df = pd.read_csv(path)
+        except Exception:
+            continue
+        if df.empty or "ticker" not in df.columns:
+            continue
+        if allowed_states is not None and "signal_state" in df.columns:
+            state = df["signal_state"].astype(str).str.upper().str.strip()
+            df = df[state.isin(set(allowed_states))]
+        vals = (
+            df["ticker"]
+            .dropna()
+            .astype(str)
+            .str.strip()
+            .str.upper()
+            .tolist()
+        )
+        tickers.extend([t for t in vals if t])
+    return sorted(list(dict.fromkeys(tickers)))
+
+
 def build_rolling_tickers(
     step5b_path: Path,
     out_path: Path,
@@ -906,6 +944,7 @@ def build_rolling_tickers(
     asof_date: Optional[str] = None,
     use_ti_filter: bool = False,
     ti_table: str = "av_technical_indicators_daily",
+    include_live_overlay: bool = True,
 ) -> List[str]:
     """Build rolling ticker list from Step 5B history.
 
@@ -1061,6 +1100,19 @@ def build_rolling_tickers(
         .tolist()
     )
     tickers = sorted(list(dict.fromkeys(tickers)))
+
+    if include_live_overlay:
+        overlay = _load_live_overlay_tickers()
+        if overlay:
+            base = list(tickers)
+            tickers = list(dict.fromkeys(base + overlay))
+            extras = sorted(set(tickers) - set(base))
+            if extras:
+                print(
+                    f"[step97] Added {len(extras)} live overlay tickers from Step114 state/actions/candidates: "
+                    + ",".join(extras[:20])
+                    + ("..." if len(extras) > 20 else "")
+                )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_parquet(pd.DataFrame({"ticker": tickers}), out_path, index=False)
@@ -1538,6 +1590,13 @@ def main() -> int:
     )
     p.add_argument("--rolling-bdays", type=int, default=10, help="Lookback business days for rolling tickers")
     p.add_argument(
+        "--no-live-overlay",
+        dest="include_live_overlay",
+        action="store_false",
+        default=True,
+        help="Do not force current Step114 active/actions/watch names into the Step97 rolling universe.",
+    )
+    p.add_argument(
         "--use-ti-filter",
         action="store_true",
         default=False,
@@ -1715,6 +1774,7 @@ def main() -> int:
             asof_date=asof,
             use_ti_filter=bool(self_args.use_ti_filter),
             ti_table=str(self_args.ti_table),
+            include_live_overlay=bool(self_args.include_live_overlay),
         )
         if not tickers:
             print("[step97] No tickers after rolling filter.", file=sys.stderr)

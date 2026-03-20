@@ -35,6 +35,10 @@ import html
 
 NEWS_LOOKBACK_HOURS = 72
 EXITS_LOOKBACK_HOURS = 72
+try:
+    REPORT_TAPE_MARK_MAX_AGE_HOURS = float(str(os.getenv("REPORT_TAPE_MARK_MAX_AGE_HOURS", "72")).strip() or "72")
+except Exception:
+    REPORT_TAPE_MARK_MAX_AGE_HOURS = 72.0
 
 # Locked 5D system stats from V6 validation runs (for report context only).
 V6_SYSTEM_STATS_5D = {
@@ -181,7 +185,9 @@ def _core_v6_stats(metrics):
     stop = _pick("v6_stop_loss_pct", "stop")
     return sid or "N/A", ver, conv, wr, avg, max_win, max_loss, stop
 
-def _default_news_sig():
+def _default_news_sig(kind="NO_COVERAGE"):
+    if str(kind or "").upper() == "NO_FEED":
+        return "NEWS_FEED_UNAVAILABLE | step4_news_sentiment file missing"
     return f"NO_COVERAGE n/a | 0 articles ({NEWS_LOOKBACK_HOURS}h) | Latest: none"
 
 def _format_news_sig(score, count, headline):
@@ -251,11 +257,17 @@ def is_market_hours():
     return 930 <= curr <= 1600
 
 def call_gemini(prompt):
+    backend = str(os.getenv("REPORT_AI_BACKEND", "gemini")).strip().lower()
+    if backend in {"off", "none", "disabled"}:
+        return "unavailable"
+    if backend and backend != "gemini":
+        return "unavailable"
     try:
         cmd = ["gemini", "--prompt", prompt, "--raw-output", "--output-format", "text"]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=8.0)
         return result.stdout.strip()
-    except: return "unavailable"
+    except Exception:
+        return "unavailable"
 
 def _latest_existing_file(patterns):
     files = []
@@ -456,10 +468,69 @@ def _load_step114_tape_metrics(target_keys):
                     "target": _num_nan(r.get("target_zone", math.nan)),
                     "state": str(r.get("signal_state", "")).upper(),
                     "reason": str(r.get("candidate_reason", "")).strip(),
+                    "asof_ts": ts.isoformat() if pd.notna(ts) else "",
                 }
     except Exception:
         return out
     return out
+
+
+def _parse_ts_utc(value):
+    try:
+        ts = pd.to_datetime(value, errors="coerce", utc=True)
+        if pd.isna(ts):
+            return pd.NaT
+        return ts.tz_localize(None)
+    except Exception:
+        return pd.NaT
+
+
+def _ts_age_hours(value, now_utc=None):
+    ts = _parse_ts_utc(value)
+    if pd.isna(ts):
+        return math.nan
+    now = now_utc if now_utc is not None else pd.Timestamp.utcnow().tz_localize(None)
+    try:
+        return float((now - ts).total_seconds() / 3600.0)
+    except Exception:
+        return math.nan
+
+
+def _resolve_recheck_reason(recheck, signal_state, reason):
+    rc = str(recheck or "").upper().strip()
+    st = str(signal_state or "").upper().strip()
+    rs = _clean_reason_text(reason, fallback="aligned")
+    if rc == "FAIL" and rs.lower() == "aligned":
+        if st in {"WATCH", "WATCHLIST"}:
+            return "Watchlist (not confirmed)"
+        if st and st != "CONFIRMED":
+            return f"{st.title()} (not confirmed)"
+        return "Not confirmed"
+    if rc == "PASS" and rs.lower() in {"nan", "none", "n/a", "na", ""}:
+        return "Aligned"
+    return rs
+
+
+def _resolve_market_price(entry_px, spot_px, last_px, tape_px, tape_ts, now_utc=None, last_ts=""):
+    if spot_px > 0:
+        return float(spot_px), ""
+    if last_px > 0:
+        age_h = _ts_age_hours(last_ts, now_utc=now_utc)
+        if pd.notna(age_h) and age_h > float(REPORT_TAPE_MARK_MAX_AGE_HOURS):
+            # stale last mark; try fresher sources below
+            pass
+        else:
+            return float(last_px), ""
+    if tape_px > 0:
+        age_h = _ts_age_hours(tape_ts, now_utc=now_utc)
+        if pd.notna(age_h) and age_h > float(REPORT_TAPE_MARK_MAX_AGE_HOURS):
+            if entry_px > 0:
+                return float(entry_px), f"PriceFallback stale tape mark ({age_h:.1f}h)"
+            return float(tape_px), f"PriceWarning stale tape mark ({age_h:.1f}h)"
+        return float(tape_px), ""
+    if entry_px > 0:
+        return float(entry_px), "PriceFallback no live mark"
+    return math.nan, "PriceUnavailable"
 
 def _calc_live_pnl_pct(side, entry, market, fallback_redd):
     e = _num_nan(entry)
@@ -552,7 +623,7 @@ def get_report_data():
         "regime": "N/A", "regime_score": 50, "regime_narrative": "", 
         "active": [], "candidates": [], "recent_exits": [], 
         "core_long": [], "core_short": [], "audit": [], 
-        "news_sig": {}, "watchlist": []
+        "news_sig": {}, "news_default": _default_news_sig(), "watchlist": []
     }
     
     # 1. Regime
@@ -595,7 +666,12 @@ def get_report_data():
                     avg_score = sum(scores) / len(scores)
                     data["news_sig"][t] = _format_news_sig(avg_score, len(in_window), in_window[0]["title"])
             print(f"REPORT_NEWS_FILE={news_file} mtime={_fmt_file_mtime(news_file)} rows={len(df)} tickers={len(data['news_sig'])}")
-        except: pass
+        except Exception:
+            data["news_default"] = _default_news_sig("NO_FEED")
+            print("REPORT_NEWS_READ_FAILED; using NEWS_FEED_UNAVAILABLE default")
+    else:
+        data["news_default"] = _default_news_sig("NO_FEED")
+        print("REPORT_NEWS_FILE_MISSING; using NEWS_FEED_UNAVAILABLE default")
 
     # 3. HoneyDew Metrics Lookup
     metrics_map = {}
@@ -609,7 +685,8 @@ def get_report_data():
                     "gex": r.get('gex_component', 0), "flow": r.get('flow_component', 0), 
                     "grav": r.get('gravity_component', 0), "clear": r.get('clearance_component', 0),
                     "price": r.get('mark_price', 0), "stop": r.get('stop_zone', 0), "target": r.get('target_zone', 0),
-                    "state": r.get('signal_state', 'N/A'), "reason": r.get('candidate_reason', 'aligned')
+                    "state": r.get('signal_state', 'N/A'), "reason": r.get('candidate_reason', 'aligned'),
+                    "asof_ts": r.get("asof_ts", ""),
                 }
         except: pass
 
@@ -637,6 +714,7 @@ def get_report_data():
                 if "status" in adf.columns:
                     adf = adf[adf["status"].astype(str).str.upper().eq("OPEN")]
                 step99_spot = _load_step99_spot_map()
+                now_utc = pd.Timestamp.utcnow().tz_localize(None)
                 step114_rows = adf[adf.get("source_engine", "").astype(str).str.lower().eq("step114")]
                 target_keys = set(
                     (
@@ -666,7 +744,7 @@ def get_report_data():
                     if src == "step114":
                         m = dict(metrics_map.get((t, s), {}))
                         tm = tape_metrics.get((t, s), {})
-                        for k in ("gex", "flow", "grav", "clear", "price", "stop", "target", "state", "reason"):
+                        for k in ("gex", "flow", "grav", "clear", "price", "stop", "target", "state", "reason", "asof_ts"):
                             if k not in m or pd.isna(pd.to_numeric(m.get(k), errors="coerce")):
                                 if k in tm:
                                     m[k] = tm.get(k)
@@ -674,21 +752,52 @@ def get_report_data():
                                 m[k] = tm.get(k)
                         spot_px = _num_nan(step99_spot.get(t, math.nan))
                         tape_px = _num_nan(m.get("price", math.nan))
-                        p = spot_px if spot_px > 0 else (tape_px if tape_px > 0 else entry_v)
+                        p, px_note = _resolve_market_price(
+                            entry_px=entry_v,
+                            spot_px=spot_px,
+                            last_px=math.nan,
+                            tape_px=tape_px,
+                            tape_ts=m.get("asof_ts", ""),
+                            now_utc=now_utc,
+                            last_ts=r.get("last_update_ts", r.get("asof_ts", "")),
+                        )
+                        # Do not present Step114 rows as live actives when the report
+                        # cannot source a fresh market mark and would fall back to
+                        # entry price or stale tape context.
+                        if px_note:
+                            continue
                         stop_v = _num0(r.get("stop_loss", m.get("stop")))
                         target_v = _num0(r.get("target_exit", m.get("target")))
-                        recheck = "PASS" if m.get("state") == "CONFIRMED" else "FAIL"
-                        reason = m.get("reason", "aligned")
+                        state_now = str(m.get("state", "")).upper().strip()
+                        recheck = "PASS" if state_now == "CONFIRMED" else "FAIL"
+                        reason = _resolve_recheck_reason(recheck, state_now, m.get("reason", "aligned"))
                         source_label = "HoneyDew Sniper"
                     else:
                         spot_px = _num_nan(step99_spot.get(t, math.nan))
                         ledger_px = _num_nan(r.get("market", r.get("last_price", entry_v)))
-                        p = spot_px if spot_px > 0 else (ledger_px if ledger_px > 0 else entry_v)
+                        p, px_note = _resolve_market_price(
+                            entry_px=entry_v,
+                            spot_px=spot_px,
+                            last_px=ledger_px,
+                            tape_px=math.nan,
+                            tape_ts="",
+                            now_utc=now_utc,
+                            last_ts=r.get("last_update_ts", r.get("asof_ts", "")),
+                        )
                         stop_v = _num0(r.get("stop_loss", r.get("stop", 0)))
                         target_v = _num0(r.get("target_exit", r.get("target", 0)))
                         fail_cnt = int(_num0(r.get("recheck_fail_count", 0)))
                         recheck = "PASS" if fail_cnt == 0 else "FAIL"
-                        reason = _clean_reason_text(r.get("readiness_fail_reason", ""), fallback=_clean_reason_text(r.get("reason", ""), fallback="aligned"))
+                        reason = _resolve_recheck_reason(
+                            recheck,
+                            "",
+                            _clean_reason_text(
+                                r.get("readiness_fail_reason", ""),
+                                fallback=_clean_reason_text(r.get("reason", ""), fallback="aligned"),
+                            ),
+                        )
+                        if px_note:
+                            reason = f"{reason}; {px_note}"
                         m["rr_model"] = _calc_rr(s, entry_v, stop_v, target_v)
                         m["signal_class"] = str(r.get("signal_class", "")).upper().strip()
                         m["book"] = str(r.get("book", "")).upper().strip()
@@ -721,7 +830,7 @@ def get_report_data():
                         "recheck": recheck,
                         "reason": reason,
                         "metrics": m,
-                        "news_sig": data["news_sig"].get(t, _default_news_sig()),
+                        "news_sig": data["news_sig"].get(t, data.get("news_default", _default_news_sig())),
                         "source": source_label,
                         "entry_ts": str(r.get("entry_ts", "")).strip(),
                         "exit_ts": "",
@@ -746,13 +855,14 @@ def get_report_data():
                 )
                 tape_metrics = _load_step114_tape_metrics(target_keys)
                 step99_spot = _load_step99_spot_map()
+                now_utc = pd.Timestamp.utcnow().tz_localize(None)
 
                 for _, r in df.iterrows():
                     t = str(r.get('ticker', '')).upper().strip()
                     s = str(r.get('side', '')).upper().strip()
                     m = dict(metrics_map.get((t, s), {}))
                     tm = tape_metrics.get((t, s), {})
-                    for k in ("gex", "flow", "grav", "clear", "price", "stop", "target", "state", "reason"):
+                    for k in ("gex", "flow", "grav", "clear", "price", "stop", "target", "state", "reason", "asof_ts"):
                         if k not in m or pd.isna(pd.to_numeric(m.get(k), errors="coerce")):
                             if k in tm:
                                 m[k] = tm.get(k)
@@ -762,20 +872,36 @@ def get_report_data():
                     spot_px = _num_nan(step99_spot.get(t, math.nan))
                     tape_px = _num_nan(m.get("price", math.nan))
                     last_px = _num_nan(r.get("last_price", math.nan))
-                    p = spot_px if spot_px > 0 else (tape_px if tape_px > 0 else last_px)
+                    entry_v = _num0(r.get('entry_price', 0))
+                    p, px_note = _resolve_market_price(
+                        entry_px=entry_v,
+                        spot_px=spot_px,
+                        last_px=last_px,
+                        tape_px=tape_px,
+                        tape_ts=m.get("asof_ts", ""),
+                        now_utc=now_utc,
+                        last_ts=r.get("last_update_ts", ""),
+                    )
+                    # Do not present Step114 rows as live actives when the report
+                    # cannot source a fresh market mark and would fall back to
+                    # entry price or stale tape context.
+                    if px_note:
+                        continue
 
                     stop_v = _num0(r.get('stop_loss', m.get('stop')))
                     target_v = _num0(r.get('target_exit', m.get('target')))
-                    entry_v = _num0(r.get('entry_price', 0))
                     rr = _calc_rr(s, entry_v, stop_v, target_v)
                     if p < 1.0 or (rr > 0 and rr < 0.75): continue
+                    state_now = str(m.get('state', '')).upper().strip()
+                    recheck = "PASS" if state_now == "CONFIRMED" else "FAIL"
+                    reason = _resolve_recheck_reason(recheck, state_now, m.get('reason', 'aligned'))
                     data["active"].append({
                         "ticker": t, "side": s, "pnl": _calc_live_pnl_pct(s, entry_v, p, r.get('last_redd', 0)), "age": int(_num0(r.get('age_bdays', 0))),
                         "entry": entry_v, "market": p,
                         "stop": stop_v, "target": target_v,
-                        "recheck": "PASS" if m.get('state') == 'CONFIRMED' else "FAIL",
-                        "reason": m.get('reason', 'aligned'), "metrics": m,
-                        "news_sig": data["news_sig"].get(t, _default_news_sig()), "source": "HoneyDew Sniper"
+                        "recheck": recheck,
+                        "reason": reason, "metrics": m,
+                        "news_sig": data["news_sig"].get(t, data.get("news_default", _default_news_sig())), "source": "HoneyDew Sniper"
                     })
             except: pass
 
@@ -795,7 +921,7 @@ def get_report_data():
                     "state": "CONFIRMED", "reason": r.get('candidate_reason', 'aligned'),
                     "metrics": {"gex": r.get('gex_component', 0), "flow": r.get('flow_component', 0),
                                 "grav": r.get('gravity_component', 0), "clear": r.get('clearance_component', 0)},
-                    "news_sig": data["news_sig"].get(t, _default_news_sig()), "source": "HoneyDew Sniper"
+                    "news_sig": data["news_sig"].get(t, data.get("news_default", _default_news_sig())), "source": "HoneyDew Sniper"
                 })
         except: pass
 
@@ -807,19 +933,36 @@ def get_report_data():
                 cdf = pd.read_csv(core_pos_path)
                 print(f"REPORT_CORE_ACTIVE_FILE={core_pos_path} mtime={_fmt_file_mtime(core_pos_path)} rows={len(cdf)}")
                 step99_spot = _load_step99_spot_map()
+                now_utc = pd.Timestamp.utcnow().tz_localize(None)
                 for _, r in cdf.iterrows():
                     t = str(r.get("ticker", "")).upper().strip()
                     s = str(r.get("side", "")).upper().strip()
                     entry_v = _num0(r.get("entry_price", 0))
                     spot_px = _num_nan(step99_spot.get(t, math.nan))
                     ledger_px = _num_nan(r.get("last_price", entry_v))
-                    market_v = spot_px if spot_px > 0 else (ledger_px if ledger_px > 0 else entry_v)
+                    market_v, px_note = _resolve_market_price(
+                        entry_px=entry_v,
+                        spot_px=spot_px,
+                        last_px=ledger_px,
+                        tape_px=math.nan,
+                        tape_ts="",
+                        now_utc=now_utc,
+                        last_ts=r.get("last_update_ts", ""),
+                    )
                     stop_v = _num0(r.get("stop_loss", 0))
                     target_v = _num0(r.get("target_exit", 0))
                     rr = _calc_rr(s, entry_v, stop_v, target_v)
                     if market_v < 1.0 or (rr > 0 and rr < 0.75):
                         continue
                     fail_cnt = int(_num0(r.get("recheck_fail_count", 0)))
+                    recheck = "PASS" if fail_cnt == 0 else "FAIL"
+                    reason = _resolve_recheck_reason(
+                        recheck,
+                        "",
+                        _clean_reason_text(r.get("readiness_fail_reason", ""), fallback="aligned"),
+                    )
+                    if px_note:
+                        reason = f"{reason}; {px_note}"
                     data["active"].append({
                         "ticker": t,
                         "side": s,
@@ -829,8 +972,8 @@ def get_report_data():
                         "market": market_v,
                         "stop": stop_v,
                         "target": target_v,
-                        "recheck": "PASS" if fail_cnt == 0 else "FAIL",
-                        "reason": _clean_reason_text(r.get("readiness_fail_reason", ""), fallback="aligned"),
+                        "recheck": recheck,
+                        "reason": reason,
                         "metrics": {
                             "gex": 0.0,
                             "flow": 0.0,
@@ -852,7 +995,7 @@ def get_report_data():
                             "alloc_risk_budget_dollars": _num0(r.get("alloc_risk_budget_dollars", math.nan)),
                             "position_risk_cap_dollars": _num0(r.get("position_risk_cap_dollars", math.nan)),
                         },
-                        "news_sig": data["news_sig"].get(t, _default_news_sig()),
+                        "news_sig": data["news_sig"].get(t, data.get("news_default", _default_news_sig())),
                         "source": "HoneyDew Core",
                         "entry_ts": str(r.get("entry_ts", "")).strip(),
                         "exit_ts": "",
@@ -1021,6 +1164,22 @@ def get_report_data():
     data["candidates"] = _dedupe_rows(data["candidates"], keys=["source", "ticker", "side"])
     data["watchlist"] = _dedupe_rows(data["watchlist"], keys=["source", "ticker", "side"])
     data["recent_exits"] = _dedupe_rows(data["recent_exits"], keys=["source", "ticker", "side", "reason"])
+
+    # Optional overlap suppression: avoid showing the same ticker/side
+    # in both candidate/active and recent exits in one email cycle.
+    suppress_overlap = str(os.getenv("REPORT_SUPPRESS_EXIT_CANDIDATE_OVERLAP", "1")).strip().lower() in {"1", "true", "yes", "on"}
+    if suppress_overlap and data["recent_exits"]:
+        live_keys = {
+            (str(x.get("ticker", "")).upper().strip(), str(x.get("side", "")).upper().strip())
+            for x in (data["active"] + data["candidates"])
+            if str(x.get("ticker", "")).strip() and str(x.get("side", "")).strip()
+        }
+        if live_keys:
+            data["recent_exits"] = [
+                x for x in data["recent_exits"]
+                if (str(x.get("ticker", "")).upper().strip(), str(x.get("side", "")).upper().strip()) not in live_keys
+            ]
+
     data["recent_exits"] = sorted(
         data["recent_exits"],
         key=lambda x: str(x.get("exit_ts", "")),
@@ -1115,6 +1274,7 @@ def main():
         lines.append(f"{i}. [{x['source']}] {x['ticker']} ({x['side']}): PnL {x['pnl']:+.2f}% ({x['age']}d). Entry:{_fmt_num(x['entry'])}, Market:{_fmt_num(x['market'])}, Stop:{_fmt_num(x['stop'])}, Target:{_fmt_num(x['target'])}, RR:{_fmt_rr(rr)}.")
         earn_note = _earnings_note_for_ticker(x.get("ticker"), earnings_map, max_days=5)
         reason_txt = str(x.get('reason', '')).replace('_', ' ').replace(';', ', ').strip()
+        reason_txt = re.sub(r"\s+", " ", reason_txt).replace(" ,", ",")
         if reason_txt:
             reason_txt = reason_txt[0].upper() + reason_txt[1:]
         warn_txt = str(x.get('warnings', '')).strip().upper()
