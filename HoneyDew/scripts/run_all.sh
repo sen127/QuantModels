@@ -233,6 +233,9 @@ run_step5_v6_gate() {
   if [ -n "$step01_hist" ] && [ -f "$step01_hist" ]; then
     gate_cmd+=(--step01-history "$step01_hist")
   fi
+  if [ -n "${STEP4_LATEST:-}" ] && [ -f "$STEP4_LATEST" ]; then
+    gate_cmd+=(--regime-csv "$STEP4_LATEST")
+  fi
   if [ "$STEP5_V6_NO_SHORT_CONVERT" = "1" ]; then
     gate_cmd+=(--no-short-convert)
   fi

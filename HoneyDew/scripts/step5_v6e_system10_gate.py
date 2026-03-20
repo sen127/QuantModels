@@ -585,6 +585,85 @@ def _load_input(path: Path) -> pd.DataFrame:
     return df
 
 
+def _load_step4_regime_row(path: Optional[Path]) -> Dict[str, Any]:
+    if path is None:
+        return {}
+    try:
+        p = Path(path).expanduser().resolve()
+    except Exception:
+        return {}
+    if (not p.exists()) or p.stat().st_size <= 0:
+        return {}
+    try:
+        df = pd.read_csv(p)
+    except Exception:
+        return {}
+    if df is None or df.empty:
+        return {}
+    row = df.iloc[0]
+
+    regime = str(row.get("regime", "")).upper().strip()
+    is_peak_raw = pd.to_numeric(row.get("is_peak_bull"), errors="coerce")
+    vix_close = pd.to_numeric(row.get("vix_close"), errors="coerce")
+    vix_sma = pd.to_numeric(row.get("vix_sma"), errors="coerce")
+
+    return {
+        "regime": regime if regime else "",
+        "is_peak_bull": int(is_peak_raw) if np.isfinite(is_peak_raw) else None,
+        "vix_close": float(vix_close) if np.isfinite(vix_close) else np.nan,
+        "vix_sma": float(vix_sma) if np.isfinite(vix_sma) else np.nan,
+    }
+
+
+def _attach_step4_regime_fields(df: pd.DataFrame, step4_row: Dict[str, Any]) -> pd.DataFrame:
+    if df.empty or (not step4_row):
+        return df
+    out = df.copy()
+
+    regime = str(step4_row.get("regime", "")).upper().strip()
+    if regime:
+        for col in ["market_regime", "entry_regime"]:
+            if col not in out.columns:
+                out[col] = ""
+            cur = out[col].astype(str).str.upper().str.strip()
+            miss = cur.eq("") | cur.eq("NAN")
+            if miss.any():
+                out.loc[miss, col] = regime
+
+    step4_is_peak = step4_row.get("is_peak_bull", None)
+    if "is_peak_bull" not in out.columns:
+        out["is_peak_bull"] = 0
+    if step4_is_peak is not None:
+        cur_pb = pd.to_numeric(out["is_peak_bull"], errors="coerce")
+        miss_pb = ~np.isfinite(cur_pb)
+        if miss_pb.any():
+            out.loc[miss_pb, "is_peak_bull"] = int(step4_is_peak)
+    out["is_peak_bull"] = pd.to_numeric(out["is_peak_bull"], errors="coerce").fillna(0).astype(int)
+
+    for col, key in [("v6_vix_close", "vix_close"), ("v6_vix_sma", "vix_sma")]:
+        if col not in out.columns:
+            out[col] = np.nan
+        cur = pd.to_numeric(out[col], errors="coerce")
+        val = pd.to_numeric(step4_row.get(key), errors="coerce")
+        if np.isfinite(val):
+            miss = ~np.isfinite(cur)
+            if miss.any():
+                out.loc[miss, col] = float(val)
+        out[col] = pd.to_numeric(out[col], errors="coerce")
+
+    vix_state = np.where(
+        np.isfinite(out["v6_vix_close"]) & np.isfinite(out["v6_vix_sma"]),
+        np.where(out["v6_vix_close"] >= out["v6_vix_sma"], "VIX_UP", "VIX_DN"),
+        "VIX_NA",
+    )
+    regime_base = out["market_regime"].astype(str).str.upper().str.strip()
+    regime_base = np.where((regime_base == "BULL") & (out["is_peak_bull"] == 1), "PEAK_BULL", regime_base)
+    regime_base = np.where(pd.Series(regime_base, index=out.index).str.len() > 0, regime_base, "UNKNOWN")
+    out["v6_vix_state"] = pd.Series(vix_state, index=out.index, dtype="object")
+    out["v6_regime8"] = pd.Series(regime_base, index=out.index, dtype="object") + "_" + out["v6_vix_state"]
+    return out
+
+
 def _load_step1_like(path: Optional[Path]) -> pd.DataFrame:
     empty = pd.DataFrame(columns=["ticker", "week", "z_score", "percentile", "ats_weekly_shares"])
     if path is None or (not path.exists()):
@@ -1591,6 +1670,12 @@ def parse_args() -> argparse.Namespace:
         help="Optional Step01 history parquet or csv for ATS features (default: HoneyDew/data/tape/step01_history.parquet).",
     )
     ap.add_argument(
+        "--regime-csv",
+        default="",
+        type=str,
+        help="Optional Step4 regime CSV. Used to backfill missing v6_vix_close/v6_vix_sma and regime metadata.",
+    )
+    ap.add_argument(
         "--priority-override-json",
         default="",
         type=str,
@@ -1618,6 +1703,11 @@ def main() -> int:
     if df.empty:
         print("[v6e-gate] Input is empty; nothing to do.")
         return 0
+
+    regime_csv = Path(args.regime_csv).expanduser().resolve() if str(args.regime_csv).strip() else None
+    step4_row = _load_step4_regime_row(regime_csv)
+    if step4_row:
+        df = _attach_step4_regime_fields(df, step4_row)
 
     step1_csv = Path(args.step1_csv).expanduser().resolve() if str(args.step1_csv).strip() else None
     step1_hist = Path(args.step01_history).expanduser().resolve() if str(args.step01_history).strip() else (ROOT_DIR / "HoneyDew/data/tape/step01_history.parquet")

@@ -984,6 +984,8 @@ def main():
                 "--output-combined", str(v6_out),
                 "--step1-csv", str(s1_out),
             ]
+            if step4_csv_for_step5:
+                args_v6 += ["--regime-csv", step4_csv_for_step5]
             if step01_hist_path.exists():
                 args_v6 += ["--step01-history", str(step01_hist_path)]
             if bool(args.v6_no_short_convert):
