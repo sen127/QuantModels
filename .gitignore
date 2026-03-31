@@ -78,6 +78,11 @@ __pycache__/
 HoneyDew/data/
 market_data/processed/
 utilities/cache/
+BareMetal/data/
+DUMMY_data.json
+
+# Runtime-generated priority state (not source-of-truth logic)
+HoneyDew/config/v6_dynamic_priority.json
 
 # Runtime manifests/log snapshots (ephemeral)
 LeapFrog/data/logs/json/run_manifest_*.json
