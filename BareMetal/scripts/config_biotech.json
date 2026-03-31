@@ -1,0 +1,86 @@
+{
+  "financial": {
+    "rf_rate": 0.042,
+    "erp": 0.055,
+    "tax_rate": 0.21,
+    "terminal_growth_mature": 0.03,
+    "terminal_growth_growth": 0.04
+  },
+  "wacc": {
+    "profitable_min": 0.085,
+    "profitable_max": 0.13,
+    "commercial_min": 0.095,
+    "commercial_max": 0.145,
+    "phase3_min": 0.11,
+    "phase3_max": 0.135,
+    "phase2_min": 0.12,
+    "phase2_max": 0.15,
+    "phase1_min": 0.14,
+    "phase1_max": 0.18
+  },
+  "dilution": {
+    "target_runway_months": 18,
+    "financing_discount_healthy": 0.1,
+    "financing_discount_weak": 0.2
+  },
+  "valuation": {
+    "phase3_blend_rnpv_weight": 0.7,
+    "phase3_blend_dcf_weight": 0.3,
+    "monte_carlo_n": 5000,
+    "commercialization_cost_ratio": 0.15,
+    "dcf_target_ebit_margin": 0.22,
+    "dcf_capex_ratio": 0.05,
+    "dcf_nwc_ratio": 0.02,
+    "phase_pos_base": {
+      "EARLY_PHASE1": 0.052,
+      "PHASE1": 0.052,
+      "PHASE2": 0.156,
+      "PHASE3": 0.586,
+      "PHASE4": 0.95,
+      "NA": 0.04
+    },
+    "years_to_approval": {
+      "EARLY_PHASE1": 9.5,
+      "PHASE1": 8.5,
+      "PHASE2": 5.5,
+      "PHASE3": 2.5,
+      "PHASE4": 0.5,
+      "NA": 10.0
+    },
+    "ta_multiplier": {
+      "oncology": 1.08,
+      "rare_disease": 1.05,
+      "immunology": 1.0,
+      "infectious_disease": 0.95,
+      "default": 1.0
+    },
+    "indication_tam": {
+      "oncology": 2500000000,
+      "rare_disease": 300000000,
+      "immunology": 1000000000,
+      "infectious_disease": 1200000000,
+      "default": 500000000
+    },
+    "fallback_penetration": {
+      "oncology": 0.1,
+      "rare_disease": 0.18,
+      "immunology": 0.07,
+      "infectious_disease": 0.06,
+      "default": 0.05
+    },
+    "modality_operating_margin": {
+      "small molecule": 0.42,
+      "monoclonal antibody": 0.38,
+      "cell therapy": 0.28,
+      "gene therapy": 0.3,
+      "mrna": 0.35,
+      "diagnostics": 0.3,
+      "unknown": 0.36
+    }
+  },
+  "filters": {
+    "min_cash_required": 1000000,
+    "min_market_cap": 10000000,
+    "max_beta_for_wacc": 2.2
+  }
+}
