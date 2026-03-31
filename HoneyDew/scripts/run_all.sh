@@ -60,8 +60,8 @@ RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
 RUN_STEP4_INTRADAY="${RUN_STEP4_INTRADAY:-0}"
 RUN_STEP5B="${RUN_STEP5B:-1}"
 RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
-RUN_STEP5_V6_AUX_OUTPUTS="${RUN_STEP5_V6_AUX_OUTPUTS:-0}"   # 0=minimal (combined only), 1=write v6 sidecar files
-RUN_STEP5_SIGNALS_SIDECAR="${RUN_STEP5_SIGNALS_SIDECAR:-0}" # 0=skip step5_signals_* sidecars in prod core
+RUN_STEP5_V6_AUX_OUTPUTS="${RUN_STEP5_V6_AUX_OUTPUTS:-0}"   # deprecated in core run; v6 aux sidecars are disabled
+RUN_STEP5_SIGNALS_SIDECAR="${RUN_STEP5_SIGNALS_SIDECAR:-1}" # 0=skip step5_signals_* sidecars in prod core
 STEP5_V6_NO_SHORT_CONVERT="${STEP5_V6_NO_SHORT_CONVERT:-0}"
 STEP5_V6_SHORT_SUITE="${STEP5_V6_SHORT_SUITE:-v6.3hybrid}"
 RUN_STEP5_V6_DYNAMIC_PRIORITY="${RUN_STEP5_V6_DYNAMIC_PRIORITY:-1}"
@@ -75,7 +75,25 @@ STEP5_V6_PRIORITY_MIN_NEFF="${STEP5_V6_PRIORITY_MIN_NEFF:-8}"
 STEP5_V6_PRIORITY_FREQUENCY="${STEP5_V6_PRIORITY_FREQUENCY:-always}" # always=rolling updates every run; weekly=once per ISO week
 RUN_STEP_TI="${RUN_STEP_TI:-0}"
 RUN_COMBINED_SIGNAL_LEDGER="${RUN_COMBINED_SIGNAL_LEDGER:-0}"
-RUN_CORE_MINIMAL_OUTPUTS="${RUN_CORE_MINIMAL_OUTPUTS:-1}"    # 1=keep only step4 + step5 v6 + step7 orders in core out-dir
+RUN_CORE_OUTPUT_MODE_SET="${RUN_CORE_OUTPUT_MODE+x}"
+RUN_CORE_MINIMAL_OUTPUTS_SET="${RUN_CORE_MINIMAL_OUTPUTS+x}"
+RUN_CORE_OUTPUT_MODE="${RUN_CORE_OUTPUT_MODE:-0}"            # 0=lean nightly outputs (default), 1=full step outputs
+if [ -z "$RUN_CORE_OUTPUT_MODE_SET" ] && [ -n "$RUN_CORE_MINIMAL_OUTPUTS_SET" ]; then
+  # Compatibility alias: allow RUN_CORE_MINIMAL_OUTPUTS to drive new output mode directly (0 lean, 1 full).
+  RUN_CORE_OUTPUT_MODE="${RUN_CORE_MINIMAL_OUTPUTS}"
+fi
+if [ "$RUN_CORE_OUTPUT_MODE" != "0" ] && [ "$RUN_CORE_OUTPUT_MODE" != "1" ]; then
+  echo "[run_all] WARN: invalid RUN_CORE_OUTPUT_MODE=$RUN_CORE_OUTPUT_MODE (expected 0|1); forcing 0 (lean)."
+  RUN_CORE_OUTPUT_MODE=0
+fi
+RUN_CORE_MINIMAL_OUTPUTS=0
+if [ "$RUN_CORE_OUTPUT_MODE" = "0" ]; then
+  RUN_CORE_MINIMAL_OUTPUTS=1
+fi
+if [ "$RUN_STEP5_V6_AUX_OUTPUTS" = "1" ]; then
+  echo "[run_all] INFO: RUN_STEP5_V6_AUX_OUTPUTS=1 is deprecated in core run and ignored (aux outputs disabled)."
+fi
+RUN_STEP5_V6_AUX_OUTPUTS=0
 RUN_EARNINGS_CALENDAR_SYNC="${RUN_EARNINGS_CALENDAR_SYNC:-1}" # 1=pull AV earnings calendar once before Step5
 EARNINGS_CALENDAR_HORIZON="${EARNINGS_CALENDAR_HORIZON:-12month}"
 EARNINGS_STALE_DAYS="${EARNINGS_STALE_DAYS:-14}"
@@ -245,10 +263,8 @@ run_step5_v6_gate() {
   if [ "$RUN_STEP5_V6_DYNAMIC_PRIORITY" = "1" ] && [ -n "${STEP5_V6_PRIORITY_JSON:-}" ]; then
     gate_cmd+=(--priority-override-json "$STEP5_V6_PRIORITY_JSON")
   fi
-  if [ "$RUN_STEP5_V6_AUX_OUTPUTS" != "1" ]; then
-    gate_cmd+=(--no-aux-outputs)
-    gate_cmd+=(--prod-minimal)
-  fi
+  gate_cmd+=(--no-aux-outputs)
+  gate_cmd+=(--prod-minimal)
 
   run_and_log_step "$step_timing_tag" "${gate_cmd[@]}" >&2 || fail_run "Step5 V6 gate failed for $input_csv"
   echo "$output_csv"
@@ -282,12 +298,20 @@ update_v6_dynamic_priorities() {
 prune_core_outputs_minimal() {
   # Keep a compact production-facing set under data/outputs/core:
   # - latest Step4 regime file (intraday uses it)
-  # - latest Step5 V6 signals for T1/T2
+  # - latest Step5 entry + signals + V6 outputs for T1/T2
   # - today's Step7 orders for T1/T2
   # Everything else is transient/intermediate and already persisted to tape.
   local keep=()
   local f=""
   f="$(latest_file "$CORE_OUT_DIR" "step4_market_regime_*.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  f="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  f="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  f="$(latest_file "$CORE_OUT_DIR" "step5_signals_*_T1.csv")"
+  [ -n "$f" ] && keep+=("$f")
+  f="$(latest_file "$CORE_OUT_DIR" "step5_signals_*_T2.csv")"
   [ -n "$f" ] && keep+=("$f")
   f="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T1_v6e.csv")"
   [ -n "$f" ] && keep+=("$f")
@@ -337,13 +361,21 @@ finalize_archive() {
     exit 1
   fi
 
+  # No-op when there are no CSVs in archive snapshot (common on first run / already-parquet state).
+  if [ -z "$(find "$ARCHIVE_DIR" -type f -name "*.csv" -print -quit)" ]; then
+    echo "[run_all] No CSV files found in archive snapshot. Skipping conversion."
+    return 0
+  fi
+
   local attempt=1
   local max_attempts=3
   local rc=0
   while [ "$attempt" -le "$max_attempts" ]; do
     echo "[run_all] Converting CSV to Parquet (attempt ${attempt}/${max_attempts})..."
+    set +e
     "$PY" "$CONVERTER" "$ARCHIVE_DIR" --recursive --delete-csv
     rc=$?
+    set -e
     if [ "$rc" -eq 0 ]; then
       break
     fi
@@ -678,9 +710,9 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     STEP5_T2_LATEST=""
     STEP5_V6_T1=""
     STEP5_V6_T2=""
-    STEP5_SIGNAL_SIDE_ARGS=()
+    STEP5_SIGNAL_SIDE_ARG=""
     if [ "$RUN_STEP5_SIGNALS_SIDECAR" != "1" ]; then
-      STEP5_SIGNAL_SIDE_ARGS+=(--no-signals-output)
+      STEP5_SIGNAL_SIDE_ARG="--no-signals-output"
     fi
     STEP5_PIDS=()
     if [ -n "$STEP3_T1" ]; then
@@ -735,7 +767,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --pause-sec 0.0 \
         --workers "${QM_WORKERS_STEP5}" \
         "${SHARED_OHLCV_STEP_ARGS[@]}" \
-        "${STEP5_SIGNAL_SIDE_ARGS[@]}" \
+        ${STEP5_SIGNAL_SIDE_ARG:+$STEP5_SIGNAL_SIDE_ARG} \
         --skip-5b \
         --show-top 50 \
         --verbose &
@@ -793,7 +825,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
         --pause-sec 0.0 \
         --workers "${QM_WORKERS_STEP5}" \
         "${SHARED_OHLCV_STEP_ARGS[@]}" \
-        "${STEP5_SIGNAL_SIDE_ARGS[@]}" \
+        ${STEP5_SIGNAL_SIDE_ARG:+$STEP5_SIGNAL_SIDE_ARG} \
         --skip-5b \
         --show-top 50 \
         --verbose &
@@ -809,20 +841,12 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     if [ -n "$STEP5_T1_LATEST" ] && [ -f "$STEP5_T1_LATEST" ]; then
       STEP5_V6_T1="$(run_step5_v6_gate "$STEP5_T1_LATEST" "$STEP1_T1" "$TAPE_DIR/step01_history.parquet" "${STEP5_T1_LATEST%.csv}_v6e.csv" "core_step05_v6_gate_t1")"
       record_tape "step05_v6_T1" "$STEP5_V6_T1" "$RUN_DATE"
-      if [ "$RUN_STEP5_V6_AUX_OUTPUTS" = "1" ]; then
-        record_tape "step05_v6_blocked_T1" "${STEP5_T1_LATEST%.csv}_v6e_blocked.csv" "$RUN_DATE"
-        record_tape "step05_v6_decisions_T1" "${STEP5_T1_LATEST%.csv}_v6e_decisions.csv" "$RUN_DATE"
-      fi
     fi
     STEP5_T2_LATEST="$(latest_file "$CORE_OUT_DIR" "step5_entry_*_T2.csv")"
     record_tape "step05_T2" "$STEP5_T2_LATEST" "$RUN_DATE"
     if [ -n "$STEP5_T2_LATEST" ] && [ -f "$STEP5_T2_LATEST" ]; then
       STEP5_V6_T2="$(run_step5_v6_gate "$STEP5_T2_LATEST" "$STEP1_T2" "$TAPE_DIR/step01_history.parquet" "${STEP5_T2_LATEST%.csv}_v6e.csv" "core_step05_v6_gate_t2")"
       record_tape "step05_v6_T2" "$STEP5_V6_T2" "$RUN_DATE"
-      if [ "$RUN_STEP5_V6_AUX_OUTPUTS" = "1" ]; then
-        record_tape "step05_v6_blocked_T2" "${STEP5_T2_LATEST%.csv}_v6e_blocked.csv" "$RUN_DATE"
-        record_tape "step05_v6_decisions_T2" "${STEP5_T2_LATEST%.csv}_v6e_decisions.csv" "$RUN_DATE"
-      fi
     fi
 
     # Step 5b: Enrichment (single orchestrator-managed run).
@@ -1018,13 +1042,16 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
   SNIPER_START_TS="$(date +%s)"
   mkdir -p "$SNIPER_OUT_DIR"
   echo "[run_all] Starting Sniper Run @ $RUN_HHMM..."
-  STEP5B_SNIPER_INPUT="$STEP5B_HISTORY_PATH"
-  [ -f "$STEP5B_ACTIVE_PATH" ] && STEP5B_SNIPER_INPUT="$STEP5B_ACTIVE_PATH"
+  STEP97_SIGNAL_INPUT="${STEP97_SIGNAL_INPUT:-$TAPE_DIR/step05_v6.parquet}"
+  if [ ! -f "$STEP97_SIGNAL_INPUT" ]; then
+    STEP97_SIGNAL_INPUT="$STEP5B_HISTORY_PATH"
+    [ -f "$STEP5B_ACTIVE_PATH" ] && STEP97_SIGNAL_INPUT="$STEP5B_ACTIVE_PATH"
+  fi
   STEP97_TICKERS_FILE="${STEP97_TICKERS_FILE:-$ROOT_DIR/data/signals/step97_intraday_tickers.parquet}"
   STEP97_TI_TABLE="${STEP97_TI_TABLE:-av_technical_indicators_daily}"
 
   # Build rolling intraday ticker list on each run and overwrite a single stable artifact.
-  echo "[run_all] Building intraday ticker list: $STEP97_TICKERS_FILE"
+  echo "[run_all] Building intraday ticker list: $STEP97_TICKERS_FILE (source: $STEP97_SIGNAL_INPUT)"
   BUILD_TICKERS_CMD=(
     "$PY" "$ROOT_DIR/scripts/step97_hd_download_options.py"
     --source alphavantage
@@ -1032,7 +1059,7 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
     --build-rolling-only
     --rolling-bdays 10
     --top-n 200
-    --step5b-history "$STEP5B_SNIPER_INPUT"
+    --step5b-history "$STEP97_SIGNAL_INPUT"
     --rolling-out "$STEP97_TICKERS_FILE"
     --date "$RUN_DATE"
   )
@@ -1050,7 +1077,7 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
       --date "$RUN_DATE"
       --top-n 200
       --tickers-file "$STEP97_TICKERS_FILE"
-      --step5b-history "$STEP5B_SNIPER_INPUT"
+      --step5b-history "$STEP97_SIGNAL_INPUT"
       --intraday-provider "$NON_DAILY_SOURCE"
       --intraday-source "${STEP99_INTRADAY_SOURCE:-db}"
       --step97-max-inflight "${STEP97_MAX_INFLIGHT:-4}"
