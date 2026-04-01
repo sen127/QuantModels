@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compatibility shim: route legacy Step7c entrypoint to fast v2 engine.
 
-Heavy archived implementation is in step7c_intraday_engine_full.py.
+Heavy archived implementation is in:
+HoneyDew-Legacy/data/archive/scripts/step7c_intraday_engine_full.py
 """
 
 from __future__ import annotations

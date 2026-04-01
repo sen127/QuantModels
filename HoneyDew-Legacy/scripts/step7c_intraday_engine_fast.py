@@ -232,13 +232,29 @@ def _normalize_intraday(df: pd.DataFrame, ticker: str) -> pd.DataFrame:
         return pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
     d = df.copy()
     d.columns = [str(c).strip().lower() for c in d.columns]
+    # yfinance responses can occasionally surface duplicate columns after reset/flatten.
+    # Keep first occurrence to ensure scalar Series access downstream.
+    d = d.loc[:, ~pd.Index(d.columns).duplicated(keep="first")]
     if "ts" not in d.columns:
         d = d.reset_index().rename(columns={"index": "ts"})
+        d = d.loc[:, ~pd.Index(d.columns).duplicated(keep="first")]
+    if "ts" in d.columns and isinstance(d["ts"], pd.DataFrame):
+        d["ts"] = d["ts"].iloc[:, 0]
     d["ts"] = pd.to_datetime(d["ts"], errors="coerce")
+    # Preserve local market-time semantics:
+    # - If tz-aware (e.g. Yahoo UTC), convert to market tz then drop tz.
+    # - If tz-naive (typical AV), keep as-is.
+    market_tz = str(
+        __import__("os").environ.get("QM_MARKET_TZ", "America/New_York")
+    ).strip() or "America/New_York"
     try:
-        d["ts"] = d["ts"].dt.tz_localize(None)
+        if hasattr(d["ts"].dt, "tz") and d["ts"].dt.tz is not None:
+            d["ts"] = d["ts"].dt.tz_convert(market_tz).dt.tz_localize(None)
     except Exception:
-        pass
+        try:
+            d["ts"] = d["ts"].dt.tz_localize(None)
+        except Exception:
+            pass
     d["ticker"] = str(ticker).upper().strip()
     for c in ["open", "high", "low", "close", "volume"]:
         d[c] = pd.to_numeric(d.get(c), errors="coerce")
@@ -269,11 +285,14 @@ def _fetch_intraday_yahoo(
     yf_interval = "15m" if str(interval).strip().lower().startswith("15") else "5m"
     start_ts = pd.Timestamp(asof_ts) - pd.Timedelta(days=max(7, int(retain_days)))
     end_ts = pd.Timestamp(asof_ts) + pd.Timedelta(days=1)
+    # yfinance is sensitive to ISO timestamps with T/microseconds in some versions.
+    start_arg = start_ts.strftime("%Y-%m-%d")
+    end_arg = end_ts.strftime("%Y-%m-%d")
     try:
         raw = yf.download(
             str(ticker).upper().strip(),
-            start=start_ts.isoformat(),
-            end=end_ts.isoformat(),
+            start=start_arg,
+            end=end_arg,
             interval=yf_interval,
             auto_adjust=False,
             progress=False,
