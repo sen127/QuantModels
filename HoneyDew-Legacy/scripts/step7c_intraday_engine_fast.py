@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import sys
 import time
@@ -63,6 +64,33 @@ def _safe_int(x: Any, default: int = 0) -> int:
 
 def _ensure_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
+
+
+def _bootstrap_env_from_repo_dotenv() -> None:
+    """Load API keys from repo .env if caller shell didn't source it."""
+    if str(os.environ.get("ALPHA_VANTAGE_API_KEY", "")).strip() or str(os.environ.get("ALPHAVANTAGE_API_KEY", "")).strip():
+        return
+    env_path = ROOT_DIR / ".env"
+    if not env_path.exists():
+        return
+    try:
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            line = str(raw).strip()
+            if (not line) or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            key = str(k).strip()
+            if not key:
+                continue
+            val = str(v).strip().strip('"').strip("'")
+            if key not in os.environ or (not str(os.environ.get(key, "")).strip()):
+                os.environ[key] = val
+    except Exception:
+        return
 
 
 def _read_csv(path: Path, columns: List[str]) -> pd.DataFrame:
@@ -244,9 +272,7 @@ def _normalize_intraday(df: pd.DataFrame, ticker: str) -> pd.DataFrame:
     # Preserve local market-time semantics:
     # - If tz-aware (e.g. Yahoo UTC), convert to market tz then drop tz.
     # - If tz-naive (typical AV), keep as-is.
-    market_tz = str(
-        __import__("os").environ.get("QM_MARKET_TZ", "America/New_York")
-    ).strip() or "America/New_York"
+    market_tz = str(os.environ.get("QM_MARKET_TZ", "America/New_York")).strip() or "America/New_York"
     try:
         if hasattr(d["ts"].dt, "tz") and d["ts"].dt.tz is not None:
             d["ts"] = d["ts"].dt.tz_convert(market_tz).dt.tz_localize(None)
@@ -1135,6 +1161,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    _bootstrap_env_from_repo_dotenv()
     parser = _build_parser()
     args = parser.parse_args()
     return run(args)
