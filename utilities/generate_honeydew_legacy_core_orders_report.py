@@ -485,11 +485,11 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], 
                 continue
             for i, (_, r) in enumerate(tdf.iterrows(), 1):
                 qty = _fmt_int(r.get("qty", r.get("shares")))
-                otype = str(r.get("order_type", "")).upper().strip() or "n/a"
                 orank = _fmt_int(r.get("order_rank"), 0)
+                ppct = _portfolio_pct(r.get("entry_price"), qty, portfolio_size_usd)
                 lines.append(f"{i}. {r.get('ticker','')} {r.get('side','')}")
                 lines.append(
-                    f"Qty {qty} | Type {otype} | Entry {_fmt_num(r.get('entry_price'))} | Stop {_fmt_num(r.get('stop_price'))} | Rank {orank}"
+                    f"Qty {qty} | Portfolio% {_fmt_num(ppct)} | Entry {_fmt_num(r.get('entry_price'))} | Stop {_fmt_num(r.get('stop_price'))} | Rank {orank}"
                 )
                 lines.append("")
     else:
@@ -504,6 +504,17 @@ def _badge(side: str) -> str:
     if s == "SHORT":
         return "<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#fdecec;color:#8a1020;font-weight:700;font-size:11px;'>SHORT</span>"
     return f"<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#f2f2f2;color:#333;font-weight:700;font-size:11px;'>{html.escape(s)}</span>"
+
+
+def _portfolio_pct(entry_price: object, qty: object, portfolio_size_usd: float) -> float:
+    try:
+        px = float(pd.to_numeric(entry_price, errors="coerce"))
+        q = float(pd.to_numeric(qty, errors="coerce"))
+        if pd.notna(px) and pd.notna(q) and portfolio_size_usd > 0:
+            return float((px * q) / portfolio_size_usd * 100.0)
+    except Exception:
+        pass
+    return float("nan")
 
 
 def _render_html(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], portfolio_size_usd: float) -> str:
@@ -563,26 +574,25 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], 
                 out.append("<div style='color:#64748b;'>None.</div>")
                 out.append("</div>")
                 continue
-            out.append("<div style='overflow-x:auto;'>")
-            out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;'>")
-            out.append("<thead><tr>")
-            for h in ["Ticker", "Side", "Qty", "Order Type", "Entry Price", "Stop Price", "Order Rank"]:
-                out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 6px;color:#334155;background:#f8fafc;'>{h}</th>")
-            out.append("</tr></thead><tbody>")
+            out.append("<div style='display:grid;grid-template-columns:1fr;gap:8px;'>")
             for _, r in tdf.iterrows():
                 qty = _fmt_int(r.get("qty", r.get("shares")))
-                otype = str(r.get("order_type", "")).upper().strip() or "n/a"
                 orank = _fmt_int(r.get("order_rank"), 0)
-                out.append("<tr>")
-                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('ticker','')))}</td>")
-                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('side','')))}</td>")
-                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{qty}</td>")
-                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{html.escape(otype)}</td>")
-                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('entry_price'))}</td>")
-                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('stop_price'))}</td>")
-                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{orank}</td>")
-                out.append("</tr>")
-            out.append("</tbody></table></div>")
+                ppct = _portfolio_pct(r.get("entry_price"), qty, portfolio_size_usd)
+                out.append("<div style='background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;padding:10px;'>")
+                out.append("<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>")
+                out.append(f"<div style='font-weight:900;font-size:13px;letter-spacing:0.2px;'><b>{html.escape(str(r.get('ticker','')))}</b></div>")
+                out.append(_badge(str(r.get("side", ""))))
+                out.append(f"<div style='margin-left:auto;color:#334155;font-weight:700;'>Rank {orank}</div>")
+                out.append("</div>")
+                out.append(
+                    "<div style='margin-top:6px;color:#0f172a;'>"
+                    f"Qty <b>{qty}</b> | Portfolio <b>{_fmt_num(ppct)}%</b> | "
+                    f"Entry <b>{_fmt_num(r.get('entry_price'))}</b> | Stop <b>{_fmt_num(r.get('stop_price'))}</b>"
+                    "</div>"
+                )
+                out.append("</div>")
+            out.append("</div>")
             out.append("</div>")
         out.append("</div>")
     out.append("</section>")
