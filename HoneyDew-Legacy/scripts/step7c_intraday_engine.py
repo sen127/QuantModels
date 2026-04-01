@@ -19,6 +19,7 @@ import math
 import os
 import re
 import sys
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -143,6 +144,22 @@ def _z_series(series: pd.Series, window: int = 60) -> pd.Series:
     sd = s.rolling(max(10, int(window)), min_periods=10).std(ddof=0)
     z = (s - mu) / sd.replace(0, np.nan)
     return z.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+
+
+def _rolling_lin_slope(series: pd.Series, window: int = 6) -> pd.Series:
+    """Rolling OLS slope using equally spaced x in [0..window-1]."""
+    s = pd.to_numeric(series, errors="coerce")
+    w = max(3, int(window))
+    x = np.arange(w, dtype=float)
+
+    def _slope(y: np.ndarray) -> float:
+        if y is None or len(y) != w:
+            return float("nan")
+        if np.any(~np.isfinite(y)):
+            return float("nan")
+        return float(np.polyfit(x, y, 1)[0])
+
+    return s.rolling(w, min_periods=w).apply(_slope, raw=True)
 
 
 def _side_sign(side: str) -> float:
@@ -353,10 +370,16 @@ def _build_intraday_features(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame()
     d = df.sort_values("ts").copy()
-    d["ret"] = np.log(d["close"] / d["close"].shift(1))
+    for c in ["open", "high", "low", "close", "volume"]:
+        d[c] = pd.to_numeric(d.get(c), errors="coerce")
 
-    # Slopes / acceleration proxies
-    d["price_slope"] = d["close"].pct_change(6)
+    d["ret"] = np.log(d["close"] / d["close"].shift(1).replace(0, np.nan))
+    d["realized_vol"] = d["ret"].rolling(20, min_periods=8).std(ddof=0)
+
+    # Slope as rolling OLS slope (not plain pct_change), then smooth and vol-normalize.
+    d["price_slope_raw"] = _rolling_lin_slope(np.log(d["close"].replace(0, np.nan)), window=6)
+    d["price_slope"] = _ema(d["price_slope_raw"], 3)
+    d["price_slope_voladj"] = d["price_slope"] / d["realized_vol"].replace(0, np.nan)
     d["price_accel"] = d["price_slope"].diff(1)
 
     # RSI process
@@ -378,11 +401,17 @@ def _build_intraday_features(df: pd.DataFrame) -> pd.DataFrame:
     hist = d[d["ts"].dt.date < today].copy()
     if not hist.empty:
         slot_mu = hist.groupby("slot")["volume"].mean()
+        slot_sd = hist.groupby("slot")["volume"].std(ddof=0).replace(0, np.nan)
         d["exp_volume_slot"] = d["slot"].map(slot_mu)
+        d["exp_volume_slot_sd"] = d["slot"].map(slot_sd)
     else:
         d["exp_volume_slot"] = np.nan
-    d["tod_rvol"] = d["volume"] / d["exp_volume_slot"].replace(0, np.nan)
-    d["tod_rvol"] = d["tod_rvol"].fillna(d["volume"] / d["volume"].rolling(20, min_periods=5).mean())
+        d["exp_volume_slot_sd"] = np.nan
+    d["tod_rvol"] = (d["volume"] - d["exp_volume_slot"]) / d["exp_volume_slot_sd"]
+    vol_mu = d["volume"].rolling(20, min_periods=8).mean()
+    vol_sd = d["volume"].rolling(20, min_periods=8).std(ddof=0).replace(0, np.nan)
+    d["tod_rvol"] = d["tod_rvol"].where(d["tod_rvol"].notna(), (d["volume"] - vol_mu) / vol_sd)
+    d["tod_rvol"] = d["tod_rvol"].replace([np.inf, -np.inf], np.nan).fillna(0.0)
     d["tod_rvol_accel"] = d["tod_rvol"].diff(1)
 
     # Acceptance / fragility helpers
@@ -398,16 +427,18 @@ def _build_intraday_features(df: pd.DataFrame) -> pd.DataFrame:
     dir_now = np.sign(d["close"].diff())
     dir_prev = np.sign(d["close"].diff().shift(1))
     d["reversal_freq"] = (dir_now != dir_prev).astype(float).rolling(6, min_periods=3).mean()
+    d["divergence"] = d["price_slope_voladj"] - d["rsi_slope"]
 
     # Build bar-level directional scores for persistence checks
     d["d_comp_series"] = (
-        0.30 * _z_series(d["price_slope"], 50)
+        0.30 * _z_series(d["price_slope_voladj"], 50)
         + 0.15 * _z_series(d["price_accel"], 50)
         + 0.15 * _z_series(d["rsi_slope"], 50)
         + 0.10 * _z_series(d["rsi_accel"], 50)
         + 0.15 * _z_series(d["tod_rvol"], 50)
         + 0.10 * _z_series(d["tod_rvol_accel"], 50)
-        + 0.05 * _z_series(d["vwap_dist_slope"], 50)
+        + 0.10 * _z_series(d["vwap_dist_slope"], 50)
+        - 0.05 * _z_series(d["divergence"], 50)
     )
     d["d_comp_series"] = _ema(d["d_comp_series"], 3)
 
@@ -475,13 +506,14 @@ def _score_ticker(
         }
 
     # 5m scalar components
-    z_px_slope = _z_latest(sgn * f5["price_slope"], 60)
+    z_px_slope = _z_latest(sgn * f5["price_slope_voladj"], 60)
     z_px_accel = _z_latest(sgn * f5["price_accel"], 60)
     z_rsi_slope = _z_latest(sgn * f5["rsi_slope"], 60)
     z_rsi_accel = _z_latest(sgn * f5["rsi_accel"], 60)
     z_rvol = _z_latest(f5["tod_rvol"], 60)
     z_rvol_acc = _z_latest(f5["tod_rvol_accel"], 60)
     z_vwap_slope = _z_latest(sgn * f5["vwap_dist_slope"], 60)
+    z_div = _z_latest(f5["divergence"], 60)
 
     d_score = (
         0.30 * z_px_slope
@@ -490,23 +522,28 @@ def _score_ticker(
         + 0.10 * z_rsi_accel
         + 0.15 * z_rvol
         + 0.10 * z_rvol_acc
-        + 0.05 * z_vwap_slope
+        + 0.10 * z_vwap_slope
+        - 0.05 * z_div
     )
 
     wick = f5["lower_wick_ratio"] if side == "LONG" else f5["upper_wick_ratio"]
+    z_vol_shock = _z_latest(f5["ret"].abs(), 40)
     fragility = (
-        0.35 * _z_latest(wick, 60)
-        + 0.35 * _z_latest(f5["reversal_freq"], 60)
-        - 0.30 * _z_latest(f5["trend_eff"], 60)
+        0.30 * _z_latest(wick, 60)
+        + 0.30 * _z_latest(f5["reversal_freq"], 60)
+        + 0.25 * z_vol_shock
+        - 0.25 * _z_latest(f5["trend_eff"], 60)
     )
 
     close_loc_aligned = (f5["close_loc"] * 2.0 - 1.0) * sgn
     vwap_side = np.where((f5["vwap_dist"] * sgn) > 0, 1.0, 0.0)
     vwap_side_streak = pd.Series(vwap_side, index=f5.index).rolling(6, min_periods=3).sum()
+    z_vwap_dist = _z_latest(sgn * f5["vwap_dist"], 60)
     acceptance = (
-        0.45 * _z_latest(sgn * f5["vwap_dist_slope"], 60)
-        + 0.30 * _z_latest(close_loc_aligned, 60)
-        + 0.25 * _z_latest(vwap_side_streak, 60)
+        0.35 * _z_latest(sgn * f5["vwap_dist_slope"], 60)
+        + 0.25 * _z_latest(close_loc_aligned, 60)
+        + 0.20 * _z_latest(vwap_side_streak, 60)
+        + 0.20 * z_vwap_dist
     )
 
     e5 = 0.50 * d_score + 0.30 * acceptance - 0.20 * fragility
@@ -517,14 +554,14 @@ def _score_ticker(
     if bars15 is not None and not bars15.empty and len(bars15) >= 12:
         f15 = _build_intraday_features(bars15)
         if not f15.empty:
-            z15_px = _z_latest(sgn * f15["price_slope"], 40)
+            z15_px = _z_latest(sgn * f15["price_slope_voladj"], 40)
             z15_acc = _z_latest(sgn * f15["price_accel"], 40)
             z15_rsi = _z_latest(sgn * f15["rsi_slope"], 40)
             z15_vwap = _z_latest(sgn * f15["vwap_dist_slope"], 40)
             e15 = 0.40 * z15_px + 0.20 * z15_acc + 0.20 * z15_rsi + 0.20 * z15_vwap
 
             e15_series = (
-                0.40 * _z_series(sgn * f15["price_slope"], 40)
+                0.40 * _z_series(sgn * f15["price_slope_voladj"], 40)
                 + 0.20 * _z_series(sgn * f15["price_accel"], 40)
                 + 0.20 * _z_series(sgn * f15["rsi_slope"], 40)
                 + 0.20 * _z_series(sgn * f15["vwap_dist_slope"], 40)
@@ -538,8 +575,20 @@ def _score_ticker(
 
     # Persistence checks
     e5_series = pd.to_numeric(f5.get("d_comp_series"), errors="coerce")
-    mode_a = bool(len(e5_series.dropna()) >= 6 and ((sgn * e5_series.tail(6)) > 0).all())
-    mode_b = bool(len(e15_series.dropna()) >= 2 and ((sgn * e15_series.tail(2)) > 0).all() and (sgn * e5) > 0)
+    persist_strength = float((sgn * e5_series.tail(6)).mean()) if len(e5_series.dropna()) >= 6 else float("nan")
+    persist_recent = float((sgn * e5_series.tail(3)).mean()) if len(e5_series.dropna()) >= 3 else float("nan")
+    mode_a = bool(
+        len(e5_series.dropna()) >= 6
+        and np.isfinite(persist_strength)
+        and np.isfinite(persist_recent)
+        and persist_strength > 0.15
+        and persist_recent >= (persist_strength - 0.05)
+    )
+    mode_b = bool(
+        len(e15_series.dropna()) >= 2
+        and ((sgn * e15_series.tail(2)) > 0).all()
+        and (sgn * e5) > 0.05
+    )
     mode_c = bool(abs(e5) >= 1.5 and agreement == 1 and len(e5_series.dropna()) >= 2 and ((sgn * e5_series.tail(2)) > 0).all())
 
     confirm_mode = "mode_a" if mode_a else ("mode_b" if mode_b else ("mode_c" if mode_c else "none"))
@@ -576,6 +625,7 @@ def _score_ticker(
         "reasons": reasons,
         "confidence": float(_score_to_prob(aligned_h)),
         "aligned_score": float(aligned_h),
+        "persist_strength": persist_strength,
     }
 
 
@@ -715,9 +765,10 @@ def _choose_action(score_row: Dict[str, Any], is_active: bool, age_minutes: int)
     frag = _safe_float(score_row.get("fragility"), 0.0)
     agree = int(_safe_int(score_row.get("agreement"), 0))
     conf = int(_safe_int(score_row.get("confirm_pass"), 0))
+    accel = _safe_float(score_row.get("direction_pressure"), 0.0)
 
     if not is_active:
-        if conf == 1 and aligned > 0.30 and frag < 1.00:
+        if conf == 1 and aligned > 0.30 and frag < 1.00 and accel > 0:
             return "ENTER"
         if aligned > 0:
             return "WATCH"
@@ -738,6 +789,7 @@ def _choose_action(score_row: Dict[str, Any], is_active: bool, age_minutes: int)
 # -----------------------------
 
 def run(args: argparse.Namespace) -> int:
+    t0 = time.perf_counter()
     asof_ts = _now_ts(args.asof_ts)
     asof_date = asof_ts.strftime("%Y-%m-%d")
 
@@ -820,6 +872,8 @@ def run(args: argparse.Namespace) -> int:
         workers=max(1, int(args.workers // 2) or 1),
         use_vendor=not bool(args.cache_only),
     )
+    fetch_fail_5m = int(sum(1 for t in universe if bars5_map.get(t, pd.DataFrame()).empty))
+    fetch_fail_15m = int(sum(1 for t in universe if bars15_map.get(t, pd.DataFrame()).empty))
 
     # Build side/context map from orders then active
     context_rows: List[Dict[str, Any]] = []
@@ -1064,6 +1118,16 @@ def run(args: argparse.Namespace) -> int:
 
     tape_df = pd.DataFrame(tape_rows, columns=_TAPE_COLS)
     _append_csv(tape_df, tape_path)
+    action_counts = (
+        tape_df["action"].value_counts(dropna=False).to_dict()
+        if not tape_df.empty and "action" in tape_df.columns
+        else {}
+    )
+    insuff_rows = int(
+        tape_df["reasons"].astype(str).str.contains("insufficient_", na=False).sum()
+        if not tape_df.empty and "reasons" in tape_df.columns
+        else 0
+    )
 
     summary = {
         "asof_ts": asof_ts.isoformat(),
@@ -1078,6 +1142,11 @@ def run(args: argparse.Namespace) -> int:
         "cache_only": bool(args.cache_only),
         "workers": int(args.workers),
         "retain_days": int(args.retain_days),
+        "runtime_seconds": round(float(time.perf_counter() - t0), 3),
+        "fetch_fail_5m": fetch_fail_5m,
+        "fetch_fail_15m": fetch_fail_15m,
+        "insufficient_data_rows": insuff_rows,
+        "action_counts": action_counts,
     }
     _write_json(summary, reports_dir / f"step7c_intraday_summary_{asof_date}.json")
 
