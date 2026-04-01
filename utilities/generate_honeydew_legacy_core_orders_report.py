@@ -318,7 +318,8 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str, *, source_mode: str
         side_map = {"BUY": "LONG", "SELL_SHORT": "SHORT", "SELL": "SHORT"}
         z["side"] = z["side"].astype(str).str.upper().map(side_map).fillna(z["side"].astype(str).str.upper())
         z["qty"] = pd.to_numeric(_col("qty", 0), errors="coerce").fillna(0).astype(int)
-        z["shares"] = pd.to_numeric(_col("shares", 0), errors="coerce")
+        shares_src = _col("shares", float("nan")) if ("shares" in z.columns) else pd.Series([float("nan")] * len(z), index=z.index)
+        z["shares"] = pd.to_numeric(shares_src, errors="coerce")
         z["shares"] = z["shares"].fillna(z["qty"]).astype(int)
         if "order_type" not in z.columns:
             z["order_type"] = ""
