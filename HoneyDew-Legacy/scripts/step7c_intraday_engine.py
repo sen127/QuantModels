@@ -138,6 +138,16 @@ def _z_latest(series: pd.Series, window: int = 60) -> float:
     return float((float(s.iloc[-1]) - mu) / sd)
 
 
+def _last_valid(series: pd.Series, default: float = float("nan")) -> float:
+    s = pd.to_numeric(series, errors="coerce").dropna()
+    if s.empty:
+        return float(default)
+    try:
+        return float(s.iloc[-1])
+    except Exception:
+        return float(default)
+
+
 def _z_series(series: pd.Series, window: int = 60) -> pd.Series:
     s = pd.to_numeric(series, errors="coerce")
     mu = s.rolling(max(10, int(window)), min_periods=10).mean()
@@ -446,7 +456,7 @@ def _build_intraday_features(df: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
-def _state_label(aligned_h: float, fragility: float, acceptance: float) -> str:
+def _state_label(aligned_h: float, fragility: float, acceptance: float, direction_pressure: float) -> str:
     if aligned_h >= 0.90 and fragility <= 0.20 and acceptance >= 0.40:
         return "Aligned continuation"
     if aligned_h >= 0.35 and fragility <= 0.75:
@@ -455,7 +465,7 @@ def _state_label(aligned_h: float, fragility: float, acceptance: float) -> str:
         return "Compression"
     if aligned_h <= -0.85:
         return "Failure reversal"
-    if fragility >= 1.00 and aligned_h > 0:
+    if fragility >= 1.00 and aligned_h > 0 and direction_pressure < 0.15 and acceptance < 0.20:
         return "Exhaustion"
     if aligned_h < 0 and fragility > 0.60:
         return "Redistribution"
@@ -526,7 +536,7 @@ def _score_ticker(
         - 0.05 * z_div
     )
 
-    wick = f5["lower_wick_ratio"] if side == "LONG" else f5["upper_wick_ratio"]
+    wick = f5["upper_wick_ratio"] if side == "LONG" else f5["lower_wick_ratio"]
     z_vol_shock = _z_latest(f5["ret"].abs(), 40)
     fragility = (
         0.30 * _z_latest(wick, 60)
@@ -558,13 +568,27 @@ def _score_ticker(
             z15_acc = _z_latest(sgn * f15["price_accel"], 40)
             z15_rsi = _z_latest(sgn * f15["rsi_slope"], 40)
             z15_vwap = _z_latest(sgn * f15["vwap_dist_slope"], 40)
-            e15 = 0.40 * z15_px + 0.20 * z15_acc + 0.20 * z15_rsi + 0.20 * z15_vwap
+            z15_rvol = _z_latest(f15["tod_rvol"], 40)
+            z15_vwap_dist = _z_latest(sgn * f15["vwap_dist"], 40)
+            z15_eff = _z_latest(f15["trend_eff"], 40)
+            e15 = (
+                0.28 * z15_px
+                + 0.14 * z15_acc
+                + 0.14 * z15_rsi
+                + 0.14 * z15_vwap
+                + 0.12 * z15_rvol
+                + 0.10 * z15_vwap_dist
+                + 0.08 * z15_eff
+            )
 
             e15_series = (
-                0.40 * _z_series(sgn * f15["price_slope_voladj"], 40)
-                + 0.20 * _z_series(sgn * f15["price_accel"], 40)
-                + 0.20 * _z_series(sgn * f15["rsi_slope"], 40)
-                + 0.20 * _z_series(sgn * f15["vwap_dist_slope"], 40)
+                0.28 * _z_series(sgn * f15["price_slope_voladj"], 40)
+                + 0.14 * _z_series(sgn * f15["price_accel"], 40)
+                + 0.14 * _z_series(sgn * f15["rsi_slope"], 40)
+                + 0.14 * _z_series(sgn * f15["vwap_dist_slope"], 40)
+                + 0.12 * _z_series(f15["tod_rvol"], 40)
+                + 0.10 * _z_series(sgn * f15["vwap_dist"], 40)
+                + 0.08 * _z_series(f15["trend_eff"], 40)
             )
 
     if not np.isfinite(e15):
@@ -575,10 +599,27 @@ def _score_ticker(
 
     # Persistence checks
     e5_series = pd.to_numeric(f5.get("d_comp_series"), errors="coerce")
+    f5_valid = f5[["ts", "d_comp_series"]].copy().dropna()
+    f15_valid = pd.DataFrame(columns=["ts", "d_comp_series"])
+    if bars15 is not None and not bars15.empty and len(e15_series) > 0:
+        try:
+            f15_valid = pd.DataFrame({"ts": pd.to_datetime(bars15["ts"], errors="coerce"), "d_comp_series": e15_series})
+            f15_valid = f15_valid.dropna()
+        except Exception:
+            f15_valid = pd.DataFrame(columns=["ts", "d_comp_series"])
     persist_strength = float((sgn * e5_series.tail(6)).mean()) if len(e5_series.dropna()) >= 6 else float("nan")
     persist_recent = float((sgn * e5_series.tail(3)).mean()) if len(e5_series.dropna()) >= 3 else float("nan")
+    span_5m_ok = False
+    if len(f5_valid) >= 6:
+        span_5m = pd.Timestamp(f5_valid["ts"].iloc[-1]) - pd.Timestamp(f5_valid["ts"].iloc[-6])
+        span_5m_ok = bool(span_5m >= pd.Timedelta(minutes=25))
+    span_15m_ok = False
+    if len(f15_valid) >= 2:
+        span_15m = pd.Timestamp(f15_valid["ts"].iloc[-1]) - pd.Timestamp(f15_valid["ts"].iloc[-2])
+        span_15m_ok = bool(span_15m >= pd.Timedelta(minutes=10))
     mode_a = bool(
         len(e5_series.dropna()) >= 6
+        and span_5m_ok
         and np.isfinite(persist_strength)
         and np.isfinite(persist_recent)
         and persist_strength > 0.15
@@ -586,6 +627,7 @@ def _score_ticker(
     )
     mode_b = bool(
         len(e15_series.dropna()) >= 2
+        and span_15m_ok
         and ((sgn * e15_series.tail(2)) > 0).all()
         and (sgn * e5) > 0.05
     )
@@ -595,7 +637,12 @@ def _score_ticker(
     confirm_pass = int(mode_a or mode_b or mode_c)
 
     aligned_h = float(sgn * h)
-    state_label = _state_label(aligned_h=aligned_h, fragility=float(fragility), acceptance=float(acceptance))
+    state_label = _state_label(
+        aligned_h=aligned_h,
+        fragility=float(fragility),
+        acceptance=float(acceptance),
+        direction_pressure=float(d_score),
+    )
 
     contrib = {
         "price_slope": 0.30 * z_px_slope,
@@ -626,6 +673,10 @@ def _score_ticker(
         "confidence": float(_score_to_prob(aligned_h)),
         "aligned_score": float(aligned_h),
         "persist_strength": persist_strength,
+        "tod_rvol_accel_last": _last_valid(f5["tod_rvol_accel"], 0.0),
+        "liquidity_dollar_bar_med20": _last_valid((f5["close"] * f5["volume"]).rolling(20, min_periods=8).median()),
+        "liquidity_bar_volume_med20": _last_valid(f5["volume"].rolling(20, min_periods=8).median()),
+        "liquidity_spread_proxy_med20": _last_valid(((f5["high"] - f5["low"]) / f5["close"].replace(0, np.nan)).rolling(20, min_periods=8).median()),
     }
 
 
@@ -701,8 +752,13 @@ _TAPE_COLS = [
     "score_5m",
     "score_15m",
     "score_composite",
+    "score_composite_prev",
+    "score_composite_delta",
+    "score_composite_smooth",
     "aligned_score",
+    "aligned_score_raw",
     "direction_pressure",
+    "direction_pressure_delta",
     "acceptance",
     "fragility",
     "confidence",
@@ -712,6 +768,14 @@ _TAPE_COLS = [
     "state_label",
     "action",
     "reasons",
+]
+
+_SCORE_STATE_COLS = [
+    "ticker",
+    "side",
+    "score_composite_last",
+    "direction_pressure_last",
+    "update_ts",
 ]
 
 
@@ -765,16 +829,28 @@ def _choose_action(score_row: Dict[str, Any], is_active: bool, age_minutes: int)
     frag = _safe_float(score_row.get("fragility"), 0.0)
     agree = int(_safe_int(score_row.get("agreement"), 0))
     conf = int(_safe_int(score_row.get("confirm_pass"), 0))
-    accel = _safe_float(score_row.get("direction_pressure"), 0.0)
+    score_delta = _safe_float(score_row.get("score_composite_delta"), float("nan"))
+    acc = _safe_float(score_row.get("acceptance"), 0.0)
+    rvol_acc = _safe_float(score_row.get("tod_rvol_accel_last"), 0.0)
+    liq_dol = _safe_float(score_row.get("liquidity_dollar_bar_med20"), float("nan"))
+    liq_vol = _safe_float(score_row.get("liquidity_bar_volume_med20"), float("nan"))
+    liq_spread = _safe_float(score_row.get("liquidity_spread_proxy_med20"), float("nan"))
+    liquid_ok = bool(
+        np.isfinite(liq_dol) and liq_dol >= 20000
+        and np.isfinite(liq_vol) and liq_vol >= 5000
+        and np.isfinite(liq_spread) and liq_spread <= 0.02
+    )
 
     if not is_active:
-        if conf == 1 and aligned > 0.30 and frag < 1.00 and accel > 0:
+        if conf == 1 and aligned > 0.30 and frag < 1.00 and np.isfinite(score_delta) and score_delta > 0 and liquid_ok:
             return "ENTER"
-        if aligned > 0:
+        if aligned > 0 and liquid_ok:
             return "WATCH"
         return "SKIP"
 
     # Active position lifecycle
+    if acc < -0.50 and _safe_float(score_row.get("direction_pressure"), 0.0) < -0.20 and rvol_acc > 0.30:
+        return "EXIT_HARD"
     if aligned < -0.65 and agree == 1:
         return "EXIT_HARD"
     if aligned < 0 or frag > 1.10:
@@ -809,12 +885,14 @@ def run(args: argparse.Namespace) -> int:
     exits_path = state_dir / "recent_exits.csv"
     watch_path = state_dir / "watchlist_candidates.csv"
     rolling_path = state_dir / "rolling_tickers.csv"
+    score_state_path = state_dir / "score_state.csv"
     tape_path = tape_dir / "decision_tape.csv"
 
     orders = _load_step7_orders(out_dir=out_dir, asof_date=asof_date)
     active = _read_csv(active_path, _ACTIVE_COLS)
     exits = _read_csv(exits_path, _EXIT_COLS)
     rolling = _read_csv(rolling_path, _ROLLING_COLS)
+    score_state = _read_csv(score_state_path, _SCORE_STATE_COLS)
 
     # Universe: current orders + active + rolling(2d)
     order_universe = orders[["ticker", "source_tier"]].copy() if not orders.empty else pd.DataFrame(columns=["ticker", "source_tier"])
@@ -931,6 +1009,30 @@ def run(args: argparse.Namespace) -> int:
                 "order_rank": _safe_int(r.get("order_rank"), 9999),
             }
         )
+        if not score_state.empty:
+            prev_m = score_state["ticker"].astype(str).str.upper().eq(t) & score_state["side"].astype(str).str.upper().eq(s)
+            if bool(prev_m.any()):
+                prev = score_state[prev_m].iloc[-1]
+                prev_score = _safe_float(prev.get("score_composite_last"), np.nan)
+                prev_dp = _safe_float(prev.get("direction_pressure_last"), np.nan)
+            else:
+                prev_score = np.nan
+                prev_dp = np.nan
+        else:
+            prev_score = np.nan
+            prev_dp = np.nan
+
+        raw_score = _safe_float(sc.get("score_composite"), np.nan)
+        smooth_score = raw_score
+        if np.isfinite(prev_score):
+            smooth_score = 0.70 * raw_score + 0.30 * prev_score
+        sc["score_composite_prev"] = prev_score
+        sc["score_composite_delta"] = (raw_score - prev_score) if np.isfinite(prev_score) and np.isfinite(raw_score) else np.nan
+        sc["score_composite_smooth"] = smooth_score
+        sc["aligned_score_raw"] = _safe_float(sc.get("aligned_score"), np.nan)
+        sc["aligned_score"] = _side_sign(s) * smooth_score if np.isfinite(smooth_score) else sc["aligned_score_raw"]
+        dp = _safe_float(sc.get("direction_pressure"), np.nan)
+        sc["direction_pressure_delta"] = (dp - prev_dp) if np.isfinite(dp) and np.isfinite(prev_dp) else np.nan
         score_rows.append(sc)
 
     scores = pd.DataFrame(score_rows)
@@ -1087,8 +1189,13 @@ def run(args: argparse.Namespace) -> int:
                 "score_5m": _safe_float(r.get("score_5m"), np.nan),
                 "score_15m": _safe_float(r.get("score_15m"), np.nan),
                 "score_composite": _safe_float(r.get("score_composite"), np.nan),
+                "score_composite_prev": _safe_float(r.get("score_composite_prev"), np.nan),
+                "score_composite_delta": _safe_float(r.get("score_composite_delta"), np.nan),
+                "score_composite_smooth": _safe_float(r.get("score_composite_smooth"), np.nan),
                 "aligned_score": _safe_float(r.get("aligned_score"), np.nan),
+                "aligned_score_raw": _safe_float(r.get("aligned_score_raw"), np.nan),
                 "direction_pressure": _safe_float(r.get("direction_pressure"), np.nan),
+                "direction_pressure_delta": _safe_float(r.get("direction_pressure_delta"), np.nan),
                 "acceptance": _safe_float(r.get("acceptance"), np.nan),
                 "fragility": _safe_float(r.get("fragility"), np.nan),
                 "confidence": _safe_float(r.get("confidence"), np.nan),
@@ -1149,6 +1256,24 @@ def run(args: argparse.Namespace) -> int:
         "action_counts": action_counts,
     }
     _write_json(summary, reports_dir / f"step7c_intraday_summary_{asof_date}.json")
+
+    # Persist rolling score state for delta/smoothing on next run.
+    score_state_rows: List[Dict[str, Any]] = []
+    for _, r in scores.iterrows():
+        score_state_rows.append(
+            {
+                "ticker": str(r.get("ticker", "")).upper().strip(),
+                "side": str(r.get("side", "")).upper().strip(),
+                "score_composite_last": _safe_float(r.get("score_composite_smooth"), np.nan),
+                "direction_pressure_last": _safe_float(r.get("direction_pressure"), np.nan),
+                "update_ts": asof_ts.isoformat(),
+            }
+        )
+    score_state_df = pd.DataFrame(score_state_rows, columns=_SCORE_STATE_COLS)
+    if not score_state_df.empty:
+        score_state_df = score_state_df.sort_values(["ticker", "side"], ascending=[True, True], kind="mergesort")
+        score_state_df = score_state_df.drop_duplicates(subset=["ticker", "side"], keep="last")
+    _write_csv(score_state_df, score_state_path)
 
     if args.verbose:
         print(
