@@ -468,20 +468,30 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], 
 
     if not allowed.empty:
         lines.append("Allowed Orders:")
-        show = allowed.sort_values(
-            ["order_rank", "ticker"],
-            ascending=[True, True],
-            kind="mergesort",
-        )
-        for i, (_, r) in enumerate(show.iterrows(), 1):
-            qty = _fmt_int(r.get("qty", r.get("shares")))
-            otype = str(r.get("order_type", "")).upper().strip() or "n/a"
-            orank = _fmt_int(r.get("order_rank"), 0)
-            lines.append(f"{i}. {r.get('ticker','')} {r.get('side','')}")
-            lines.append(
-                f"Qty {qty} | Type {otype} | Entry {_fmt_num(r.get('entry_price'))} | Stop {_fmt_num(r.get('stop_price'))} | Rank {orank}"
+        z = allowed.copy()
+        if "source_tier" not in z.columns:
+            z["source_tier"] = ""
+        z["source_tier"] = z["source_tier"].astype(str).str.upper().str.strip()
+        for tier in ("T1", "T2"):
+            tdf = z[z["source_tier"] == tier].sort_values(
+                ["order_rank", "ticker"],
+                ascending=[True, True],
+                kind="mergesort",
             )
-            lines.append("")
+            lines.append(f"{tier} Orders ({len(tdf)}):")
+            if tdf.empty:
+                lines.append("None")
+                lines.append("")
+                continue
+            for i, (_, r) in enumerate(tdf.iterrows(), 1):
+                qty = _fmt_int(r.get("qty", r.get("shares")))
+                otype = str(r.get("order_type", "")).upper().strip() or "n/a"
+                orank = _fmt_int(r.get("order_rank"), 0)
+                lines.append(f"{i}. {r.get('ticker','')} {r.get('side','')}")
+                lines.append(
+                    f"Qty {qty} | Type {otype} | Entry {_fmt_num(r.get('entry_price'))} | Stop {_fmt_num(r.get('stop_price'))} | Rank {orank}"
+                )
+                lines.append("")
     else:
         lines.append("Allowed Orders: None")
     return "\n".join(lines)
@@ -536,27 +546,45 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], 
     if allowed.empty:
         out.append("<div>None.</div>")
     else:
-        show = allowed.sort_values(
-            ["order_rank", "ticker"],
-            ascending=[True, True],
-            kind="mergesort",
-        )
-        for _, r in show.iterrows():
-            qty = _fmt_int(r.get("qty", r.get("shares")))
-            otype = str(r.get("order_type", "")).upper().strip() or "n/a"
-            orank = _fmt_int(r.get("order_rank"), 0)
-            out.append("<div style='background:#ffffff;border:1px solid #e6e6e6;border-radius:10px;padding:10px;margin:8px 0;'>")
-            out.append("<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>")
-            out.append(f"<div style='font-weight:900;'><b>{html.escape(str(r.get('ticker','')))}</b></div>")
-            out.append(_badge(str(r.get("side", ""))))
-            out.append("</div>")
-            out.append(
-                "<div style='margin-top:6px;color:#111;'>"
-                f"Qty={qty} | OrderType={html.escape(otype)} | Entry={_fmt_num(r.get('entry_price'))} | "
-                f"Stop={_fmt_num(r.get('stop_price'))} | OrderRank={orank}"
-                "</div>"
+        z = allowed.copy()
+        if "source_tier" not in z.columns:
+            z["source_tier"] = ""
+        z["source_tier"] = z["source_tier"].astype(str).str.upper().str.strip()
+        out.append("<div style='display:grid;grid-template-columns:1fr;gap:12px;'>")
+        for tier in ("T1", "T2"):
+            tdf = z[z["source_tier"] == tier].sort_values(
+                ["order_rank", "ticker"],
+                ascending=[True, True],
+                kind="mergesort",
             )
+            out.append("<div style='background:#f8fafc;border:1px solid #dbe3f0;border-radius:12px;padding:12px;'>")
+            out.append(f"<h3 style='margin:0 0 8px 0;font-size:12px;font-weight:800;color:#0f172a;'>{tier} Orders ({len(tdf)})</h3>")
+            if tdf.empty:
+                out.append("<div style='color:#64748b;'>None.</div>")
+                out.append("</div>")
+                continue
+            out.append("<div style='overflow-x:auto;'>")
+            out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;'>")
+            out.append("<thead><tr>")
+            for h in ["Ticker", "Side", "Qty", "Order Type", "Entry Price", "Stop Price", "Order Rank"]:
+                out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 6px;color:#334155;background:#f8fafc;'>{h}</th>")
+            out.append("</tr></thead><tbody>")
+            for _, r in tdf.iterrows():
+                qty = _fmt_int(r.get("qty", r.get("shares")))
+                otype = str(r.get("order_type", "")).upper().strip() or "n/a"
+                orank = _fmt_int(r.get("order_rank"), 0)
+                out.append("<tr>")
+                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('ticker','')))}</td>")
+                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('side','')))}</td>")
+                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{qty}</td>")
+                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{html.escape(otype)}</td>")
+                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('entry_price'))}</td>")
+                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('stop_price'))}</td>")
+                out.append(f"<td style='padding:6px 6px;border-bottom:1px solid #f1f5f9;'>{orank}</td>")
+                out.append("</tr>")
+            out.append("</tbody></table></div>")
             out.append("</div>")
+        out.append("</div>")
     out.append("</section>")
 
     out.append("</div></div></body></html>")
