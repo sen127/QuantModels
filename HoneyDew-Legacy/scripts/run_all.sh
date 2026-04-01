@@ -10,6 +10,7 @@ RUN_STEP0_DOWNLOAD="${RUN_STEP0_DOWNLOAD:-0}"
 RUN_ASOF_DATE="${RUN_ASOF_DATE:-}"
 RUN_STEP7="${RUN_STEP7:-1}"
 RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
+RUN_STEP7C_INTRADAY="${RUN_STEP7C_INTRADAY:-0}"
 RUN_ARCHIVE="${RUN_ARCHIVE:-0}"              # 1=archive outputs snapshot before refresh
 RUN_ARCHIVE_STRICT="${RUN_ARCHIVE_STRICT:-0}" # 1=fail run if archive parquet conversion fails
 LEGACY_CORE_REPORT_LABEL="${LEGACY_CORE_REPORT_LABEL:-HoneyDew Legacy Core}"
@@ -17,6 +18,13 @@ LEGACY_STEP2_WORKERS_T1="${LEGACY_STEP2_WORKERS_T1:-6}"
 LEGACY_STEP2_WORKERS_T2="${LEGACY_STEP2_WORKERS_T2:-8}"
 LEGACY_STEP2_PAUSE_SEC="${LEGACY_STEP2_PAUSE_SEC:-0.0}"
 LEGACY_STEP2_DUMP_RAW="${LEGACY_STEP2_DUMP_RAW:-0}"
+LEGACY_STEP7C_WORKERS="${LEGACY_STEP7C_WORKERS:-3}"
+LEGACY_STEP7C_RETAIN_DAYS="${LEGACY_STEP7C_RETAIN_DAYS:-30}"
+LEGACY_STEP7C_ROLLING_DAYS="${LEGACY_STEP7C_ROLLING_DAYS:-2}"
+LEGACY_STEP7C_STALE_MIN_5M="${LEGACY_STEP7C_STALE_MIN_5M:-10}"
+LEGACY_STEP7C_STALE_MIN_15M="${LEGACY_STEP7C_STALE_MIN_15M:-20}"
+LEGACY_STEP7C_MAX_WATCH="${LEGACY_STEP7C_MAX_WATCH:-20}"
+LEGACY_STEP7C_CACHE_ONLY="${LEGACY_STEP7C_CACHE_ONLY:-0}"
 
 STEP1_DATE_ARGS=()
 STEP2_DATE_ARGS=()
@@ -405,4 +413,29 @@ if [ "$RUN_STEP7" = "1" ]; then
   fi
 else
   echo "[legacy run_all] Step7 disabled via RUN_STEP7=0"
+fi
+
+if [ "$RUN_STEP7C_INTRADAY" = "1" ]; then
+  STEP7C_ARGS=()
+  if [ "$LEGACY_STEP7C_CACHE_ONLY" = "1" ]; then
+    STEP7C_ARGS+=(--cache-only)
+  fi
+  if [ -n "$RUN_ASOF_DATE" ]; then
+    STEP7C_ARGS+=(--asof-ts "$RUN_ASOF_DATE 16:00:00")
+  fi
+
+  "$PY" "$ROOT_DIR/scripts/step7c_intraday_engine.py" \
+    --orders-dir "$ROOT_DIR/data/outputs" \
+    --live-dir "$ROOT_DIR/data/live/step7c" \
+    --cache-dir "$ROOT_DIR/data/live/step7c/cache/intraday" \
+    --workers "$LEGACY_STEP7C_WORKERS" \
+    --retain-days "$LEGACY_STEP7C_RETAIN_DAYS" \
+    --rolling-days "$LEGACY_STEP7C_ROLLING_DAYS" \
+    --stale-minutes-5m "$LEGACY_STEP7C_STALE_MIN_5M" \
+    --stale-minutes-15m "$LEGACY_STEP7C_STALE_MIN_15M" \
+    --max-watch "$LEGACY_STEP7C_MAX_WATCH" \
+    ${STEP7C_ARGS[@]+"${STEP7C_ARGS[@]}"} \
+    --verbose
+else
+  echo "[legacy run_all] Step7c intraday disabled via RUN_STEP7C_INTRADAY=0"
 fi
