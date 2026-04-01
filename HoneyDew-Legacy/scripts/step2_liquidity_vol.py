@@ -4,6 +4,7 @@ import argparse
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -30,6 +31,7 @@ except Exception:  # optional dependency
 class Params:
     in_csv: Path
     out_dir: Path
+    asof_date: str
     lookback_days: int
     adv_window: int
     atr_window: int
@@ -232,6 +234,19 @@ def _is_cache_fresh(df: pd.DataFrame, max_age_days: int) -> bool:
     return age_days <= int(max_age_days)
 
 
+def _apply_asof(df: pd.DataFrame, asof_date: str) -> pd.DataFrame:
+    """Truncate OHLCV to rows with Date <= asof_date (YYYY-MM-DD)."""
+    if not asof_date:
+        return df
+    a = pd.to_datetime(asof_date, errors="coerce")
+    if pd.isna(a):
+        raise ValueError(f"Invalid --asof-date '{asof_date}'. Expected YYYY-MM-DD")
+    out = df.copy()
+    out["Date"] = pd.to_datetime(out["Date"], errors="coerce")
+    out = out[out["Date"] <= a.normalize()].copy()
+    return out
+
+
 def fetch_ohlcv_with_cache(
     ticker: str,
     source: str,
@@ -248,17 +263,18 @@ def fetch_ohlcv_with_cache(
     """
     # Preferred path for legacy-modern parity:
     # Postgres first, vendor fallback.
+    source_norm = str(source).strip().lower()
     if get_ohlcv_daily is not None:
         try:
             end_d = pd.Timestamp.now(tz="UTC").date()
             start_d = (pd.Timestamp(end_d) - pd.Timedelta(days=max(int(lookback_days), 365))).date()
-            pref = "yahoo" if str(source).strip().lower() == "yahoo" else None
+            pref = "alphavantage" if source_norm == "alphavantage" else ("yahoo" if source_norm == "yahoo" else None)
             got = get_ohlcv_daily(
                 [ticker],
                 start_d,
                 end_d,
                 provider_preference=pref,
-                source_order_override=["db", "vendor"],
+                source_order_override=["cache", "db", "vendor"],
                 allow_db_writes=False,
             )
             if got is not None and not got.empty:
@@ -316,6 +332,9 @@ def fetch_ohlcv_with_cache(
                 end_dt = (pd.Timestamp.now(tz="UTC").normalize() + pd.Timedelta(days=1)).date().isoformat()
 
                 sym = stooq_symbol(ticker)
+                if source_norm == "alphavantage":
+                    # In AlphaVantage mode, do not call Yahoo fallback from legacy.
+                    return dfc
                 # Prefer Yahoo for incremental refresh stability.
                 df_new = fetch_yahoo_daily(sym, start=start_dt, end=end_dt)
 
@@ -342,7 +361,11 @@ def fetch_ohlcv_with_cache(
 
     # Download (prefer Yahoo for cache stability even if source is stooq)
     sym = stooq_symbol(ticker)
-    if source == "yahoo":
+    if source_norm == "alphavantage":
+        if dfc is not None and not dfc.empty:
+            return dfc
+        raise ValueError("No OHLCV rows from cache/db/vendor for source=alphavantage")
+    if source_norm == "yahoo":
         df = fetch_yahoo_daily(sym, period="2y")
     else:
         # Stooq can rate-limit; fall back to Yahoo
@@ -415,6 +438,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--in-csv", required=True, type=str)
     ap.add_argument("--out-dir", required=True, type=str)
+    ap.add_argument("--asof-date", type=str, default="", help="Optional as-of date (YYYY-MM-DD) for historical/parity runs. Truncates OHLCV to avoid lookahead.")
     ap.add_argument(
         "--cache-dir",
         type=str,
@@ -445,12 +469,14 @@ def main() -> int:
     ap.add_argument("--max-range-eff", type=float, default=5e-7)    # tune after 1 run
 
     ap.add_argument("--pause-sec", type=float, default=0.25)        # be polite to host
+    ap.add_argument("--workers", type=int, default=1, help="Parallel workers for per-ticker OHLCV fetch/metric computation.")
+    ap.add_argument("--dump-ohlcv-raw", type=int, default=1, choices=[0, 1], help="Write per-ticker OHLCV CSV snapshots to ohlcv_raw (1=yes, 0=no).")
     ap.add_argument(
         "--source",
         type=str,
-        default="stooq",
-        choices=["stooq", "yahoo"],
-        help="OHLCV source: 'stooq' (default) or 'yahoo' (yfinance).",
+        default="alphavantage",
+        choices=["alphavantage", "stooq", "yahoo"],
+        help="OHLCV source preference: 'alphavantage' (cache/db/vendor path), 'stooq', or 'yahoo'.",
     )
     ap.add_argument("--verbose", action="store_true")
 
@@ -466,6 +492,7 @@ def main() -> int:
     p = Params(
         in_csv=Path(args.in_csv).expanduser().resolve(),
         out_dir=Path(args.out_dir).expanduser().resolve(),
+        asof_date=str(args.asof_date).strip(),
         lookback_days=args.lookback_days,
         adv_window=args.adv_window,
         atr_window=args.atr_window,
@@ -488,8 +515,10 @@ def main() -> int:
         cache_dir.mkdir(parents=True, exist_ok=True)
 
     p.out_dir.mkdir(parents=True, exist_ok=True)
-    ohlcv_dir = p.out_dir.parent / "ohlcv_raw"
-    ohlcv_dir.mkdir(parents=True, exist_ok=True)
+    ohlcv_dir: Path | None = None
+    if int(args.dump_ohlcv_raw) == 1:
+        ohlcv_dir = p.out_dir.parent / "ohlcv_raw"
+        ohlcv_dir.mkdir(parents=True, exist_ok=True)
 
     candidates = pd.read_csv(p.in_csv)
     if "issueSymbolIdentifier" not in candidates.columns:
@@ -498,10 +527,11 @@ def main() -> int:
     tickers = sorted(set(candidates["issueSymbolIdentifier"].astype(str).str.upper().str.strip()))
     rows = []
 
-    with requests.Session() as sess:
-        for i, t in enumerate(tickers, 1):
-            sym = stooq_symbol(t)
-            try:
+    def _process_one(inp: tuple[int, str]) -> dict | None:
+        i, t = inp
+        sym = stooq_symbol(t)
+        try:
+            with requests.Session() as sess:
                 df = fetch_ohlcv_with_cache(
                     ticker=t,
                     source=args.source,
@@ -511,35 +541,50 @@ def main() -> int:
                     refresh_buffer_bdays=args.refresh_buffer_bdays,
                     session=sess,
                 )
-                if args.verbose and cache_dir is not None and i <= 30:
-                    try:
-                        maxd = pd.to_datetime(df["Date"]).max().date().isoformat()
-                        print(f"OHLCV {t}: max_date={maxd} (cache_dir={cache_dir})")
-                    except Exception:
-                        pass
+            df = _apply_asof(df, p.asof_date)
+            if df is None or df.empty:
+                return None
+            if args.verbose and cache_dir is not None and i <= 30:
+                try:
+                    maxd = pd.to_datetime(df["Date"]).max().date().isoformat()
+                    print(f"OHLCV {t}: max_date={maxd} (cache_dir={cache_dir})")
+                except Exception:
+                    pass
 
-                # Keep last N days only (speed + enough for ADV/ATR)
-                df = df[df["Date"] >= (df["Date"].max() - pd.Timedelta(days=p.lookback_days))].copy()
-                if len(df) < max(p.adv_window, p.atr_window) + 5:
-                    continue
+            # Keep last N days only (speed + enough for ADV/ATR)
+            df = df[df["Date"] >= (df["Date"].max() - pd.Timedelta(days=p.lookback_days))].copy()
+            if len(df) < max(p.adv_window, p.atr_window) + 5:
+                return None
 
-                metrics = compute_metrics(df, p.adv_window, p.atr_window, p.capability_window, p.vol_persist_window, p.vol_persist_mult)
-                metrics["ticker"] = t
-                metrics["stooq_symbol"] = sym
+            metrics = compute_metrics(df, p.adv_window, p.atr_window, p.capability_window, p.vol_persist_window, p.vol_persist_mult)
+            metrics["ticker"] = t
+            metrics["stooq_symbol"] = sym
 
-                # cache raw ohlcv for later steps
+            # Optional raw OHLCV dump for diagnostics.
+            if ohlcv_dir is not None:
                 df.to_csv(ohlcv_dir / f"{t}.csv", index=False)
 
-                rows.append(metrics)
-
-            except Exception as e:
-                # skip tickers Stooq cannot resolve, but log a few failures
-                if args.verbose and i <= 30:
-                    print(f"FAIL {t} -> {sym}: {type(e).__name__}: {e}")
-                continue
-
+            return metrics
+        except Exception as e:
+            if args.verbose and i <= 30:
+                print(f"FAIL {t} -> {sym}: {type(e).__name__}: {e}")
+            return None
+        finally:
             if p.pause_sec > 0:
                 time.sleep(p.pause_sec)
+
+    work = list(enumerate(tickers, 1))
+    workers = max(1, int(args.workers))
+    if workers == 1:
+        for it in work:
+            m = _process_one(it)
+            if m is not None:
+                rows.append(m)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for m in ex.map(_process_one, work):
+                if m is not None:
+                    rows.append(m)
 
     out = pd.DataFrame(rows)
 

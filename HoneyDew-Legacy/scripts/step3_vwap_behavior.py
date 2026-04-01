@@ -30,7 +30,7 @@ import pandas as pd
 try:
     import yfinance as yf
 except Exception as e:
-    raise SystemExit("Missing dependency yfinance. Install with: pip install yfinance\n" + str(e))
+    yf = None
 
 try:
     from utilities.data_access.ohlcv_daily import get_ohlcv_daily
@@ -43,7 +43,13 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--in-csv", type=str, required=True, help="Step2 tradable CSV")
     ap.add_argument("--out-dir", type=str, required=True)
 
-    ap.add_argument("--source", type=str, default="yahoo", choices=["yahoo"], help="OHLCV source")
+    ap.add_argument(
+        "--source",
+        type=str,
+        default="alphavantage",
+        choices=["alphavantage", "yahoo"],
+        help="OHLCV source preference (alphavantage via shared accessor, yahoo fallback optional).",
+    )
     ap.add_argument("--lookback-days", type=int, default=180, help="Calendar-day lookback (mapped to a safe yfinance period)")
     ap.add_argument("--atr-window", type=int, default=14)
     ap.add_argument("--adv-window", type=int, default=20)
@@ -205,17 +211,19 @@ def _cache_is_fresh(dfc: pd.DataFrame, fresh_days: int) -> bool:
 
 def _download_yahoo_daily(
     symbol: str,
+    source: str,
     lookback_days: int,
     cache_dir: Optional[Path] = None,
     cache_fresh_days: int = 4,
     refresh_buffer_bdays: int = 10,
     ticker_hint: Optional[str] = None,
 ) -> Optional[pd.DataFrame]:
-    """Download daily OHLCV from Yahoo.
+    """Download daily OHLCV with shared accessor first.
 
     If cache_dir is provided, cache raw downloads to CSV keyed by symbol+period.
     Note: as-of truncation is handled separately in `_apply_asof`.
     """
+    source_norm = str(source).strip().lower()
 
     # Preferred path: shared cache -> Postgres -> vendor.
     if get_ohlcv_daily is not None:
@@ -243,8 +251,8 @@ def _download_yahoo_daily(
                     [tkr],
                     start_d,
                     end_d,
-                    provider_preference="yahoo",
-                    source_order_override=["db", "vendor"],
+                    provider_preference=("alphavantage" if source_norm == "alphavantage" else "yahoo"),
+                    source_order_override=["cache", "db", "vendor"],
                     allow_db_writes=False,
                 )
                 if got is None or got.empty:
@@ -282,10 +290,11 @@ def _download_yahoo_daily(
         period = "5y"
 
     cache_path: Optional[Path] = None
+    cache_provider = "av" if source_norm == "alphavantage" else "yahoo"
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         safe_sym = symbol.replace("/", "_").replace("^", "_").replace(":", "_")
-        cache_path = cache_dir / f"yahoo_{safe_sym}_{period}_1d.csv"
+        cache_path = cache_dir / f"{cache_provider}_{safe_sym}_{period}_1d.csv"
 
     cached: Optional[pd.DataFrame] = None
     if cache_path is not None and cache_path.exists():
@@ -297,6 +306,10 @@ def _download_yahoo_daily(
 
             # Cache exists but is stale: refresh incrementally instead of full redownload.
             if cached is not None and not cached.empty and "date" in cached.columns:
+                if source_norm == "alphavantage":
+                    return cached
+                if yf is None:
+                    return cached
                 maxd = pd.to_datetime(cached["date"], errors="coerce").dt.normalize().max()
                 if pd.notna(maxd):
                     # Re-download from a small buffer before maxd to today.
@@ -353,6 +366,10 @@ def _download_yahoo_daily(
         except Exception:
             cached = None
 
+    if source_norm == "alphavantage":
+        return cached
+    if yf is None:
+        return cached
     df = yf.download(symbol, period=period, interval="1d", auto_adjust=False, progress=False)
     if df is None or df.empty:
         return cached
@@ -653,7 +670,8 @@ def main() -> int:
         try:
             df = _download_yahoo_daily(
                 sym,
-                args.lookback_days,
+                source=args.source,
+                lookback_days=args.lookback_days,
                 cache_dir=cache_dir,
                 cache_fresh_days=int(args.cache_fresh_days),
                 refresh_buffer_bdays=int(args.refresh_buffer_bdays),

@@ -8,14 +8,90 @@ PY="${PYTHON_BIN:-/usr/local/bin/python3}"
 export QM_OHLCV_DAILY_CACHE_DIR="${QM_OHLCV_DAILY_CACHE_DIR:-$ROOT_DIR/data/cache/ohlcv}"
 RUN_STEP0_DOWNLOAD="${RUN_STEP0_DOWNLOAD:-0}"
 RUN_ASOF_DATE="${RUN_ASOF_DATE:-}"
+RUN_STEP7="${RUN_STEP7:-1}"
+RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
+RUN_ARCHIVE="${RUN_ARCHIVE:-0}"              # 1=archive outputs snapshot before refresh
+RUN_ARCHIVE_STRICT="${RUN_ARCHIVE_STRICT:-0}" # 1=fail run if archive parquet conversion fails
+LEGACY_CORE_REPORT_LABEL="${LEGACY_CORE_REPORT_LABEL:-HoneyDew Legacy Core}"
+LEGACY_STEP2_WORKERS_T1="${LEGACY_STEP2_WORKERS_T1:-6}"
+LEGACY_STEP2_WORKERS_T2="${LEGACY_STEP2_WORKERS_T2:-8}"
+LEGACY_STEP2_PAUSE_SEC="${LEGACY_STEP2_PAUSE_SEC:-0.0}"
+LEGACY_STEP2_DUMP_RAW="${LEGACY_STEP2_DUMP_RAW:-0}"
 
 STEP1_DATE_ARGS=()
+STEP2_DATE_ARGS=()
 STEP3_DATE_ARGS=()
 STEP4_DATE_ARGS=()
 STEP5_DATE_ARGS=()
 STEP7_DATE_ARGS=()
+RUN_STAMP="$(date +%Y-%m-%d_%H%M%S)"
+OUT_DIR="$ROOT_DIR/data/outputs"
+
+finalize_archive() {
+  if [ ! -d "${ARCHIVE_DIR:-}" ]; then
+    echo "[legacy run_all] ERROR: Archive directory missing: ${ARCHIVE_DIR:-<unset>}" >&2
+    exit 1
+  fi
+  if [ ! -x "$PY" ]; then
+    echo "[legacy run_all] ERROR: Python not executable: $PY" >&2
+    exit 1
+  fi
+  CONVERTER="$ROOT_DIR/../utilities/csv_to_parquet_converter.py"
+  if [ ! -f "$CONVERTER" ]; then
+    echo "[legacy run_all] ERROR: Converter not found: $CONVERTER" >&2
+    exit 1
+  fi
+
+  if [ -z "$(find "$ARCHIVE_DIR" -type f -name "*.csv" -print -quit)" ]; then
+    echo "[legacy run_all] No CSV files found in archive snapshot. Skipping conversion."
+    return 0
+  fi
+
+  local attempt=1
+  local max_attempts=3
+  local rc=0
+  while [ "$attempt" -le "$max_attempts" ]; do
+    echo "[legacy run_all] Converting CSV to Parquet (attempt ${attempt}/${max_attempts})..."
+    set +e
+    "$PY" "$CONVERTER" "$ARCHIVE_DIR" --recursive --delete-csv
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
+      break
+    fi
+    attempt=$((attempt + 1))
+  done
+
+  if [ "$rc" -ne 0 ]; then
+    if [ "$RUN_ARCHIVE_STRICT" = "1" ]; then
+      echo "[legacy run_all] ERROR: Parquet conversion failed after ${max_attempts} attempts." >&2
+      exit "$rc"
+    fi
+    echo "[legacy run_all] WARN: Parquet conversion failed after ${max_attempts} attempts. Continuing." >&2
+  fi
+}
+
+refresh_outputs_for_new_run() {
+  mkdir -p "$OUT_DIR"
+
+  if [ "$RUN_ARCHIVE" = "1" ]; then
+    ARCHIVE_DIR="$ROOT_DIR/data/archive/runs/${RUN_STAMP}"
+    mkdir -p "$ARCHIVE_DIR/outputs"
+    if [ -d "$OUT_DIR" ]; then
+      cp -a "$OUT_DIR/." "$ARCHIVE_DIR/outputs/" || true
+    fi
+    finalize_archive
+    echo "[legacy run_all] Archive complete: $ARCHIVE_DIR"
+  fi
+
+  # Keep manual subfolders; refresh active step artifacts in root outputs directory.
+  find "$OUT_DIR" -maxdepth 1 -type f \( -name "step*.csv" -o -name "step*.json" -o -name "step*.parquet" \) -delete
+}
+
+refresh_outputs_for_new_run
 if [ -n "$RUN_ASOF_DATE" ]; then
   STEP1_DATE_ARGS+=(--latest-week "$RUN_ASOF_DATE")
+  STEP2_DATE_ARGS+=(--asof-date "$RUN_ASOF_DATE")
   STEP3_DATE_ARGS+=(--asof-date "$RUN_ASOF_DATE")
   STEP4_DATE_ARGS+=(--asof-date "$RUN_ASOF_DATE")
   STEP5_DATE_ARGS+=(--asof-date "$RUN_ASOF_DATE")
@@ -81,33 +157,39 @@ fi
 "$PY" "$ROOT_DIR/scripts/step2_liquidity_vol.py" \
   --in-csv "$STEP1_T1" \
   --out-dir "$ROOT_DIR/data/outputs" \
-  --source yahoo \
+  --source alphavantage \
   --lookback-days 260 \
   --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
   --max-cache-age-days 1 \
   --refresh-buffer-bdays 10 \
-  --pause-sec 0.1 \
+  --workers "$LEGACY_STEP2_WORKERS_T1" \
+  --dump-ohlcv-raw "$LEGACY_STEP2_DUMP_RAW" \
+  --pause-sec "$LEGACY_STEP2_PAUSE_SEC" \
   --min-adv-usd 1000000 \
   --min-atr-pct 0.015 \
   --max-atr-pct 0.08 \
   --min-vol-persist 0.55 \
   --min-capability 0.25 \
+  ${STEP2_DATE_ARGS[@]+"${STEP2_DATE_ARGS[@]}"} \
   --verbose
 
 "$PY" "$ROOT_DIR/scripts/step2_liquidity_vol.py" \
   --in-csv "$STEP1_T2" \
   --out-dir "$ROOT_DIR/data/outputs" \
-  --source yahoo \
+  --source alphavantage \
   --lookback-days 260 \
   --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
   --max-cache-age-days 1 \
   --refresh-buffer-bdays 10 \
-  --pause-sec 0.1 \
+  --workers "$LEGACY_STEP2_WORKERS_T2" \
+  --dump-ohlcv-raw "$LEGACY_STEP2_DUMP_RAW" \
+  --pause-sec "$LEGACY_STEP2_PAUSE_SEC" \
   --min-adv-usd 750000 \
   --min-atr-pct 0.02 \
   --max-atr-pct 0.10 \
   --min-vol-persist 0.50 \
   --min-capability 0.25 \
+  ${STEP2_DATE_ARGS[@]+"${STEP2_DATE_ARGS[@]}"} \
   --verbose
 
 # Capture latest T1/T2 outputs from Step 2
@@ -127,6 +209,7 @@ fi
 "$PY" "$ROOT_DIR/scripts/step3_vwap_behavior.py" \
   --in-csv "$STEP2_T1" \
   --out-dir "$ROOT_DIR/data/outputs" \
+  --source alphavantage \
   --lookback-days 260 \
   --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
   --cache-fresh-days 1 \
@@ -143,6 +226,7 @@ fi
 "$PY" "$ROOT_DIR/scripts/step3_vwap_behavior.py" \
   --in-csv "$STEP2_T2" \
   --out-dir "$ROOT_DIR/data/outputs" \
+  --source alphavantage \
   --lookback-days 260 \
   --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
   --cache-fresh-days 1 \
@@ -247,7 +331,8 @@ fi
   ${STEP5_DATE_ARGS[@]+"${STEP5_DATE_ARGS[@]}"} \
   --cache-dir "$ROOT_DIR/data/cache/ohlcv" \
   --verbose \
-  --show-top 50
+  --show-top 50 \
+  --skip-5b
 
 # Capture deterministic Step 5 primary outputs from Step3 stems
 STEP3_T1_STEM="$(basename "${STEP3_T1%.csv}")"
@@ -265,37 +350,59 @@ fi
 echo "[legacy run_all] STEP5_T1=$STEP5_T1"
 echo "[legacy run_all] STEP5_T2=$STEP5_T2"
 
-# Prompt for equity (used by Step 7)
-read -r -p "Enter equity value for Step 7 (--equity) [default 10000]: " STEP7_EQUITY
-if [ -z "${STEP7_EQUITY}" ]; then
-  STEP7_EQUITY=10000
+if [ "$RUN_STEP7" = "1" ]; then
+  # Step7 equity can be provided by env (for cron). Interactive prompt only on TTY.
+  STEP7_EQUITY="${STEP7_EQUITY:-}"
+  if [ -z "${STEP7_EQUITY}" ] && [ -t 0 ]; then
+    read -r -p "Enter equity value for Step 7 (--equity) [default 10000]: " STEP7_EQUITY
+  fi
+  if [ -z "${STEP7_EQUITY}" ]; then
+    STEP7_EQUITY=10000
+  fi
+
+  # Step 7: Rank Allocator (T1 then T2)
+  "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
+    --in-csv "$STEP5_T1" \
+    --out-dir "$ROOT_DIR/data/outputs" \
+    --equity "$STEP7_EQUITY" \
+    --risk-pct 0.01 \
+    --side BOTH \
+    --comparison-mode \
+    --rank-model watch_qr_timing \
+    --rank-vol-boost 0.10 \
+    --watch-tail-if-no-entry 5 \
+    --max-long-signals 5 \
+    --max-short-signals 5 \
+    --no-step7b \
+    ${STEP7_DATE_ARGS[@]+"${STEP7_DATE_ARGS[@]}"} \
+    --regime-csv "$STEP4_CSV" \
+    --verbose
+
+  "$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
+    --in-csv "$STEP5_T2" \
+    --out-dir "$ROOT_DIR/data/outputs" \
+    --equity "$STEP7_EQUITY" \
+    --risk-pct 0.01 \
+    --side BOTH \
+    --comparison-mode \
+    --rank-model watch_qr_timing \
+    --rank-vol-boost 0.10 \
+    --watch-tail-if-no-entry 5 \
+    --max-long-signals 5 \
+    --max-short-signals 5 \
+    --no-step7b \
+    ${STEP7_DATE_ARGS[@]+"${STEP7_DATE_ARGS[@]}"} \
+    --regime-csv "$STEP4_CSV" \
+    --verbose
+
+  if [ "$RUN_STEP7_CORE_EMAIL" = "1" ]; then
+    REPORT_ASOF="${RUN_ASOF_DATE:-$(date +%Y-%m-%d)}"
+    "$PY" "$ROOT_DIR/../utilities/generate_honeydew_legacy_core_orders_report.py" \
+      --out-dir "$ROOT_DIR/data/outputs" \
+      --asof-date "$REPORT_ASOF" \
+      --report-label "$LEGACY_CORE_REPORT_LABEL" \
+      --verbose || echo "[legacy run_all] WARN: legacy core orders email failed"
+  fi
+else
+  echo "[legacy run_all] Step7 disabled via RUN_STEP7=0"
 fi
-
-# Step 7: Rank Allocator (T1 then T2)
-"$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
-  --in-csv "$STEP5_T1" \
-  --out-dir "$ROOT_DIR/data/outputs" \
-  --equity "$STEP7_EQUITY" \
-  --risk-pct 0.01 \
-  --side BOTH \
-  --min-trades 3 \
-  --fill-min-trades-from WATCH \
-  --fill-risk-mult 0.25 \
-  --include-tier0 \
-  ${STEP7_DATE_ARGS[@]+"${STEP7_DATE_ARGS[@]}"} \
-  --regime-csv "$STEP4_CSV" \
-  --verbose
-
-"$PY" "$ROOT_DIR/scripts/step7_rank_allocator.py" \
-  --in-csv "$STEP5_T2" \
-  --out-dir "$ROOT_DIR/data/outputs" \
-  --equity "$STEP7_EQUITY" \
-  --risk-pct 0.01 \
-  --side BOTH \
-  --min-trades 3 \
-  --fill-min-trades-from WATCH \
-  --fill-risk-mult 0.25 \
-  --include-tier0 \
-  ${STEP7_DATE_ARGS[@]+"${STEP7_DATE_ARGS[@]}"} \
-  --regime-csv "$STEP4_CSV" \
-  --verbose

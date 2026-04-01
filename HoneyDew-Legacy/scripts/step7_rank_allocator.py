@@ -25,6 +25,15 @@ class Params:
     total_review: int
     max_tier2: int
     max_tier1: int
+    comparison_mode: bool
+    watch_tail_if_no_entry: int
+    max_long_signals: int
+    max_short_signals: int
+    rank_model: str
+    rank_w_watch: float
+    rank_w_qr: float
+    rank_w_timing: float
+    rank_vol_boost: float
 
     # Side filtering and minimum-trades logic
     side: str  # LONG, SHORT, BOTH
@@ -104,6 +113,90 @@ def _clip_nonneg(x: float) -> float:
     return max(0.0, float(x))
 
 
+def _rank_metric_col(p: Params) -> str:
+    return "final_score" if str(p.rank_model).strip().lower() == "watch_qr_timing" else "watch_score"
+
+
+def _sort_best_first(df: pd.DataFrame, p: Params, *, include_review_rank: bool = False) -> pd.DataFrame:
+    rank_col = _rank_metric_col(p)
+    cols: List[str] = []
+    asc: List[bool] = []
+    for c, a in [("action_tier", False), (rank_col, False), ("watch_score", False), ("watch_rank", True)]:
+        if c in df.columns:
+            cols.append(c)
+            asc.append(a)
+    if include_review_rank and "review_rank" in df.columns and "review_rank" not in cols:
+        cols.append("review_rank")
+        asc.append(True)
+    if "ticker" in df.columns and "ticker" not in cols:
+        cols.append("ticker")
+        asc.append(True)
+    if not cols:
+        return df
+    return df.sort_values(cols, ascending=asc, kind="mergesort")
+
+
+def _compute_priority_features(df: pd.DataFrame, p: Params) -> pd.DataFrame:
+    out = df.copy()
+    out["watch_score"] = pd.to_numeric(out.get("watch_score"), errors="coerce").fillna(0.0).astype(float)
+    out["watch_score_norm"] = out["watch_score"] / 100.0
+
+    sig = pd.to_datetime(out.get("signal_date"), errors="coerce")
+    if ("last_date" in out.columns) and sig.isna().all():
+        sig = pd.to_datetime(out.get("last_date"), errors="coerce")
+    asof = pd.to_datetime(getattr(p, "asof_date", ""), errors="coerce")
+    if pd.isna(asof):
+        asof = pd.Timestamp(datetime.now().date())
+    days = (asof.normalize() - sig.dt.normalize()).dt.days
+    days = pd.to_numeric(days, errors="coerce")
+    out["days_since_signal"] = days.fillna(9999.0).astype(float)
+
+    tscore = np.where(out["days_since_signal"] <= 30, 1.0, np.where(out["days_since_signal"] <= 90, 0.3, -0.5))
+    out["timing_score"] = tscore.astype(float)
+
+    ed = out.get("entry_direction", "").astype(str).str.upper().str.strip()
+    wd = out.get("watch_direction", "").astype(str).str.upper().str.strip()
+    bb = out.get("behavior_bias", "").astype(str).str.upper().str.strip()
+    direction = np.where(
+        ed.isin(["LONG", "SHORT"]),
+        ed,
+        np.where(wd.str.contains("LONG"), "LONG", np.where(wd.str.contains("SHORT"), "SHORT", np.where(bb.eq("BULL"), "LONG", np.where(bb.eq("BEAR"), "SHORT", "SKIP")))),
+    )
+    out["rank_side"] = direction
+
+    qr = pd.to_numeric(out.get("quick_ratio"), errors="coerce")
+    qrs = np.zeros(len(out), dtype=float)
+
+    m_long = direction == "LONG"
+    m_short = direction == "SHORT"
+
+    qrs[m_long & qr.ge(4.0) & qr.le(10.0)] = 1.0
+    qrs[m_long & qr.gt(10.0)] = 0.7
+    qrs[m_long & qr.ge(2.0) & qr.lt(4.0)] = 0.3
+    qrs[m_long & qr.lt(2.0)] = -1.0
+
+    qrs[m_short & qr.lt(2.0)] = 1.0
+    qrs[m_short & qr.ge(2.0) & qr.lt(3.0)] = 0.5
+    qrs[m_short & qr.ge(3.0)] = -0.5
+
+    out["qr_score"] = qrs
+
+    vol = pd.to_numeric(out.get("vol_persist_60d"), errors="coerce")
+    vb = float(getattr(p, "rank_vol_boost", 0.0))
+    if vb != 0.0:
+        out["vol_boost"] = np.where(vol > 0.85, vb, 0.0).astype(float)
+    else:
+        out["vol_boost"] = 0.0
+
+    out["final_score"] = (
+        float(getattr(p, "rank_w_watch", 0.60)) * out["watch_score_norm"]
+        + float(getattr(p, "rank_w_qr", 0.25)) * out["qr_score"]
+        + float(getattr(p, "rank_w_timing", 0.15)) * out["timing_score"]
+        + out["vol_boost"]
+    )
+    return out
+
+
 def parse_args() -> Params:
     ap = argparse.ArgumentParser(description="Step 7: Trade sheet and risk sizing from Step 5 output")
 
@@ -126,6 +219,42 @@ def parse_args() -> Params:
     ap.add_argument("--max-tier2", default=8, type=int, help="Cap on action_tier=2 rows")
     ap.add_argument("--max-tier1", default=5, type=int, help="Cap on action_tier=1 rows")
     ap.add_argument("--include-tier0", action="store_true", help="Include tier0 to fill total-review")
+    ap.add_argument(
+        "--comparison-mode",
+        action="store_true",
+        help=(
+            "Signal-first compare mode: include all entry signals, no tier0, "
+            "optional watch tail only when no entries, and disable VWAP/slippage gates."
+        ),
+    )
+    ap.add_argument(
+        "--watch-tail-if-no-entry",
+        default=5,
+        type=int,
+        help="When --comparison-mode and no entry signals exist, include up to this many watch rows.",
+    )
+    ap.add_argument(
+        "--max-long-signals",
+        default=5,
+        type=int,
+        help="In --comparison-mode, cap LONG review rows at this value.",
+    )
+    ap.add_argument(
+        "--max-short-signals",
+        default=5,
+        type=int,
+        help="In --comparison-mode, cap SHORT review rows at this value.",
+    )
+    ap.add_argument(
+        "--rank-model",
+        default="watch_score",
+        choices=["watch_score", "watch_qr_timing"],
+        help="Ranking model for Step7 prioritization.",
+    )
+    ap.add_argument("--rank-w-watch", default=0.60, type=float, help="Weight for watch_score_norm in watch_qr_timing model.")
+    ap.add_argument("--rank-w-qr", default=0.25, type=float, help="Weight for qr_score in watch_qr_timing model.")
+    ap.add_argument("--rank-w-timing", default=0.15, type=float, help="Weight for timing_score in watch_qr_timing model.")
+    ap.add_argument("--rank-vol-boost", default=0.10, type=float, help="Optional additive boost when vol_persist_60d>0.85 in watch_qr_timing model.")
 
     # Side filtering and minimum-trades logic
     ap.add_argument("--side", default="BOTH", choices=["LONG", "SHORT", "BOTH"], help="Filter allocation by side. STILL computes plans for all rows.")
@@ -135,7 +264,7 @@ def parse_args() -> Params:
     ap.add_argument("--show-all", action="store_true", help="Ignore review caps and output a plan for ALL rows.")
 
     ap.add_argument("--equity", default=0.0, type=float, help="Account equity; used if risk-dollars is 0")
-    ap.add_argument("--risk-pct", default=0.0, type=float, help="Per-trade risk as fraction of equity (0.01 = 1%)")
+    ap.add_argument("--risk-pct", default=0.0, type=float, help="Per-trade risk as fraction of equity (0.01 = 1%%)")
     ap.add_argument("--risk-dollars", default=0.0, type=float, help="Per-trade fixed risk dollars (overrides equity*risk-pct)")
     ap.add_argument("--regime-csv", default="", type=str, help="Optional Step 4 market regime CSV. If provided, risk budget is scaled by risk_mult.")
     ap.add_argument("--strict-regime", action="store_true", help="If set and --regime-csv is provided but cannot be read, exit with error instead of falling back to risk_mult=1.0")
@@ -202,6 +331,15 @@ def parse_args() -> Params:
         total_review=int(top_k),
         max_tier2=int(a.max_tier2),
         max_tier1=int(a.max_tier1),
+        comparison_mode=bool(a.comparison_mode),
+        watch_tail_if_no_entry=int(a.watch_tail_if_no_entry),
+        max_long_signals=int(a.max_long_signals),
+        max_short_signals=int(a.max_short_signals),
+        rank_model=str(a.rank_model).strip().lower(),
+        rank_w_watch=float(a.rank_w_watch),
+        rank_w_qr=float(a.rank_w_qr),
+        rank_w_timing=float(a.rank_w_timing),
+        rank_vol_boost=float(a.rank_vol_boost),
         side=str(a.side).upper(),
         min_trades=int(a.min_trades),
         fill_min_trades_from=str(a.fill_min_trades_from).upper(),
@@ -246,6 +384,10 @@ def load_step5(p: Params) -> pd.DataFrame:
     # Normalize strings
     for c in ["ticker", "entry_regime", "lane_norm", "entry_direction", "why"]:
         df[c] = df[c].astype(str)
+    if "behavior_bias" not in df.columns:
+        df["behavior_bias"] = ""
+    else:
+        df["behavior_bias"] = df["behavior_bias"].astype(str)
 
     df["entry_regime"] = df["entry_regime"].str.upper().str.strip()
     df["lane_norm"] = df["lane_norm"].str.upper().str.strip()
@@ -257,18 +399,96 @@ def load_step5(p: Params) -> pd.DataFrame:
     else:
         df["watch_direction"] = df["watch_direction"].astype(str)
 
+    # Optional ranking/enrichment columns.
+    if "signal_date" not in df.columns:
+        if "last_date" in df.columns:
+            df["signal_date"] = pd.to_datetime(df["last_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        else:
+            df["signal_date"] = ""
+    else:
+        df["signal_date"] = df["signal_date"].astype(str)
+    if "quick_ratio" not in df.columns:
+        df["quick_ratio"] = np.nan
+    df["quick_ratio"] = pd.to_numeric(df["quick_ratio"], errors="coerce")
+    if "quick_ratio_fiscal_date" not in df.columns:
+        df["quick_ratio_fiscal_date"] = ""
+    else:
+        df["quick_ratio_fiscal_date"] = df["quick_ratio_fiscal_date"].astype(str)
+    if "vol_persist_60d" not in df.columns:
+        df["vol_persist_60d"] = np.nan
+    df["vol_persist_60d"] = pd.to_numeric(df["vol_persist_60d"], errors="coerce")
+
     # Ensure vwap_dist_pct exists and is numeric
     if "vwap_dist_pct" not in df.columns:
         df["vwap_dist_pct"] = np.nan
     df["vwap_dist_pct"] = pd.to_numeric(df["vwap_dist_pct"], errors="coerce")
 
-    # Ensure best-first ordering exists even if file is not sorted
-    df = df.sort_values(["action_tier", "watch_score", "watch_rank"], ascending=[False, False, True], kind="mergesort")
+    # Compute rank features and enforce deterministic best-first ordering.
+    df = _compute_priority_features(df, p)
+    df = _sort_best_first(df, p, include_review_rank=False)
 
     return df
 
 
 def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
+    if p.comparison_mode:
+        # Comparison mode:
+        # 1) prefer entry signals,
+        # 2) apply side caps (LONG/SHORT),
+        # 3) fill short side from watchlist of same side,
+        # 4) never include tier0 SKIP rows.
+        work = df.copy()
+        work = work.assign(_side=work.apply(infer_side, axis=1).values)
+        work = work[work["_side"].isin(["LONG", "SHORT"])].copy()
+        work = _sort_best_first(work, p, include_review_rank=False)
+        work = work.drop_duplicates(subset=["ticker", "_side"], keep="first").copy()
+
+        entry_mask = (
+            pd.to_numeric(work.get("entry_signal", pd.Series(index=work.index, data=np.nan)), errors="coerce")
+            .fillna(0)
+            .astype(int)
+            .eq(1)
+        )
+        if not entry_mask.any():
+            entry_mask = work["action_tier"].astype(int).eq(2)
+
+        watch_mask = (
+            pd.to_numeric(work.get("watch_signal", pd.Series(index=work.index, data=np.nan)), errors="coerce")
+            .fillna(0)
+            .astype(int)
+            .eq(1)
+        )
+        if not watch_mask.any():
+            watch_mask = work["action_tier"].astype(int).eq(1)
+
+        entry_df = work[entry_mask].copy()
+        watch_df = work[watch_mask].copy()
+
+        selected_parts = []
+        for side, cap in (("LONG", max(0, int(p.max_long_signals))), ("SHORT", max(0, int(p.max_short_signals)))):
+            if cap <= 0:
+                continue
+            side_entry = entry_df[entry_df["_side"] == side].copy().head(cap)
+            selected_parts.append(side_entry)
+            need = cap - len(side_entry)
+            if need > 0:
+                taken = set(side_entry["ticker"].astype(str).str.upper().tolist())
+                side_watch = watch_df[watch_df["_side"] == side].copy()
+                if taken:
+                    side_watch = side_watch[~side_watch["ticker"].astype(str).str.upper().isin(taken)].copy()
+                selected_parts.append(side_watch.head(need))
+
+        out = (
+            pd.concat(selected_parts, axis=0, ignore_index=False)
+            if selected_parts
+            else work.iloc[0:0].copy()
+        )
+        out = out.drop_duplicates(subset=["ticker", "_side"], keep="first").copy()
+        out = _sort_best_first(out, p, include_review_rank=False)
+        out = out.drop(columns=["_side"], errors="ignore")
+        out["review_rank"] = np.arange(1, len(out) + 1)
+        return out
+
     # Tier 2 first, then tier 1, then optionally tier 0
     t2 = df[df["action_tier"] == 2].copy().head(max(0, p.max_tier2))
     t1 = df[df["action_tier"] == 1].copy().head(max(0, p.max_tier1))
@@ -281,11 +501,14 @@ def select_review_universe(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         out = pd.concat([out, t0], axis=0)
 
     # If still short (no tier0 requested or no rows), keep what we have
-    out = out.drop_duplicates(subset=["ticker"], keep="first")
+    dedupe_side = out.apply(infer_side, axis=1)
+    out = out.assign(_dedupe_side=dedupe_side.values)
+    out = out.drop_duplicates(subset=["ticker", "_dedupe_side"], keep="first")
     out = out.head(max(0, p.total_review)).copy()
 
     # Re-rank within the review subset
-    out = out.sort_values(["action_tier", "watch_score", "watch_rank"], ascending=[False, False, True], kind="mergesort")
+    out = _sort_best_first(out, p, include_review_rank=False)
+    out = out.drop(columns=["_dedupe_side"], errors="ignore")
     out["review_rank"] = np.arange(1, len(out) + 1)
 
     return out
@@ -306,7 +529,7 @@ def load_market_risk_mult(p: Params) -> Tuple[float, str]:
     If a Step 4 regime CSV is provided, attempt to read `risk_mult` from it.
     On failure:
       - if --strict-regime, raise SystemExit
-      - else, fall back to 1.0
+      - else, clamp floor to 0.25
     """
     if p.regime_csv is None:
         return 1.0, "none"
@@ -322,8 +545,10 @@ def load_market_risk_mult(p: Params) -> Tuple[float, str]:
         # Step 4 outputs one-row summary. Use the first row.
         row0 = rg.iloc[0]
         rm = _safe_float(row0.get("risk_mult"), default=np.nan)
-        if not np.isfinite(rm) or rm <= 0:
+        if not np.isfinite(rm):
             raise ValueError("missing/invalid risk_mult")
+        if rm <= 0:
+            return 0.25, f"{p.regime_csv} (nonpositive risk_mult clamped to 0.25)"
 
         # Optional context string for logs
         asof = str(row0.get("asof", "")).strip()
@@ -336,7 +561,7 @@ def load_market_risk_mult(p: Params) -> Tuple[float, str]:
     except Exception as e:
         if p.strict_regime:
             raise SystemExit(f"Failed to load regime CSV '{p.regime_csv}': {e}")
-        return 1.0, f"fallback(1.0) due to: {e}"
+        return 0.25, f"fallback(0.25) due to: {e}"
 
 
 
@@ -351,12 +576,11 @@ def infer_side(row: pd.Series) -> str:
     if "SHORT" in wd:
         return "SHORT"
 
-    v = _safe_float(row.get("vwap_dist_pct"), default=np.nan)
-    if np.isfinite(v):
-        if v > 0:
-            return "LONG"
-        if v < 0:
-            return "SHORT"
+    bb = str(row.get("behavior_bias", "")).upper().strip()
+    if bb == "BULL":
+        return "LONG"
+    if bb == "BEAR":
+        return "SHORT"
 
     return "SKIP"
 
@@ -470,8 +694,9 @@ def readiness_check(row: pd.Series, p: Params, entry_price: float, side: str, *,
     if not np.isfinite(last_close) or last_close <= 0:
         return 0, "missing_last_close"
 
-    if int(vwap_unpinned) != 1:
-        return 0, "vwap_pinned"
+    if not p.comparison_mode:
+        if int(vwap_unpinned) != 1:
+            return 0, "vwap_pinned"
 
     if side not in {"LONG", "SHORT"}:
         return 0, "bad_direction"
@@ -481,14 +706,15 @@ def readiness_check(row: pd.Series, p: Params, entry_price: float, side: str, *,
         if sf in {"LONG", "SHORT"} and side != sf:
             return 0, "side_filter"
 
-    # Slippage cap
-    absdiff = abs(entry_price - last_close)
-    cap1 = p.slippage_cap_pct * last_close
-    cap2 = p.slippage_atr_mult * _clip_nonneg(atr_pct) * last_close
+    if not p.comparison_mode:
+        # Slippage cap
+        absdiff = abs(entry_price - last_close)
+        cap1 = p.slippage_cap_pct * last_close
+        cap2 = p.slippage_atr_mult * _clip_nonneg(atr_pct) * last_close
 
-    cap = min(cap1, cap2) if (cap2 and cap2 > 0) else cap1
-    if absdiff > cap:
-        return 0, "slippage_cap"
+        cap = min(cap1, cap2) if (cap2 and cap2 > 0) else cap1
+        if absdiff > cap:
+            return 0, "slippage_cap"
 
     return 1, ""
 
@@ -562,6 +788,10 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
                 "regime": str(row.get("entry_regime", "")).upper().strip(),
                 "lane_norm": str(row.get("lane_norm", "")).upper().strip(),
                 "watch_score": float(_safe_float(row.get("watch_score"), 0.0)),
+                "final_score": float(_safe_float(row.get("final_score"), 0.0)),
+                "qr_score": float(_safe_float(row.get("qr_score"), 0.0)),
+                "timing_score": float(_safe_float(row.get("timing_score"), 0.0)),
+                "days_since_signal": float(_safe_float(row.get("days_since_signal"), np.nan)),
                 "action_tier": int(row.get("action_tier", 0)),
                 "review_rank": int(row.get("review_rank", 0)),
                 "readiness_pass": int(readiness_pass),
@@ -572,8 +802,45 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         )
 
     out = pd.DataFrame(rows)
-    # Best-first ordering: action_tier desc, watch_score desc, review_rank asc
-    out = out.sort_values(["action_tier", "watch_score", "review_rank"], ascending=[False, False, True], kind="mergesort")
+    if out.empty:
+        return pd.DataFrame(
+            columns=[
+                "ticker",
+                "side",
+                "entry_type",
+                "entry_price",
+                "entry_price_source",
+                "stop_price",
+                "stop_rule",
+                "risk_per_share",
+                "risk_budget_dollars",
+                "market_risk_mult",
+                "effective_risk_budget_dollars",
+                "alloc_risk_budget_dollars",
+                "shares",
+                "notional",
+                "tp1",
+                "tp2",
+                "tp3",
+                "time_stop_days",
+                "regime",
+                "lane_norm",
+                "watch_score",
+                "final_score",
+                "qr_score",
+                "timing_score",
+                "days_since_signal",
+                "action_tier",
+                "review_rank",
+                "readiness_pass",
+                "readiness_fail_reason",
+                "why",
+                "fill_reason",
+                "action_ready_rank",
+            ]
+        )
+    # Best-first ordering using selected rank model.
+    out = _sort_best_first(out, p, include_review_rank=True)
 
     # Action-ready subset ordering within file
     out["action_ready_rank"] = 0
@@ -603,7 +870,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     allocated_mask = (out["shares"].fillna(0).astype(int) > 0)
     allocated_count = int(allocated_mask.sum())
 
-    if min_trades > 0 and allocated_count < min_trades and fill_from in {"WATCH", "RESEARCH"}:
+    if (not p.comparison_mode) and min_trades > 0 and allocated_count < min_trades and fill_from in {"WATCH", "RESEARCH"}:
         need = min_trades - allocated_count
 
         if fill_from == "WATCH":
@@ -615,7 +882,15 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
 
         pool = pool[_eligible_fill_mask(pool)].copy()
         # Best-first by same ordering already present
-        pool = pool.sort_values(["watch_score", "review_rank"], ascending=[False, True], kind="mergesort")
+        rank_col = _rank_metric_col(p)
+        sort_cols = [c for c in [rank_col, "watch_score", "review_rank", "ticker"] if c in pool.columns]
+        sort_asc = []
+        for c in sort_cols:
+            if c in {"review_rank", "ticker"}:
+                sort_asc.append(True)
+            else:
+                sort_asc.append(False)
+        pool = pool.sort_values(sort_cols, ascending=sort_asc, kind="mergesort")
 
         to_fill = pool.head(max(0, need))
 
@@ -642,7 +917,7 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
     return out
 
 
-def build_execution_orders(trade_sheet: pd.DataFrame) -> pd.DataFrame:
+def build_execution_orders(trade_sheet: pd.DataFrame, p: Params) -> pd.DataFrame:
     # Only orders that pass readiness and have shares (including fills)
     t = trade_sheet.copy()
     m = (t["readiness_pass"] == 1) & (t["shares"] > 0)
@@ -668,8 +943,13 @@ def build_execution_orders(trade_sheet: pd.DataFrame) -> pd.DataFrame:
         }
     )
 
-    # Keep deterministic priority ordering
-    out = out.assign(_pri=t["watch_score"].astype(float).values)
+    # Keep deterministic priority ordering using selected rank model.
+    rank_col = _rank_metric_col(p)
+    if rank_col in t.columns:
+        pri = pd.to_numeric(t[rank_col], errors="coerce").fillna(0.0).astype(float).values
+    else:
+        pri = pd.to_numeric(t["watch_score"], errors="coerce").fillna(0.0).astype(float).values
+    out = out.assign(_pri=pri)
     out = out.sort_values(["_pri", "ticker"], ascending=[False, True], kind="mergesort").drop(columns=["_pri"])
     out["order_rank"] = np.arange(1, len(out) + 1)
 
@@ -764,7 +1044,7 @@ def main() -> int:
 
     market_risk_mult, market_risk_src = load_market_risk_mult(p)
     trade_sheet = build_trade_sheet(review, p)
-    orders = build_execution_orders(trade_sheet)
+    orders = build_execution_orders(trade_sheet, p)
 
     trade_path = p.out_dir / f"step7_trade_sheet_{p.asof_date}{tier}.csv"
     orders_path = p.out_dir / f"step7_orders_{p.asof_date}{tier}.csv"
@@ -792,6 +1072,10 @@ def main() -> int:
             "side",
             "action_tier",
             "watch_score",
+            "final_score",
+            "qr_score",
+            "timing_score",
+            "days_since_signal",
             "entry_price",
             "stop_price",
             "shares",

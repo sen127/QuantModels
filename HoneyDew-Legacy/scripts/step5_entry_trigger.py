@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from datetime import datetime, date
+import os
 import uuid
 from datetime import timezone
 from pathlib import Path
@@ -23,6 +24,15 @@ try:
     from utilities.data_access.ohlcv_daily import get_ohlcv_daily
 except Exception:
     get_ohlcv_daily = None
+try:
+    from utilities.alpha_vantage import fetch_raw as av_fetch_raw
+except Exception:
+    av_fetch_raw = None
+try:
+    from utilities.postgres import postgres_available, query_postgres_df_readonly
+except Exception:
+    postgres_available = None
+    query_postgres_df_readonly = None
 
 
 @dataclass
@@ -172,6 +182,237 @@ def _sleep(sec: float) -> None:
     if sec and sec > 0:
         import time
         time.sleep(sec)
+
+
+def _safe_sql_ident(name: str, default: str) -> str:
+    s = str(name or "").strip()
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s):
+        return s
+    return default
+
+
+def _query_earnings_calendar_rows(
+    tickers: List[str],
+    *,
+    asof_date: str,
+    min_signal_date: date,
+    table_name: str,
+) -> pd.DataFrame:
+    cols = ["ticker", "report_date"]
+    if not tickers or postgres_available is None or query_postgres_df_readonly is None:
+        return pd.DataFrame(columns=cols)
+    try:
+        if not postgres_available():
+            return pd.DataFrame(columns=cols)
+    except Exception:
+        return pd.DataFrame(columns=cols)
+
+    uniq = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
+    if not uniq:
+        return pd.DataFrame(columns=cols)
+
+    asof_ts = pd.to_datetime(asof_date, errors="coerce")
+    asof_dt = pd.Timestamp(asof_ts).date() if not pd.isna(asof_ts) else date.today()
+    table = _safe_sql_ident(table_name, "av_earnings_calendar_daily")
+    q = f"""
+        SELECT
+            ticker,
+            report_date
+        FROM public.{table}
+        WHERE ticker = ANY(%s)
+          AND report_date >= %s
+          AND first_seen_asof <= %s
+          AND last_seen_asof >= %s
+        ORDER BY ticker, report_date
+    """
+    try:
+        got = query_postgres_df_readonly(q, params=[list(uniq), min_signal_date, asof_dt, asof_dt])
+    except Exception:
+        return pd.DataFrame(columns=cols)
+    if got is None or got.empty:
+        return pd.DataFrame(columns=cols)
+
+    out = got.copy()
+    out["ticker"] = out.get("ticker", "").astype(str).str.strip().str.upper()
+    out["report_date"] = pd.to_datetime(out.get("report_date"), errors="coerce").dt.normalize()
+    out = out.dropna(subset=["ticker", "report_date"]).drop_duplicates(subset=["ticker", "report_date"], keep="first")
+    out = out.sort_values(["ticker", "report_date"], ascending=[True, True]).reset_index(drop=True)
+    return out[["ticker", "report_date"]]
+
+
+def _attach_next_earnings_date_from_db(df: pd.DataFrame, *, asof_date: str, verbose: bool = False) -> pd.DataFrame:
+    out = df.copy()
+    if "next_earnings_date" not in out.columns:
+        out["next_earnings_date"] = ""
+    if out.empty or "ticker" not in out.columns:
+        return out
+
+    signal_dt = pd.to_datetime(out.get("signal_date"), errors="coerce").dt.normalize()
+    if signal_dt.isna().all() and "last_date" in out.columns:
+        signal_dt = pd.to_datetime(out.get("last_date"), errors="coerce").dt.normalize()
+
+    left = pd.DataFrame(
+        {
+            "_row_id": out.index,
+            "ticker": out.get("ticker", "").astype(str).str.strip().str.upper(),
+            "signal_date": signal_dt,
+        }
+    )
+    left = left.dropna(subset=["ticker", "signal_date"]).sort_values(["signal_date", "ticker"], ascending=[True, True])
+    if left.empty:
+        return out
+
+    min_signal_date = pd.Timestamp(left["signal_date"].min()).date()
+    table_name = os.getenv("HD_EARNINGS_TABLE", "av_earnings_calendar_daily")
+    cal = _query_earnings_calendar_rows(
+        tickers=left["ticker"].dropna().astype(str).tolist(),
+        asof_date=asof_date,
+        min_signal_date=min_signal_date,
+        table_name=table_name,
+    )
+    if cal.empty:
+        if verbose:
+            print(f"Step5 earnings lookup: no rows from public.{_safe_sql_ident(table_name, 'av_earnings_calendar_daily')} for asof={asof_date}")
+        return out
+
+    joined = pd.merge_asof(
+        left.sort_values(["signal_date", "ticker"]),
+        cal.sort_values(["report_date", "ticker"]),
+        by="ticker",
+        left_on="signal_date",
+        right_on="report_date",
+        direction="forward",
+        allow_exact_matches=True,
+    )
+
+    calc_next = pd.Series(pd.NaT, index=out.index, dtype="datetime64[ns]")
+    ridx = joined["_row_id"].values
+    calc_next.loc[ridx] = joined["report_date"].values
+
+    cur_next = pd.to_datetime(out.get("next_earnings_date"), errors="coerce")
+    final_next = cur_next.where(cur_next.notna(), calc_next)
+    out["next_earnings_date"] = pd.to_datetime(final_next, errors="coerce").dt.strftime("%Y-%m-%d")
+    out.loc[pd.to_datetime(final_next, errors="coerce").isna(), "next_earnings_date"] = ""
+
+    if verbose:
+        hits = int(pd.to_datetime(out["next_earnings_date"], errors="coerce").notna().sum())
+        print(f"Step5 earnings lookup: populated {hits}/{len(out)} next_earnings_date rows")
+    return out
+
+
+def _safe_num(v: Any) -> float | None:
+    x = pd.to_numeric(v, errors="coerce")
+    if pd.isna(x):
+        return None
+    return float(x)
+
+
+def _extract_quick_ratio(payload: Dict[str, Any]) -> tuple[float | None, str]:
+    if not isinstance(payload, dict):
+        return None, ""
+    q = payload.get("quarterlyReports", [])
+    if not isinstance(q, list) or not q:
+        return None, ""
+
+    best = None
+    best_dt = pd.NaT
+    for rec in q:
+        if not isinstance(rec, dict):
+            continue
+        d = pd.to_datetime(rec.get("fiscalDateEnding"), errors="coerce")
+        if best is None:
+            best, best_dt = rec, d
+            continue
+        if pd.isna(best_dt) and not pd.isna(d):
+            best, best_dt = rec, d
+            continue
+        if (not pd.isna(d)) and (pd.isna(best_dt) or d > best_dt):
+            best, best_dt = rec, d
+
+    if best is None:
+        return None, ""
+
+    assets = _safe_num(best.get("totalCurrentAssets"))
+    inv = _safe_num(best.get("inventory"))
+    cash = _safe_num(best.get("cashAndCashEquivalentsAtCarryingValue"))
+    recv = _safe_num(best.get("currentNetReceivables"))
+    liab = _safe_num(best.get("totalCurrentLiabilities"))
+    fiscal = pd.to_datetime(best.get("fiscalDateEnding"), errors="coerce")
+    fiscal_txt = fiscal.strftime("%Y-%m-%d") if not pd.isna(fiscal) else ""
+
+    if liab is None or liab <= 0:
+        return None, fiscal_txt
+
+    # Primary (Finviz/Yahoo-aligned): (Current Assets - Inventory) / Current Liabilities.
+    if assets is not None:
+        quick_assets = assets - (inv if inv is not None else 0.0)
+        if quick_assets < 0:
+            quick_assets = assets
+        return (quick_assets / liab), fiscal_txt
+
+    # Fallback when totalCurrentAssets is unavailable.
+    if cash is None:
+        return None, fiscal_txt
+    if recv is None:
+        return (cash / liab), fiscal_txt
+    return ((cash + recv) / liab), fiscal_txt
+
+
+def _attach_quick_ratio_from_av(
+    df: pd.DataFrame,
+    *,
+    verbose: bool = False,
+    only_entry_watch: bool = True,
+) -> pd.DataFrame:
+    out = df.copy()
+    if "quick_ratio" not in out.columns:
+        out["quick_ratio"] = np.nan
+    if "quick_ratio_fiscal_date" not in out.columns:
+        out["quick_ratio_fiscal_date"] = ""
+    if out.empty or "ticker" not in out.columns or av_fetch_raw is None:
+        return out
+
+    if only_entry_watch:
+        entry_s = pd.to_numeric(out.get("entry_signal", 0), errors="coerce").fillna(0).astype(int)
+        watch_s = pd.to_numeric(out.get("watch_signal", 0), errors="coerce").fillna(0).astype(int)
+        mask = (entry_s == 1) | (watch_s == 1)
+    else:
+        mask = pd.Series(True, index=out.index)
+
+    if not mask.any():
+        return out
+
+    tser = out.loc[mask, "ticker"].astype(str).str.strip().str.upper()
+    tickers = sorted(set(t for t in tser.tolist() if t))
+    if not tickers:
+        return out
+
+    qr_map: Dict[str, float] = {}
+    fd_map: Dict[str, str] = {}
+    for t in tickers:
+        try:
+            payload = av_fetch_raw("BALANCE_SHEET", {"symbol": t})
+            qr, fd = _extract_quick_ratio(payload if isinstance(payload, dict) else {})
+            if qr is not None and np.isfinite(float(qr)):
+                qr_map[t] = float(qr)
+            if fd:
+                fd_map[t] = str(fd)
+        except Exception:
+            # Keep Step5 deterministic even if vendor call fails/throttles.
+            continue
+
+    if not qr_map and not fd_map:
+        if verbose:
+            print("Step5 quick_ratio lookup: no usable BALANCE_SHEET rows")
+        return out
+
+    t_norm = out["ticker"].astype(str).str.strip().str.upper()
+    out.loc[mask, "quick_ratio"] = t_norm[mask].map(qr_map).astype(float)
+    out.loc[mask, "quick_ratio_fiscal_date"] = t_norm[mask].map(fd_map).fillna("").astype(str)
+    if verbose:
+        hit_qr = int(pd.to_numeric(out.loc[mask, "quick_ratio"], errors="coerce").notna().sum())
+        print(f"Step5 quick_ratio lookup: populated {hit_qr}/{int(mask.sum())} rows")
+    return out
 
 
 # === Run identifier helpers ===
@@ -1497,6 +1738,9 @@ def main() -> int:
     out["asof_date"] = out["asof_date"].fillna("").astype(str)
     out["signal_date"] = out["signal_date"].fillna("").astype(str)
 
+    # Populate next earnings date for visibility (no filtering/gating logic).
+    out = _attach_next_earnings_date_from_db(out, asof_date=str(p.asof_date or ""), verbose=bool(p.verbose))
+
     # Build signal_key once for CSV + parquet (do not mutate later)
     for c in ["ticker", "signal_date", "tier_mode", "entry_regime", "entry_direction"]:
         if c not in out.columns:
@@ -1511,6 +1755,8 @@ def main() -> int:
 
     # Add deterministic scoring/ranking (does NOT change signal logic)
     out = compute_watch_scores(out, p)
+    # Vendor-side balance-sheet quick ratio visibility (entry/watch rows only).
+    out = _attach_quick_ratio_from_av(out, verbose=bool(p.verbose), only_entry_watch=True)
 
     downloaded_ok = int((~out["why"].astype(str).fillna("").str.contains("download_fail", case=False, regex=False)).sum())
 
@@ -1544,6 +1790,8 @@ def main() -> int:
     sig_path = p.out_dir / f"step5_signals_{p.in_csv.stem}.csv"
     if p.scan_days and p.scan_days > 1:
         signals = pd.DataFrame(signal_rows)
+        signals = _attach_next_earnings_date_from_db(signals, asof_date=str(p.asof_date or ""), verbose=False)
+        signals = _attach_quick_ratio_from_av(signals, verbose=False, only_entry_watch=False)
         signals = compute_and_rank_subset(signals, p)
         # Do NOT re-sort by ticker/date; keep best-first ordering.
         signals.to_csv(sig_path, index=False)
@@ -1581,6 +1829,8 @@ def main() -> int:
             cols_base = [
                 "ticker", "entry_regime", "lane", "lane_norm", "latent_ok", "compression_score", "vol_persist_60d", "absorption_count", "behavior_bias",
                 "entry_direction", "entry_signal", "watch_direction", "watch_signal", "watch_score", "watch_rank", "action_tier", "action_rank", "last_date",
+                "next_earnings_date",
+                "quick_ratio", "quick_ratio_fiscal_date",
                 "range_high", "range_low", "range_pct", "atr_pct", "eff_buffer", "buffer_source", "long_trigger", "short_trigger",
                 "last_close", "vol_ma", "last_volume", "vol_expansion",
                 "anchored_vwap", "vwap_dist_pct", "vwap_unpinned",
