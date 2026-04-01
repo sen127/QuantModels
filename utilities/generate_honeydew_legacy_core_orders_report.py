@@ -467,63 +467,21 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
     lines.append("")
 
     if not allowed.empty:
-        lines.append("Allowed Orders:")
+        lines.append("Allowed Orders (ticker,side,qty,order_type,entry_price,stop_price,order_rank):")
         show = allowed.sort_values(
-            ["class_priority", "rr_final", "quality_score", "watch_score"],
-            ascending=[False, False, False, False],
+            ["order_rank", "ticker"],
+            ascending=[True, True],
             kind="mergesort",
         )
-        for i, (_, r) in enumerate(show.iterrows(), 1):
-            wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
-            ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
-            conv = _conversion_label(r)
-            earn = _earnings_note(r.get("ticker", ""), earnings_map)
+        for _, r in show.iterrows():
             qty = _fmt_int(r.get("qty", r.get("shares")))
             otype = str(r.get("order_type", "")).upper().strip() or "n/a"
             orank = _fmt_int(r.get("order_rank"), 0)
-            earn_seg = f" | Earnings={earn}" if earn else ""
             lines.append(
-                f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
-                f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
-                f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
-                f"Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} | "
-                f"Order={otype} Rank={orank} Qty={qty} | "
-                f"Entry={_fmt_num(r.get('entry_price'))} Stop={_fmt_num(r.get('stop_price'))} TP2={_fmt_num(r.get('tp2'))} | "
-                f"Shares={_fmt_int(r.get('shares'))} Hold={_fmt_int(r.get('target_hold_bdays'))}d | "
-                f"Kelly={_fmt_pct(r.get('kelly_fraction'))} Risk=${_fmt_usd(r.get('alloc_risk_budget_dollars'))}{earn_seg}"
+                f"{r.get('ticker','')},{r.get('side','')},{qty},{otype},{_fmt_num(r.get('entry_price'))},{_fmt_num(r.get('stop_price'))},{orank}"
             )
-        lines.append("")
     else:
         lines.append("Allowed Orders: None")
-        lines.append("")
-
-    if not slippage_blocked.empty:
-        lines.append("Slippage-Cap Blocked Signals (top by class/score):")
-        show = slippage_blocked.sort_values(
-            ["class_priority", "quality_score", "watch_score"],
-            ascending=[False, False, False],
-            kind="mergesort",
-        ).head(5)
-        for i, (_, r) in enumerate(show.iterrows(), 1):
-            wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
-            ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
-            conv = _conversion_label(r)
-            earn = _earnings_note(r.get("ticker", ""), earnings_map)
-            earn_seg = f" | Earnings={earn}" if earn else ""
-            lines.append(
-                f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
-                f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
-                f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
-                f"reason={r.get('blocked_reason_code','')} | Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} "
-                f"Shares={_fmt_int(r.get('shares'))}{earn_seg}"
-            )
-        lines.append("")
-        rc = slippage_blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
-        rc = rc[rc != ""]
-        if len(rc) > 0:
-            lines.append("Blocked Reason Breakdown:")
-            for k, v in rc.value_counts().items():
-                lines.append(f"- {k}: {int(v)}")
     return "\n".join(lines)
 
 
@@ -570,104 +528,38 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             out.append(f"<div style='margin-top:8px;color:#111;'>{html.escape(narrative)}</div>")
         out.append("</section>")
 
-    # Allowed orders
+    # Allowed orders (minimal fields only)
     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
     out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Allowed Orders</h2>")
     if allowed.empty:
         out.append("<div>None.</div>")
     else:
         show = allowed.sort_values(
-            ["class_priority", "rr_final", "quality_score", "watch_score"],
-            ascending=[False, False, False, False],
+            ["order_rank", "ticker"],
+            ascending=[True, True],
             kind="mergesort",
         )
-        for _, r in show.iterrows():
-            wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
-            ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
-            conv = _conversion_label(r)
-            earn = _earnings_note(r.get("ticker", ""), earnings_map)
-            qty = _fmt_int(r.get("qty", r.get("shares")))
-            otype = str(r.get("order_type", "")).upper().strip() or "n/a"
-            orank = _fmt_int(r.get("order_rank"), 0)
-            out.append("<div style='background:#ffffff;border:1px solid #e6e6e6;border-radius:10px;padding:10px;margin:8px 0;'>")
-            out.append("<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>")
-            out.append(f"<div style='font-weight:900;'><b>{html.escape(str(r.get('ticker','')))}</b></div>")
-            out.append(_badge(str(r.get("side", ""))))
-            out.append(f"<div style='color:#334155;'>Class: <b>{html.escape(str(r.get('signal_class','')))}</b> | Book: <b>{html.escape(str(r.get('book','')))}</b></div>")
-            out.append("</div>")
-            out.append(
-                "<div style='margin-top:4px;color:#334155;'>"
-                f"System: <b>{html.escape(str(r.get('v6_system_id','')))}</b> "
-                f"| Ver: <b>{html.escape(ver)}</b> | Conv: <b>{html.escape(conv)}</b> | "
-                f"WR: <b>{_fmt_pct(wr, 1)}</b> | Avg: <b>{_fmt_pct_signed(avg, 1)}</b> | "
-                f"MaxW: <b>{_fmt_pct_signed(max_win, 1)}</b> | MaxL: <b>{_fmt_pct_signed(max_loss, 1)}</b> | "
-                f"Stop: <b>{_fmt_pct(stop, 1)}</b>"
-                "</div>"
-            )
-            out.append(
-                "<div style='margin-top:6px;color:#111;'>"
-                f"Q={_fmt_num(r.get('quality_score'))}, RR={_fmt_num(r.get('rr_final'))}, "
-                f"OrderType={html.escape(otype)}, OrderRank={orank}, Qty={qty}, "
-                f"Entry={_fmt_num(r.get('entry_price'))}, Stop={_fmt_num(r.get('stop_price'))}, TP2={_fmt_num(r.get('tp2'))}, "
-                f"Shares={_fmt_int(r.get('shares'))}, Hold={_fmt_int(r.get('target_hold_bdays'))}d, "
-                f"Kelly={_fmt_pct(r.get('kelly_fraction'))}, Risk=${_fmt_usd(r.get('alloc_risk_budget_dollars'))}"
-                "</div>"
-            )
-            if earn:
-                out.append(f"<div style='margin-top:4px;color:#8a1020;'><b>Earnings:</b> {html.escape(earn)}</div>")
-            out.append("</div>")
-    out.append("</section>")
-
-    # Slippage-cap blocked signals only.
-    if not slippage_blocked.empty:
-        out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
-        out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Slippage-Cap Blocked Signals</h2>")
-        show = slippage_blocked.sort_values(
-            ["class_priority", "quality_score", "watch_score"],
-            ascending=[False, False, False],
-            kind="mergesort",
-        ).head(5)
         out.append("<div style='overflow-x:auto;'>")
         out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;'>")
         out.append("<thead><tr>")
-        for h in ["Ticker", "Side", "Class", "Book", "System", "Ver", "Conv", "WR", "Avg", "MaxW", "MaxL", "Stop", "Reason", "Q", "RR", "Shares", "Earnings<=5d"]:
+        for h in ["Ticker", "Side", "Qty", "Order Type", "Entry Price", "Stop Price", "Order Rank"]:
             out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 4px;color:#334155;'>{h}</th>")
         out.append("</tr></thead><tbody>")
         for _, r in show.iterrows():
-            wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
-            ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
-            conv = _conversion_label(r)
-            earn = _earnings_note(r.get("ticker", ""), earnings_map)
+            qty = _fmt_int(r.get("qty", r.get("shares")))
+            otype = str(r.get("order_type", "")).upper().strip() or "n/a"
+            orank = _fmt_int(r.get("order_rank"), 0)
             out.append("<tr>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('ticker','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('side','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('signal_class','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('book','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('v6_system_id','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(ver)}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(conv)}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct(wr, 1)}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct_signed(avg, 1)}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct_signed(max_win, 1)}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct_signed(max_loss, 1)}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct(stop, 1)}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('blocked_reason_code','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('quality_score'))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('rr_final'))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_int(r.get('shares'))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(earn)}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{qty}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(otype)}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('entry_price'))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('stop_price'))}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{orank}</td>")
             out.append("</tr>")
         out.append("</tbody></table></div>")
-
-        rc = slippage_blocked["blocked_reason_code"].fillna("").astype(str).str.strip()
-        rc = rc[rc != ""]
-        if len(rc) > 0:
-            out.append("<div style='margin-top:10px;color:#334155;'><b>Blocked Reason Breakdown</b></div>")
-            out.append("<ul style='margin:6px 0 0 18px;padding:0;'>")
-            for k, v in rc.value_counts().items():
-                out.append(f"<li>{html.escape(str(k))}: <b>{int(v)}</b></li>")
-            out.append("</ul>")
-        out.append("</section>")
+    out.append("</section>")
 
     out.append("</div></div></body></html>")
     return "".join(out)
