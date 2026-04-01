@@ -486,10 +486,9 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], 
             for i, (_, r) in enumerate(tdf.iterrows(), 1):
                 qty = _fmt_int(r.get("qty", r.get("shares")))
                 orank = _fmt_int(r.get("order_rank"), 0)
-                ppct = _portfolio_pct(r.get("entry_price"), qty, portfolio_size_usd)
                 lines.append(f"{i}. {r.get('ticker','')} {r.get('side','')}")
                 lines.append(
-                    f"Qty {qty} | Portfolio% {_fmt_num(ppct)} | Entry {_fmt_num(r.get('entry_price'))} | Stop {_fmt_num(r.get('stop_price'))} | Rank {orank}"
+                    f"Qty {qty} | Entry {_fmt_num(r.get('entry_price'))} | Stop {_fmt_num(r.get('stop_price'))} | Rank {orank}"
                 )
                 lines.append("")
     else:
@@ -577,13 +576,12 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], 
             out.append("<div style='overflow-x:auto;'>")
             out.append("<table style='border-collapse:separate;border-spacing:0;width:100%;font-size:12px;background:#ffffff;border:1px solid #dbe3f0;border-radius:10px;overflow:hidden;'>")
             out.append("<thead><tr>")
-            for h in ["Ticker", "Side", "Qty", "Portfolio %", "Entry Price", "Stop Price", "Order Rank"]:
+            for h in ["Ticker", "Side", "Qty", "Entry Price", "Stop Price", "Order Rank"]:
                 out.append(f"<th style='text-align:left;padding:8px 8px;color:#1e293b;background:#eef4ff;border-bottom:1px solid #dbe3f0;font-weight:800;'>{h}</th>")
             out.append("</tr></thead><tbody>")
             for _, r in tdf.iterrows():
                 qty = _fmt_int(r.get("qty", r.get("shares")))
                 orank = _fmt_int(r.get("order_rank"), 0)
-                ppct = _portfolio_pct(r.get("entry_price"), qty, portfolio_size_usd)
                 side_txt = str(r.get("side", "")).upper().strip()
                 side_color = "#0b6b2a" if side_txt == "LONG" else ("#8a1020" if side_txt == "SHORT" else "#334155")
                 side_bg = "#e7f7ed" if side_txt == "LONG" else ("#fdecec" if side_txt == "SHORT" else "#f1f5f9")
@@ -595,7 +593,6 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], 
                     "</td>"
                 )
                 out.append(f"<td style='padding:8px 8px;border-bottom:1px solid #eef2f7;font-weight:700;color:#0f172a;'>{qty}</td>")
-                out.append(f"<td style='padding:8px 8px;border-bottom:1px solid #eef2f7;font-weight:700;color:#0f172a;'>{_fmt_num(ppct)}%</td>")
                 out.append(f"<td style='padding:8px 8px;border-bottom:1px solid #eef2f7;'>{_fmt_num(r.get('entry_price'))}</td>")
                 out.append(f"<td style='padding:8px 8px;border-bottom:1px solid #eef2f7;'>{_fmt_num(r.get('stop_price'))}</td>")
                 out.append(f"<td style='padding:8px 8px;border-bottom:1px solid #eef2f7;font-weight:700;color:#334155;'>{orank}</td>")
