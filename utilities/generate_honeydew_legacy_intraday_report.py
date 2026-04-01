@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+import json
 import os
 import smtplib
 from email.mime.multipart import MIMEMultipart
@@ -200,6 +201,25 @@ def _build_report(live_dir: Path, asof_ts: dt.datetime) -> Dict[str, str]:
     return {"subject": subject, "html": "\n".join(html_parts), "text": "\n".join(text_lines)}
 
 
+def _load_latest_summary(live_dir: Path) -> Dict[str, object]:
+    reports_dir = live_dir / "reports"
+    if not reports_dir.exists():
+        return {}
+    files = sorted(reports_dir.glob("step7c_intraday_summary_*.json"), key=lambda p: p.stat().st_mtime)
+    if not files:
+        return {}
+    latest = files[-1]
+    try:
+        with latest.open("r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict):
+            d["_path"] = str(latest)
+            return d
+    except Exception:
+        pass
+    return {}
+
+
 def _send_email(subject: str, text_body: str, html_body: str) -> None:
     smtp_host = os.getenv("REPORT_SMTP_HOST", "").strip()
     smtp_port = int((os.getenv("REPORT_SMTP_PORT", "587") or "587").strip())
@@ -247,7 +267,39 @@ def main() -> int:
 
     live_dir = Path(args.live_dir).expanduser().resolve()
     now = dt.datetime.now()
+
+    latest_summary = _load_latest_summary(live_dir)
+    try:
+        universe_count = int(latest_summary.get("universe_count", 0))
+        stale_mark_rows = int(latest_summary.get("stale_mark_rows", 0))
+        fetch_err_5m = int(latest_summary.get("fetch_error_count_5m", 0))
+        fetch_err_15m = int(latest_summary.get("fetch_error_count_15m", 0))
+    except Exception:
+        universe_count, stale_mark_rows, fetch_err_5m, fetch_err_15m = 0, 0, 0, 0
+
     report = _build_report(live_dir=live_dir, asof_ts=now)
+    is_stale = bool(universe_count > 0 and stale_mark_rows > 0)
+    is_full_stale = bool(universe_count > 0 and stale_mark_rows >= universe_count)
+    if is_stale:
+        stale_tag = "FULL_STALE" if is_full_stale else "PARTIAL_STALE"
+        stale_line = (
+            f"{stale_tag}: stale_marks={stale_mark_rows}/{universe_count} | "
+            f"fetch_errors_5m={fetch_err_5m} | fetch_errors_15m={fetch_err_15m}"
+        )
+        report["subject"] = f"[{stale_tag}] {report['subject']}"
+        report["text"] = f"{stale_line}\n\n{report['text']}"
+        report["html"] = (
+            "<div style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;'>"
+            "<div style='border:1px solid #F04438;background:#FEF3F2;color:#7A271A;padding:10px 12px;"
+            "border-radius:8px;margin:0 0 12px 0;font-size:13px;'>"
+            f"<b>{html.escape(stale_tag)}</b> | stale marks: <b>{stale_mark_rows}/{universe_count}</b> | "
+            f"fetch errors 5m: <b>{fetch_err_5m}</b> | fetch errors 15m: <b>{fetch_err_15m}</b>"
+            "</div>"
+            f"{report['html']}</div>"
+        )
+        if args.verbose:
+            sp = latest_summary.get("_path", "")
+            print(f"[legacy-step7c-report] stale warning included: {stale_line} summary={sp}")
 
     if args.dry_run:
         if args.verbose:
@@ -263,4 +315,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

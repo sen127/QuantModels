@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Legacy Step7c intraday execution engine (cache-first, AlphaVantage-backed).
+"""Legacy Step7c intraday execution engine (cache-first, AV primary with Yahoo fallback).
 
 Design goals:
 - Keep HoneyDew legacy direction as the directional prior (from Step7 orders/active positions).
@@ -33,6 +33,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from utilities.alpha_vantage import fetch_intraday
+
+try:
+    import yfinance as yf
+except Exception:
+    yf = None
 
 
 # -----------------------------
@@ -170,6 +175,26 @@ def _latest_mark_from_bars(
     if not is_fresh:
         return (float("nan"), ts, age_min, 0)
     return (px, ts, age_min, 1)
+
+
+def _latest_bar_freshness(
+    bars: pd.DataFrame,
+    asof_ts: pd.Timestamp,
+    max_age_minutes: int,
+) -> Tuple[Optional[pd.Timestamp], float, int]:
+    """Return (last_bar_ts, age_minutes, is_fresh_int)."""
+    if bars is None or bars.empty:
+        return (None, float("nan"), 0)
+    z = bars.sort_values("ts").copy()
+    z["ts"] = pd.to_datetime(z["ts"], errors="coerce")
+    z = z[z["ts"].notna()]
+    z = z[z["ts"] <= asof_ts]
+    if z.empty:
+        return (None, float("nan"), 0)
+    ts = pd.Timestamp(z["ts"].iloc[-1])
+    age_min = float((asof_ts - ts).total_seconds() / 60.0)
+    is_fresh = int(np.isfinite(age_min) and age_min >= 0 and age_min <= max(1, int(max_age_minutes)))
+    return (ts, age_min, is_fresh)
 
 
 def _z_series(series: pd.Series, window: int = 60) -> pd.Series:
@@ -315,6 +340,46 @@ def _load_cached_intraday(path: Path) -> pd.DataFrame:
     return _normalize_intraday(d, ticker=str(d.get("ticker", pd.Series([""])).astype(str).iloc[0]))
 
 
+def _fetch_intraday_yahoo(
+    ticker: str,
+    interval: str,
+    asof_ts: pd.Timestamp,
+    retain_days: int,
+) -> Tuple[pd.DataFrame, str]:
+    """Best-effort Yahoo intraday fallback for stale AV snapshots."""
+    empty = pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
+    if yf is None:
+        return empty, "yahoo_unavailable"
+    yf_interval = "15m" if str(interval).strip().lower().startswith("15") else "5m"
+    start_ts = pd.Timestamp(asof_ts) - pd.Timedelta(days=max(7, int(retain_days)))
+    end_ts = pd.Timestamp(asof_ts) + pd.Timedelta(days=1)
+    try:
+        raw = yf.download(
+            str(ticker).upper().strip(),
+            start=start_ts.isoformat(),
+            end=end_ts.isoformat(),
+            interval=yf_interval,
+            auto_adjust=False,
+            progress=False,
+            threads=False,
+        )
+        if raw is None or raw.empty:
+            return empty, "yahoo_empty_response"
+        if isinstance(raw.columns, pd.MultiIndex):
+            raw.columns = [c[0] for c in raw.columns]
+        d = raw.reset_index().rename(columns={"Datetime": "ts", "Date": "ts"})
+        d["ticker"] = str(ticker).upper().strip()
+        out = _normalize_intraday(d, ticker=ticker)
+        if out.empty:
+            return empty, "yahoo_empty_normalized"
+        return out, ""
+    except Exception as exc:
+        msg = str(exc).replace("\n", " ").replace(",", ";").strip()
+        if len(msg) > 120:
+            msg = msg[:120]
+        return empty, f"yahoo_fetch_failed:{type(exc).__name__}:{msg}"
+
+
 def _refresh_intraday_one(
     ticker: str,
     interval: str,
@@ -323,7 +388,7 @@ def _refresh_intraday_one(
     retain_days: int,
     stale_minutes: int,
     use_vendor: bool,
-) -> pd.DataFrame:
+) -> Tuple[pd.DataFrame, str]:
     p = _cache_path(cache_root, interval, ticker)
     _ensure_dir(p.parent)
 
@@ -333,19 +398,48 @@ def _refresh_intraday_one(
     is_fresh = bool(pd.notna(last_ts) and pd.Timestamp(last_ts) >= fresh_limit)
 
     got = cached.copy()
+    fetch_error = ""
     if use_vendor and (not is_fresh):
+        av_status = ""
         try:
             raw = fetch_intraday(ticker, interval=interval, outputsize="full")
             vend = _normalize_intraday(raw, ticker=ticker)
             if not vend.empty:
                 got = pd.concat([cached, vend], ignore_index=True)
                 got = got.drop_duplicates(subset=["ticker", "ts"], keep="last").sort_values("ts")
-        except Exception:
+            else:
+                av_status = "av_empty_response"
+        except Exception as exc:
             # Cache-only fallback
             got = cached
+            msg = str(exc).replace("\n", " ").replace(",", ";").strip()
+            if len(msg) > 120:
+                msg = msg[:120]
+            av_status = f"av_fetch_failed:{type(exc).__name__}:{msg}"
+
+        # If AV still leaves us stale, try Yahoo fallback for this ticker.
+        last_ts_post = pd.to_datetime(got["ts"], errors="coerce").max() if not got.empty else pd.NaT
+        is_fresh_post = bool(pd.notna(last_ts_post) and pd.Timestamp(last_ts_post) >= fresh_limit)
+        if not is_fresh_post:
+            ydf, y_status = _fetch_intraday_yahoo(
+                ticker=ticker,
+                interval=interval,
+                asof_ts=asof_ts,
+                retain_days=retain_days,
+            )
+            if not ydf.empty:
+                got = pd.concat([got, ydf], ignore_index=True)
+                got = got.drop_duplicates(subset=["ticker", "ts"], keep="last").sort_values("ts")
+                fetch_error = "av_stale_yahoo_fallback_used"
+            else:
+                fetch_error = av_status or y_status or "vendor_stale_no_fallback"
+        elif av_status:
+            fetch_error = av_status
+    elif (not use_vendor) and (not is_fresh):
+        fetch_error = "vendor_disabled_stale_cache"
 
     if got.empty:
-        return got
+        return got, fetch_error
 
     floor_ts = asof_ts - pd.Timedelta(days=max(7, int(retain_days)))
     got = got[(got["ts"] >= floor_ts) & (got["ts"] <= asof_ts)].copy()
@@ -355,7 +449,7 @@ def _refresh_intraday_one(
         got.to_parquet(p, index=False)
     except Exception:
         pass
-    return got
+    return got, fetch_error
 
 
 def _fetch_intraday_universe(
@@ -367,10 +461,11 @@ def _fetch_intraday_universe(
     stale_minutes: int,
     workers: int,
     use_vendor: bool,
-) -> Dict[str, pd.DataFrame]:
+) -> Tuple[Dict[str, pd.DataFrame], Dict[str, str]]:
     out: Dict[str, pd.DataFrame] = {}
+    errs: Dict[str, str] = {}
     if not tickers:
-        return out
+        return out, errs
 
     w = max(1, int(workers))
     with ThreadPoolExecutor(max_workers=w) as ex:
@@ -390,10 +485,14 @@ def _fetch_intraday_universe(
         for fut in as_completed(fut_map):
             t = fut_map[fut]
             try:
-                out[t] = fut.result()
+                df, err = fut.result()
+                out[t] = df
+                if str(err).strip():
+                    errs[t] = str(err).strip()
             except Exception:
                 out[t] = pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
-    return out
+                errs[t] = "executor_failed"
+    return out, errs
 
 
 # -----------------------------
@@ -501,6 +600,9 @@ def _score_ticker(
     side: str,
     bars5: pd.DataFrame,
     bars15: pd.DataFrame,
+    asof_ts: pd.Timestamp,
+    stale_minutes_5m: int,
+    stale_minutes_15m: int,
 ) -> Dict[str, Any]:
     sgn = _side_sign(side)
 
@@ -520,6 +622,47 @@ def _score_ticker(
             "state_label": "Insufficient data",
             "reasons": "insufficient_intraday_bars",
         }
+
+    bar5_ts, bar5_age_min, bar5_fresh = _latest_bar_freshness(
+        bars=bars5,
+        asof_ts=asof_ts,
+        max_age_minutes=int(stale_minutes_5m),
+    )
+    if int(bar5_fresh) != 1:
+        return {
+            "ticker": ticker,
+            "side": side,
+            "score_5m": np.nan,
+            "score_15m": np.nan,
+            "score_composite": np.nan,
+            "agreement": 0,
+            "confirm_mode": "none",
+            "confirm_pass": 0,
+            "fragility": np.nan,
+            "acceptance": np.nan,
+            "direction_pressure": np.nan,
+            "state_label": "Stale 5m bars",
+            "reasons": "stale_5m_bars",
+            "bars5_last_ts": (bar5_ts.isoformat() if bar5_ts is not None else ""),
+            "bars5_age_min": float(bar5_age_min),
+            "bars15_last_ts": "",
+            "bars15_age_min": float("nan"),
+            "bars15_is_fresh": 0,
+        }
+
+    bar15_ts: Optional[pd.Timestamp] = None
+    bar15_age_min = float("nan")
+    bar15_fresh = 0
+    stale_15m = True
+    if bars15 is not None and not bars15.empty:
+        bar15_ts, bar15_age_min, bar15_fresh = _latest_bar_freshness(
+            bars=bars15,
+            asof_ts=asof_ts,
+            max_age_minutes=int(stale_minutes_15m),
+        )
+        stale_15m = int(bar15_fresh) != 1
+    if stale_15m:
+        bars15 = pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
 
     f5 = _build_intraday_features(bars5)
     if f5.empty:
@@ -559,6 +702,20 @@ def _score_ticker(
         + 0.10 * z_vwap_slope
         - 0.05 * z_div
     )
+    # Signal decay tracking: how long directional pressure has been weakening.
+    d_comp_series = pd.to_numeric(f5.get("d_comp_series"), errors="coerce").dropna()
+    if len(d_comp_series) >= 3:
+        d_comp_signed = sgn * d_comp_series
+        d_comp_delta = d_comp_signed.diff(1)
+        weakening_mask = (d_comp_delta < 0).astype(int)
+    else:
+        weakening_mask = pd.Series([0], dtype=int)
+    weakening_streak = 0
+    for v in weakening_mask.iloc[::-1].tolist():
+        if int(v) == 1:
+            weakening_streak += 1
+        else:
+            break
 
     wick = f5["upper_wick_ratio"] if side == "LONG" else f5["lower_wick_ratio"]
     z_vol_shock = _z_latest(f5["ret"].abs(), 40)
@@ -581,9 +738,11 @@ def _score_ticker(
     )
 
     e5 = 0.50 * d_score + 0.30 * acceptance - 0.20 * fragility
+    last_ret = _last_valid(f5["ret"], np.nan)
 
     # 15m confirmation score
     e15 = np.nan
+    f15 = pd.DataFrame()
     e15_series = pd.Series(dtype=float)
     if bars15 is not None and not bars15.empty and len(bars15) >= 12:
         f15 = _build_intraday_features(bars15)
@@ -625,9 +784,10 @@ def _score_ticker(
     e5_series = pd.to_numeric(f5.get("d_comp_series"), errors="coerce")
     f5_valid = f5[["ts", "d_comp_series"]].copy().dropna()
     f15_valid = pd.DataFrame(columns=["ts", "d_comp_series"])
-    if bars15 is not None and not bars15.empty and len(e15_series) > 0:
+    if not f15.empty and len(e15_series) == len(f15):
         try:
-            f15_valid = pd.DataFrame({"ts": pd.to_datetime(bars15["ts"], errors="coerce"), "d_comp_series": e15_series})
+            f15_valid = f15[["ts"]].copy()
+            f15_valid["d_comp_series"] = pd.to_numeric(e15_series, errors="coerce").to_numpy()
             f15_valid = f15_valid.dropna()
         except Exception:
             f15_valid = pd.DataFrame(columns=["ts", "d_comp_series"])
@@ -640,7 +800,7 @@ def _score_ticker(
     span_15m_ok = False
     if len(f15_valid) >= 2:
         span_15m = pd.Timestamp(f15_valid["ts"].iloc[-1]) - pd.Timestamp(f15_valid["ts"].iloc[-2])
-        span_15m_ok = bool(span_15m >= pd.Timedelta(minutes=10))
+        span_15m_ok = bool(span_15m >= pd.Timedelta(minutes=15))
     mode_a = bool(
         len(e5_series.dropna()) >= 6
         and span_5m_ok
@@ -655,10 +815,20 @@ def _score_ticker(
         and ((sgn * e15_series.tail(2)) > 0).all()
         and (sgn * e5) > 0.05
     )
-    mode_c = bool(abs(e5) >= 1.5 and agreement == 1 and len(e5_series.dropna()) >= 2 and ((sgn * e5_series.tail(2)) > 0).all())
+    mode_c = bool(
+        abs(e5) >= 1.5
+        and agreement == 1
+        and float(acceptance) > 0.0
+        and len(e5_series.dropna()) >= 2
+        and ((sgn * e5_series.tail(2)) > 0).all()
+    )
 
     confirm_mode = "mode_a" if mode_a else ("mode_b" if mode_b else ("mode_c" if mode_c else "none"))
     confirm_pass = int(mode_a or mode_b or mode_c)
+    if stale_15m:
+        agreement = 0
+        confirm_mode = "none"
+        confirm_pass = 0
 
     aligned_h = float(sgn * h)
     state_label = _state_label(
@@ -675,10 +845,15 @@ def _score_ticker(
         "rsi_accel": 0.10 * z_rsi_accel,
         "tod_rvol": 0.15 * z_rvol,
         "tod_rvol_accel": 0.10 * z_rvol_acc,
-        "vwap_slope": 0.05 * z_vwap_slope,
+        "vwap_slope": 0.10 * z_vwap_slope,
     }
     top = sorted(contrib.items(), key=lambda kv: abs(kv[1]), reverse=True)[:3]
     reasons = ", ".join([f"{k}:{v:+.2f}" for k, v in top])
+    if stale_15m:
+        reasons = f"{reasons}, stale_15m_bars" if reasons else "stale_15m_bars"
+
+    spread = (f5["high"] - f5["low"]) / f5["close"].replace(0, np.nan)
+    range_med = spread.rolling(20, min_periods=8).median()
 
     return {
         "ticker": ticker,
@@ -692,15 +867,23 @@ def _score_ticker(
         "fragility": float(fragility),
         "acceptance": float(acceptance),
         "direction_pressure": float(d_score),
+        "weakening_streak": int(weakening_streak),
+        "last_ret": float(last_ret),
         "state_label": state_label,
         "reasons": reasons,
         "confidence": float(_score_to_prob(aligned_h)),
         "aligned_score": float(aligned_h),
         "persist_strength": persist_strength,
         "tod_rvol_accel_last": _last_valid(f5["tod_rvol_accel"], 0.0),
+        "bars5_last_ts": (bar5_ts.isoformat() if bar5_ts is not None else ""),
+        "bars5_age_min": float(bar5_age_min),
+        "bars15_last_ts": (bar15_ts.isoformat() if bar15_ts is not None else ""),
+        "bars15_age_min": float(bar15_age_min),
+        "bars15_is_fresh": int(bar15_fresh),
         "liquidity_dollar_bar_med20": _last_valid((f5["close"] * f5["volume"]).rolling(20, min_periods=8).median()),
         "liquidity_bar_volume_med20": _last_valid(f5["volume"].rolling(20, min_periods=8).median()),
         "liquidity_spread_proxy_med20": _last_valid(((f5["high"] - f5["low"]) / f5["close"].replace(0, np.nan)).rolling(20, min_periods=8).median()),
+        "spread_to_range_med20": _last_valid(spread / range_med),
     }
 
 
@@ -778,6 +961,9 @@ _TAPE_COLS = [
     "mark_ts",
     "mark_age_min",
     "mark_is_fresh",
+    "stop_dist_pct",
+    "stop_breached",
+    "entry_dist_pct",
     "qty",
     "order_rank",
     "score_5m",
@@ -790,6 +976,9 @@ _TAPE_COLS = [
     "aligned_score_raw",
     "direction_pressure",
     "direction_pressure_delta",
+    "weakening_streak",
+    "last_ret",
+    "spread_to_range_med20",
     "acceptance",
     "fragility",
     "confidence",
@@ -861,25 +1050,63 @@ def _choose_action(score_row: Dict[str, Any], is_active: bool, age_minutes: int)
     agree = int(_safe_int(score_row.get("agreement"), 0))
     conf = int(_safe_int(score_row.get("confirm_pass"), 0))
     score_delta = _safe_float(score_row.get("score_composite_delta"), float("nan"))
+    dp_delta = _safe_float(score_row.get("direction_pressure_delta"), float("nan"))
     acc = _safe_float(score_row.get("acceptance"), 0.0)
     rvol_acc = _safe_float(score_row.get("tod_rvol_accel_last"), 0.0)
     liq_dol = _safe_float(score_row.get("liquidity_dollar_bar_med20"), float("nan"))
     liq_vol = _safe_float(score_row.get("liquidity_bar_volume_med20"), float("nan"))
     liq_spread = _safe_float(score_row.get("liquidity_spread_proxy_med20"), float("nan"))
+    spread_to_range = _safe_float(score_row.get("spread_to_range_med20"), float("nan"))
     liquid_ok = bool(
         np.isfinite(liq_dol) and liq_dol >= 20000
         and np.isfinite(liq_vol) and liq_vol >= 5000
         and np.isfinite(liq_spread) and liq_spread <= 0.02
+        and (not np.isfinite(spread_to_range) or spread_to_range <= 1.25)
     )
+    dp_delta_ok = (not np.isfinite(dp_delta)) or (dp_delta >= -0.05)
+
+    stop_dist_pct = _safe_float(score_row.get("stop_dist_pct"), float("nan"))
+    stop_breached = int(_safe_int(score_row.get("stop_breached"), 0))
+    weakening_streak = int(_safe_int(score_row.get("weakening_streak"), 0))
+    last_ret = _safe_float(score_row.get("last_ret"), float("nan"))
+
+    # Hard stop logic comes first.
+    if stop_breached == 1:
+        return "EXIT_HARD" if is_active else "SKIP"
+
+    # Require enough room to the stop for new entries.
+    min_entry_stop_buffer = 0.0075
+    near_stop = bool(np.isfinite(stop_dist_pct) and stop_dist_pct <= min_entry_stop_buffer)
 
     if not is_active:
-        if conf == 1 and aligned > 0.30 and frag < 1.00 and np.isfinite(score_delta) and score_delta > 0 and liquid_ok:
+        if near_stop:
+            return "SKIP"
+        side = str(score_row.get("side", "")).upper().strip()
+        if side == "LONG":
+            micro_pullback_ok = (not np.isfinite(last_ret)) or (last_ret <= 0.002)
+        else:
+            micro_pullback_ok = (not np.isfinite(last_ret)) or (last_ret >= -0.002)
+        if (
+            conf == 1
+            and aligned > 0.30
+            and frag < 1.00
+            and np.isfinite(score_delta)
+            and score_delta > 0
+            and dp_delta_ok
+            and liquid_ok
+            and weakening_streak < 3
+            and micro_pullback_ok
+        ):
             return "ENTER"
         if aligned > 0 and liquid_ok:
             return "WATCH"
         return "SKIP"
 
     # Active position lifecycle
+    if near_stop and (aligned < 0.15 or acc < 0.0):
+        return "EXIT_HARD"
+    if weakening_streak >= 3 and (aligned < 0.25 or acc < 0.10):
+        return "EXIT_SOFT"
     if acc < -0.50 and _safe_float(score_row.get("direction_pressure"), 0.0) < -0.20 and rvol_acc > 0.30:
         return "EXIT_HARD"
     if aligned < -0.65 and agree == 1:
@@ -960,7 +1187,7 @@ def run(args: argparse.Namespace) -> int:
             print("[step7c] no tickers in universe")
         return 0
 
-    bars5_map = _fetch_intraday_universe(
+    bars5_map, fetch_errs_5m = _fetch_intraday_universe(
         tickers=universe,
         interval="5min",
         asof_ts=asof_ts,
@@ -971,7 +1198,7 @@ def run(args: argparse.Namespace) -> int:
         use_vendor=not bool(args.cache_only),
     )
 
-    bars15_map = _fetch_intraday_universe(
+    bars15_map, fetch_errs_15m = _fetch_intraday_universe(
         tickers=universe,
         interval="15min",
         asof_ts=asof_ts,
@@ -1030,6 +1257,9 @@ def run(args: argparse.Namespace) -> int:
             side=s,
             bars5=bars5_map.get(t, pd.DataFrame()),
             bars15=bars15_map.get(t, pd.DataFrame()),
+            asof_ts=asof_ts,
+            stale_minutes_5m=int(args.stale_minutes_5m),
+            stale_minutes_15m=int(args.stale_minutes_15m),
         )
         sc.update(
             {
@@ -1103,7 +1333,6 @@ def run(args: argparse.Namespace) -> int:
             if pd.notna(et):
                 age_minutes = max(0, int((asof_ts - et).total_seconds() // 60))
 
-        action = _choose_action(r.to_dict(), is_active=is_active, age_minutes=age_minutes)
         state_label = str(r.get("state_label", ""))
         score_h = _safe_float(r.get("score_composite"), np.nan)
 
@@ -1114,6 +1343,36 @@ def run(args: argparse.Namespace) -> int:
             asof_ts=asof_ts,
             max_age_minutes=int(args.market_max_age_minutes),
         )
+
+        stop_px = _safe_float(r.get("stop_price"), np.nan)
+        entry_px_ref = _safe_float(r.get("entry_price"), np.nan)
+        stop_dist_pct = np.nan
+        entry_dist_pct = np.nan
+        stop_breached = 0
+        if np.isfinite(mark) and mark > 0:
+            if np.isfinite(stop_px) and stop_px > 0:
+                if side == "LONG":
+                    stop_dist_pct = (mark - stop_px) / mark
+                    stop_breached = int(mark <= stop_px)
+                else:
+                    stop_dist_pct = (stop_px - mark) / mark
+                    stop_breached = int(mark >= stop_px)
+            if np.isfinite(entry_px_ref) and entry_px_ref > 0:
+                if side == "LONG":
+                    entry_dist_pct = (mark - entry_px_ref) / entry_px_ref
+                else:
+                    entry_dist_pct = (entry_px_ref - mark) / entry_px_ref
+
+        row_dict = r.to_dict()
+        row_dict.update(
+            {
+                "mark_price": mark,
+                "stop_dist_pct": stop_dist_pct,
+                "stop_breached": stop_breached,
+                "entry_dist_pct": entry_dist_pct,
+            }
+        )
+        action = _choose_action(row_dict, is_active=is_active, age_minutes=age_minutes)
         if mark_is_fresh != 1:
             # Never trade on stale mark snapshots.
             if is_active:
@@ -1237,6 +1496,9 @@ def run(args: argparse.Namespace) -> int:
                 "mark_ts": (mark_ts.isoformat() if mark_ts is not None else ""),
                 "mark_age_min": mark_age_min,
                 "mark_is_fresh": mark_is_fresh,
+                "stop_dist_pct": stop_dist_pct,
+                "stop_breached": stop_breached,
+                "entry_dist_pct": entry_dist_pct,
                 "qty": _safe_int(r.get("qty"), 0),
                 "order_rank": _safe_int(r.get("order_rank"), 9999),
                 "score_5m": _safe_float(r.get("score_5m"), np.nan),
@@ -1249,6 +1511,9 @@ def run(args: argparse.Namespace) -> int:
                 "aligned_score_raw": _safe_float(r.get("aligned_score_raw"), np.nan),
                 "direction_pressure": _safe_float(r.get("direction_pressure"), np.nan),
                 "direction_pressure_delta": _safe_float(r.get("direction_pressure_delta"), np.nan),
+                "weakening_streak": _safe_int(r.get("weakening_streak"), 0),
+                "last_ret": _safe_float(r.get("last_ret"), np.nan),
+                "spread_to_range_med20": _safe_float(r.get("spread_to_range_med20"), np.nan),
                 "acceptance": _safe_float(r.get("acceptance"), np.nan),
                 "fragility": _safe_float(r.get("fragility"), np.nan),
                 "confidence": _safe_float(r.get("confidence"), np.nan),
@@ -1305,6 +1570,10 @@ def run(args: argparse.Namespace) -> int:
         "runtime_seconds": round(float(time.perf_counter() - t0), 3),
         "fetch_fail_5m": fetch_fail_5m,
         "fetch_fail_15m": fetch_fail_15m,
+        "fetch_error_count_5m": int(len(fetch_errs_5m)),
+        "fetch_error_count_15m": int(len(fetch_errs_15m)),
+        "fetch_errors_5m": {str(k): str(v) for k, v in sorted(fetch_errs_5m.items())},
+        "fetch_errors_15m": {str(k): str(v) for k, v in sorted(fetch_errs_15m.items())},
         "insufficient_data_rows": insuff_rows,
         "action_counts": action_counts,
         "stale_mark_rows": int(
@@ -1338,6 +1607,10 @@ def run(args: argparse.Namespace) -> int:
             f"[step7c] asof={asof_ts} universe={len(universe)} orders={len(orders)} "
             f"active_before={len(active)} active_after={len(new_active)} entries={summary['new_entries']} exits={summary['new_exits']} watch={len(watch_df)}"
         )
+        if fetch_errs_5m:
+            print(f"[step7c] fetch_errors_5m={fetch_errs_5m}")
+        if fetch_errs_15m:
+            print(f"[step7c] fetch_errors_15m={fetch_errs_15m}")
 
     return 0
 
