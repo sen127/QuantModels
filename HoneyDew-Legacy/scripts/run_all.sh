@@ -424,7 +424,7 @@ if [ "$RUN_STEP7C_INTRADAY" = "1" ]; then
     STEP7C_ARGS+=(--asof-ts "$RUN_ASOF_DATE 16:00:00")
   fi
 
-  "$PY" "$ROOT_DIR/scripts/step7c_intraday_engine.py" \
+  "$PY" "$ROOT_DIR/scripts/step7c_intraday_engine_fast.py" \
     --orders-dir "$ROOT_DIR/data/outputs" \
     --live-dir "$ROOT_DIR/data/live/step7c" \
     --cache-dir "$ROOT_DIR/data/live/step7c/cache/intraday" \

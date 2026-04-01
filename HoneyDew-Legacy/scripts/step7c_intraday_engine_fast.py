@@ -251,6 +251,153 @@ def _load_step7_orders(out_dir: Path, asof_date: str) -> pd.DataFrame:
     return x[["ticker", "side", "qty", "entry_price", "stop_price", "order_rank", "source_tier", "source_file"]]
 
 
+def _expand_side_spec(side_spec: Any, fallback: str = "LONG") -> List[str]:
+    s = str(side_spec).upper().strip()
+    if s in {"LONG", "L"}:
+        return ["LONG"]
+    if s in {"SHORT", "S"}:
+        return ["SHORT"]
+    if s in {"BOTH", "ALL", "LS", "LONGSHORT", "LONG_SHORT", "LONG+SHORT"}:
+        return ["LONG", "SHORT"]
+    fb = str(fallback).upper().strip()
+    if fb in {"LONG", "SHORT", "BOTH"}:
+        if fb == "BOTH":
+            return ["LONG", "SHORT"]
+        return [fb]
+    return ["LONG"]
+
+
+def _parse_manual_ticker_token(token: str) -> Tuple[str, str]:
+    x = str(token).strip()
+    if not x:
+        return "", ""
+    for sep in (":", "|", "/"):
+        if sep in x:
+            left, right = x.split(sep, 1)
+            return str(left).upper().strip(), str(right).upper().strip()
+    return str(x).upper().strip(), ""
+
+
+def _collect_manual_ticker_lines(raw_text: str) -> List[Tuple[str, str]]:
+    rows: List[Tuple[str, str]] = []
+    for raw in str(raw_text).splitlines():
+        line = str(raw).split("#", 1)[0].strip()
+        if not line:
+            continue
+        if (":" in line) or ("|" in line) or ("/" in line):
+            rows.append(_parse_manual_ticker_token(line))
+            continue
+        csv_parts = [p.strip() for p in line.split(",") if p.strip()]
+        if len(csv_parts) == 2:
+            rows.append((str(csv_parts[0]).upper().strip(), str(csv_parts[1]).upper().strip()))
+            continue
+        for token in re.split(r"[\s,;]+", line):
+            t = str(token).strip()
+            if t:
+                rows.append(_parse_manual_ticker_token(t))
+    return rows
+
+
+def _load_manual_ticker_overlay(
+    inline_tokens: str,
+    manual_file: Path,
+) -> pd.DataFrame:
+    pairs: List[Tuple[str, str]] = []
+
+    if str(inline_tokens).strip():
+        for token in re.split(r"[\s,;]+", str(inline_tokens).strip()):
+            t = str(token).strip()
+            if t:
+                pairs.append(_parse_manual_ticker_token(t))
+
+    if manual_file.exists() and manual_file.is_file():
+        try:
+            if manual_file.suffix.lower() == ".csv":
+                d = pd.read_csv(manual_file)
+                if not d.empty:
+                    cols = {str(c).strip().lower(): str(c) for c in d.columns}
+                    if "ticker" in cols:
+                        tcol = cols["ticker"]
+                        scol = cols.get("side")
+                        for _, r in d.iterrows():
+                            tk = str(r.get(tcol, "")).upper().strip()
+                            sd = str(r.get(scol, "")).upper().strip() if scol else ""
+                            if tk:
+                                pairs.append((tk, sd))
+                    else:
+                        # Headerless CSV support: include first row as data.
+                        d2 = pd.read_csv(manual_file, header=None, names=["ticker", "side"], dtype=str)
+                        if not d2.empty:
+                            for _, r in d2.iterrows():
+                                tk = str(r.get("ticker", "")).upper().strip()
+                                sd = str(r.get("side", "")).upper().strip()
+                                if tk and tk != "NAN":
+                                    pairs.append((tk, sd if sd != "NAN" else ""))
+                        else:
+                            text_blob = "\n".join(d.astype(str).agg(",".join, axis=1).tolist())
+                            pairs.extend(_collect_manual_ticker_lines(text_blob))
+            else:
+                pairs.extend(_collect_manual_ticker_lines(manual_file.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+
+    out_rows: List[Dict[str, str]] = []
+    for tk, sd in pairs:
+        ticker = str(tk).upper().strip()
+        if not ticker:
+            continue
+        out_rows.append({"ticker": ticker, "side_spec": str(sd).upper().strip()})
+
+    if not out_rows:
+        return pd.DataFrame(columns=["ticker", "side_spec"])
+
+    x = pd.DataFrame(out_rows, columns=["ticker", "side_spec"])
+    x = x[x["ticker"] != ""].drop_duplicates(subset=["ticker", "side_spec"], keep="first").reset_index(drop=True)
+    return x
+
+
+def _resolve_manual_context(
+    manual_overlay: pd.DataFrame,
+    side_hint_map: Dict[str, List[str]],
+    default_side: str,
+) -> pd.DataFrame:
+    if manual_overlay is None or manual_overlay.empty:
+        return pd.DataFrame(columns=["ticker", "side", "source_tier", "qty", "entry_price", "stop_price", "order_rank"])
+
+    rows: List[Dict[str, Any]] = []
+    rank_seed = 20000
+    for i, r in manual_overlay.iterrows():
+        ticker = str(r.get("ticker", "")).upper().strip()
+        if not ticker:
+            continue
+        side_spec = str(r.get("side_spec", "")).upper().strip()
+        if side_spec:
+            sides = _expand_side_spec(side_spec, fallback=default_side)
+        else:
+            hinted = side_hint_map.get(ticker, [])
+            sides = hinted if hinted else _expand_side_spec(default_side, fallback="LONG")
+        for side in sides:
+            rows.append(
+                {
+                    "ticker": ticker,
+                    "side": side,
+                    "source_tier": "MANUAL",
+                    "qty": 0,
+                    "entry_price": np.nan,
+                    "stop_price": np.nan,
+                    "order_rank": rank_seed + i,
+                }
+            )
+
+    if not rows:
+        return pd.DataFrame(columns=["ticker", "side", "source_tier", "qty", "entry_price", "stop_price", "order_rank"])
+
+    out = pd.DataFrame(rows, columns=["ticker", "side", "source_tier", "qty", "entry_price", "stop_price", "order_rank"])
+    out = out[(out["ticker"] != "") & (out["side"].isin(["LONG", "SHORT"]))]
+    out = out.drop_duplicates(subset=["ticker", "side"], keep="first").reset_index(drop=True)
+    return out
+
+
 def _cache_path(cache_root: Path, interval: str, ticker: str) -> Path:
     return cache_root / interval / f"{ticker}.parquet"
 
@@ -779,6 +926,15 @@ def run(args: argparse.Namespace) -> int:
     active = _read_csv(active_path, _ACTIVE_COLS)
     rolling = _read_csv(rolling_path, _ROLLING_COLS)
     score_state = _read_csv(score_state_path, _SCORE_STATE_COLS)
+    manual_file = (
+        Path(str(args.manual_tickers_file)).expanduser().resolve()
+        if str(getattr(args, "manual_tickers_file", "")).strip()
+        else (state_dir / "manual_tickers.csv")
+    )
+    manual_overlay = _load_manual_ticker_overlay(
+        inline_tokens=str(getattr(args, "manual_tickers", "")),
+        manual_file=manual_file,
+    )
 
     order_universe = orders[["ticker", "source_tier"]].copy() if not orders.empty else pd.DataFrame(columns=["ticker", "source_tier"])
     if not order_universe.empty:
@@ -786,22 +942,46 @@ def run(args: argparse.Namespace) -> int:
     active_universe = active[["ticker"]].copy() if not active.empty else pd.DataFrame(columns=["ticker"])
     if not active_universe.empty:
         active_universe["source"] = "active_positions"
+    manual_universe = manual_overlay[["ticker"]].copy() if not manual_overlay.empty else pd.DataFrame(columns=["ticker"])
+    if not manual_universe.empty:
+        manual_universe["source"] = "manual_overlay"
 
     rolling = _rolling_update(
         rolling=rolling,
         ticker_source=pd.concat([
             order_universe[["ticker", "source"]] if not order_universe.empty else pd.DataFrame(columns=["ticker", "source"]),
             active_universe[["ticker", "source"]] if not active_universe.empty else pd.DataFrame(columns=["ticker", "source"]),
+            manual_universe[["ticker", "source"]] if not manual_universe.empty else pd.DataFrame(columns=["ticker", "source"]),
         ], ignore_index=True),
         asof_ts=asof_ts,
         keep_days=int(args.rolling_days),
     )
     _write_csv(rolling, rolling_path)
 
+    side_hint_map: Dict[str, List[str]] = {}
+    for df in (orders, active):
+        if df is None or df.empty:
+            continue
+        for _, r in df.iterrows():
+            tk = str(r.get("ticker", "")).upper().strip()
+            sd = str(r.get("side", "")).upper().strip()
+            if (not tk) or (sd not in {"LONG", "SHORT"}):
+                continue
+            side_hint_map.setdefault(tk, [])
+            if sd not in side_hint_map[tk]:
+                side_hint_map[tk].append(sd)
+
+    manual_ctx = _resolve_manual_context(
+        manual_overlay=manual_overlay,
+        side_hint_map=side_hint_map,
+        default_side=str(getattr(args, "manual_default_side", "LONG")).upper().strip(),
+    )
+
     universe = sorted(
         set(orders["ticker"].astype(str).str.upper().tolist() if not orders.empty else [])
         | set(active["ticker"].astype(str).str.upper().tolist() if not active.empty else [])
         | set(rolling["ticker"].astype(str).str.upper().tolist() if not rolling.empty else [])
+        | set(manual_ctx["ticker"].astype(str).str.upper().tolist() if not manual_ctx.empty else [])
     )
 
     if not universe:
@@ -868,6 +1048,19 @@ def run(args: argparse.Namespace) -> int:
                     "entry_price": _safe_float(r.get("entry_price"), np.nan),
                     "stop_price": _safe_float(r.get("stop_price"), np.nan),
                     "order_rank": _safe_int(r.get("order_rank"), 9999),
+                }
+            )
+    if not manual_ctx.empty:
+        for _, r in manual_ctx.iterrows():
+            context_rows.append(
+                {
+                    "ticker": str(r.get("ticker", "")).upper().strip(),
+                    "side": str(r.get("side", "")).upper().strip(),
+                    "source_tier": "MANUAL",
+                    "qty": 0,
+                    "entry_price": np.nan,
+                    "stop_price": np.nan,
+                    "order_rank": _safe_int(r.get("order_rank"), 20000),
                 }
             )
 
@@ -1122,6 +1315,9 @@ def run(args: argparse.Namespace) -> int:
         "fetch_error_count_15m": int(len(fetch_errs_15m)),
         "fetch_errors_5m": {str(k): str(v) for k, v in sorted(fetch_errs_5m.items())},
         "fetch_errors_15m": {str(k): str(v) for k, v in sorted(fetch_errs_15m.items())},
+        "manual_overlay_file": str(manual_file),
+        "manual_overlay_rows": int(len(manual_overlay)),
+        "manual_context_rows": int(len(manual_ctx)),
         "stale_mark_rows": int((tape_df["mark_is_fresh"] == 0).sum() if not tape_df.empty and "mark_is_fresh" in tape_df.columns else 0),
         "state_change_rows": int((tape_df["state_changed"] == 1).sum() if not tape_df.empty and "state_changed" in tape_df.columns else 0),
         "action_counts": (tape_df["action"].value_counts(dropna=False).to_dict() if not tape_df.empty and "action" in tape_df.columns else {}),
@@ -1154,6 +1350,22 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stale-minutes-15m", type=int, default=20)
     ap.add_argument("--market-max-age-minutes", type=int, default=5)
     ap.add_argument("--max-watch", type=int, default=20)
+    ap.add_argument(
+        "--manual-tickers",
+        default=str(os.environ.get("LEGACY_STEP7C_MANUAL_TICKERS", "")).strip(),
+        help="Additive manual overlay tickers (comma/space list; optional side as TICKER:LONG or TICKER:SHORT).",
+    )
+    ap.add_argument(
+        "--manual-tickers-file",
+        default=str(os.environ.get("LEGACY_STEP7C_MANUAL_TICKERS_FILE", "")).strip(),
+        help="Optional manual overlay file (default: <live-dir>/state/manual_tickers.csv).",
+    )
+    ap.add_argument(
+        "--manual-default-side",
+        default=str(os.environ.get("LEGACY_STEP7C_MANUAL_DEFAULT_SIDE", "LONG")).upper().strip(),
+        choices=["LONG", "SHORT", "BOTH"],
+        help="Fallback side for manual ticker when side is omitted.",
+    )
     ap.add_argument("--cache-only", action="store_true")
     ap.add_argument("--disable-15m-confirm", action="store_true", help="Use only 5m fast state logic (no 15m confirm requirement).")
     ap.add_argument("--verbose", action="store_true")
