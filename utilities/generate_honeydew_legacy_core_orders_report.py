@@ -447,7 +447,7 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str, *, source_mode: str
     return df
 
 
-def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str], earnings_map: dict[str, dict[str, str | int]]) -> str:
+def _render_text(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], portfolio_size_usd: float) -> str:
     lines = []
     lines.append(f"HoneyDew Core Orders Report ({asof_date})")
     lines.append("")
@@ -463,23 +463,25 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             lines.append(f"Regime Narrative: {narrative}")
         lines.append("")
     lines.append(f"Allowed orders: {len(allowed)}")
-    lines.append(f"Slippage-blocked signals: {len(slippage_blocked)}")
+    lines.append(f"Portfolio Size: USD {_fmt_usd(portfolio_size_usd, 0)}")
     lines.append("")
 
     if not allowed.empty:
-        lines.append("Allowed Orders (ticker,side,qty,order_type,entry_price,stop_price,order_rank):")
+        lines.append("Allowed Orders:")
         show = allowed.sort_values(
             ["order_rank", "ticker"],
             ascending=[True, True],
             kind="mergesort",
         )
-        for _, r in show.iterrows():
+        for i, (_, r) in enumerate(show.iterrows(), 1):
             qty = _fmt_int(r.get("qty", r.get("shares")))
             otype = str(r.get("order_type", "")).upper().strip() or "n/a"
             orank = _fmt_int(r.get("order_rank"), 0)
+            lines.append(f"{i}. {r.get('ticker','')} {r.get('side','')}")
             lines.append(
-                f"{r.get('ticker','')},{r.get('side','')},{qty},{otype},{_fmt_num(r.get('entry_price'))},{_fmt_num(r.get('stop_price'))},{orank}"
+                f"Qty {qty} | Type {otype} | Entry {_fmt_num(r.get('entry_price'))} | Stop {_fmt_num(r.get('stop_price'))} | Rank {orank}"
             )
+            lines.append("")
     else:
         lines.append("Allowed Orders: None")
     return "\n".join(lines)
@@ -494,7 +496,7 @@ def _badge(side: str) -> str:
     return f"<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#f2f2f2;color:#333;font-weight:700;font-size:11px;'>{html.escape(s)}</span>"
 
 
-def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str], earnings_map: dict[str, dict[str, str | int]]) -> str:
+def _render_html(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], portfolio_size_usd: float) -> str:
     out: list[str] = []
     out.append("<html><head><meta charset='utf-8'>")
     out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
@@ -507,7 +509,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
     out.append(f"<div style='color:#334155;'>Date: <b>{html.escape(asof_date)}</b></div>")
     out.append(
         f"<div style='margin-top:6px;color:#334155;'>Allowed Orders: <b>{len(allowed)}</b> | "
-        f"Slippage Blocks: <b>{len(slippage_blocked)}</b></div>"
+        f"Portfolio Size: <b>USD {_fmt_usd(portfolio_size_usd, 0)}</b></div>"
     )
     out.append("</section>")
 
@@ -539,26 +541,22 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             ascending=[True, True],
             kind="mergesort",
         )
-        out.append("<div style='overflow-x:auto;'>")
-        out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;'>")
-        out.append("<thead><tr>")
-        for h in ["Ticker", "Side", "Qty", "Order Type", "Entry Price", "Stop Price", "Order Rank"]:
-            out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 4px;color:#334155;'>{h}</th>")
-        out.append("</tr></thead><tbody>")
         for _, r in show.iterrows():
             qty = _fmt_int(r.get("qty", r.get("shares")))
             otype = str(r.get("order_type", "")).upper().strip() or "n/a"
             orank = _fmt_int(r.get("order_rank"), 0)
-            out.append("<tr>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('ticker','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('side','')))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{qty}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(otype)}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('entry_price'))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_num(r.get('stop_price'))}</td>")
-            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{orank}</td>")
-            out.append("</tr>")
-        out.append("</tbody></table></div>")
+            out.append("<div style='background:#ffffff;border:1px solid #e6e6e6;border-radius:10px;padding:10px;margin:8px 0;'>")
+            out.append("<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>")
+            out.append(f"<div style='font-weight:900;'><b>{html.escape(str(r.get('ticker','')))}</b></div>")
+            out.append(_badge(str(r.get("side", ""))))
+            out.append("</div>")
+            out.append(
+                "<div style='margin-top:6px;color:#111;'>"
+                f"Qty={qty} | OrderType={html.escape(otype)} | Entry={_fmt_num(r.get('entry_price'))} | "
+                f"Stop={_fmt_num(r.get('stop_price'))} | OrderRank={orank}"
+                "</div>"
+            )
+            out.append("</div>")
     out.append("</section>")
 
     out.append("</div></div></body></html>")
@@ -635,15 +633,12 @@ def main() -> int:
         return 0
 
     allowed = df[(df["readiness_pass"].fillna(0).astype(int) == 1) & (df["shares"].fillna(0).astype(int) > 0)].copy()
-    blocked_all = df[~df.index.isin(allowed.index)].copy()
-    slippage_mask = blocked_all["blocked_reason_code"].fillna("").astype(str).str.strip().str.contains("slippage_cap", case=False, na=False)
-    slippage_blocked = blocked_all[slippage_mask].copy()
-    earnings_map = _load_next_earnings_map(df.get("ticker", pd.Series(dtype="object")).astype(str).tolist(), asof_date=asof_date)
+    portfolio_size_usd = float(os.getenv("HONEYDEW_LEGACY_PORTFOLIO_USD", "20000").strip() or "20000")
 
-    txt = _render_text(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime, earnings_map=earnings_map)
-    html_body = _render_html(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime, earnings_map=earnings_map)
+    txt = _render_text(asof_date=asof_date, allowed=allowed, regime=regime, portfolio_size_usd=portfolio_size_usd)
+    html_body = _render_html(asof_date=asof_date, allowed=allowed, regime=regime, portfolio_size_usd=portfolio_size_usd)
 
-    subject = f"{asof_date} | {report_label} Orders | Allowed {len(allowed)} | Slippage Blocked {len(slippage_blocked)}"
+    subject = f"{asof_date} | {report_label} Orders | Allowed {len(allowed)} | Portfolio USD {_fmt_usd(portfolio_size_usd, 0)}"
     if args.dry_run:
         if args.verbose:
             print(f"[core-report] dry-run subject: {subject}")
