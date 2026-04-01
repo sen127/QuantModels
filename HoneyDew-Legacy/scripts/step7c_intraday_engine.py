@@ -148,6 +148,30 @@ def _last_valid(series: pd.Series, default: float = float("nan")) -> float:
         return float(default)
 
 
+def _latest_mark_from_bars(
+    bars: pd.DataFrame,
+    asof_ts: pd.Timestamp,
+    max_age_minutes: int,
+) -> Tuple[float, Optional[pd.Timestamp], float, int]:
+    """Return (price, ts, age_min, is_fresh_int)."""
+    if bars is None or bars.empty:
+        return (float("nan"), None, float("nan"), 0)
+    z = bars.sort_values("ts").copy()
+    z["ts"] = pd.to_datetime(z["ts"], errors="coerce")
+    z = z[z["ts"].notna()]
+    z = z[z["ts"] <= asof_ts]
+    if z.empty:
+        return (float("nan"), None, float("nan"), 0)
+    last = z.iloc[-1]
+    ts = pd.Timestamp(last["ts"])
+    px = _safe_float(last.get("close"), float("nan"))
+    age_min = float((asof_ts - ts).total_seconds() / 60.0)
+    is_fresh = int(np.isfinite(age_min) and age_min >= 0 and age_min <= max(1, int(max_age_minutes)))
+    if not is_fresh:
+        return (float("nan"), ts, age_min, 0)
+    return (px, ts, age_min, 1)
+
+
 def _z_series(series: pd.Series, window: int = 60) -> pd.Series:
     s = pd.to_numeric(series, errors="coerce")
     mu = s.rolling(max(10, int(window)), min_periods=10).mean()
@@ -695,6 +719,9 @@ _ACTIVE_COLS = [
     "qty",
     "order_rank",
     "last_price",
+    "last_price_ts",
+    "last_price_age_min",
+    "last_price_is_fresh",
     "last_score",
     "last_state",
     "last_action",
@@ -747,6 +774,10 @@ _TAPE_COLS = [
     "source_tier",
     "entry_price",
     "stop_price",
+    "mark_price",
+    "mark_ts",
+    "mark_age_min",
+    "mark_is_fresh",
     "qty",
     "order_rank",
     "score_5m",
@@ -1076,14 +1107,26 @@ def run(args: argparse.Namespace) -> int:
         state_label = str(r.get("state_label", ""))
         score_h = _safe_float(r.get("score_composite"), np.nan)
 
-        # live mark for PnL (5m close latest)
-        mark = np.nan
-        b5 = bars5_map.get(ticker)
-        if b5 is not None and not b5.empty:
-            z = b5.sort_values("ts")
-            z = z[z["ts"] <= asof_ts]
-            if not z.empty:
-                mark = _safe_float(z.iloc[-1].get("close"), np.nan)
+        # live mark for PnL from latest fresh 5m bar only
+        b5 = bars5_map.get(ticker, pd.DataFrame())
+        mark, mark_ts, mark_age_min, mark_is_fresh = _latest_mark_from_bars(
+            bars=b5,
+            asof_ts=asof_ts,
+            max_age_minutes=int(args.market_max_age_minutes),
+        )
+        if mark_is_fresh != 1:
+            # Never trade on stale mark snapshots.
+            if is_active:
+                action = "HOLD"
+            else:
+                action = "SKIP"
+            stale_reason = "stale_market_mark"
+            prev_reasons = str(r.get("reasons", "")).strip()
+            if prev_reasons:
+                r["reasons"] = f"{prev_reasons}, {stale_reason}"
+            else:
+                r["reasons"] = stale_reason
+            state_label = "Stale market mark"
 
         if is_active and action.startswith("EXIT"):
             entry_px = _safe_float(pos.get("entry_price"), np.nan)
@@ -1119,6 +1162,9 @@ def run(args: argparse.Namespace) -> int:
             p.update(
                 {
                     "last_price": mark,
+                    "last_price_ts": (mark_ts.isoformat() if mark_ts is not None else ""),
+                    "last_price_age_min": mark_age_min,
+                    "last_price_is_fresh": mark_is_fresh,
                     "last_score": score_h,
                     "last_state": state_label,
                     "last_action": action,
@@ -1146,6 +1192,9 @@ def run(args: argparse.Namespace) -> int:
                         "qty": _safe_int(r.get("qty"), 0),
                         "order_rank": _safe_int(r.get("order_rank"), 9999),
                         "last_price": mark,
+                        "last_price_ts": (mark_ts.isoformat() if mark_ts is not None else ""),
+                        "last_price_age_min": mark_age_min,
+                        "last_price_is_fresh": mark_is_fresh,
                         "last_score": score_h,
                         "last_state": state_label,
                         "last_action": action,
@@ -1184,6 +1233,10 @@ def run(args: argparse.Namespace) -> int:
                 "source_tier": str(r.get("source_tier", "")),
                 "entry_price": _safe_float(r.get("entry_price"), np.nan),
                 "stop_price": _safe_float(r.get("stop_price"), np.nan),
+                "mark_price": mark,
+                "mark_ts": (mark_ts.isoformat() if mark_ts is not None else ""),
+                "mark_age_min": mark_age_min,
+                "mark_is_fresh": mark_is_fresh,
                 "qty": _safe_int(r.get("qty"), 0),
                 "order_rank": _safe_int(r.get("order_rank"), 9999),
                 "score_5m": _safe_float(r.get("score_5m"), np.nan),
@@ -1254,6 +1307,11 @@ def run(args: argparse.Namespace) -> int:
         "fetch_fail_15m": fetch_fail_15m,
         "insufficient_data_rows": insuff_rows,
         "action_counts": action_counts,
+        "stale_mark_rows": int(
+            (tape_df["mark_is_fresh"] == 0).sum()
+            if not tape_df.empty and "mark_is_fresh" in tape_df.columns
+            else 0
+        ),
     }
     _write_json(summary, reports_dir / f"step7c_intraday_summary_{asof_date}.json")
 
@@ -1295,6 +1353,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--rolling-days", type=int, default=2, help="Rolling ticker universe retention (days).")
     ap.add_argument("--stale-minutes-5m", type=int, default=10)
     ap.add_argument("--stale-minutes-15m", type=int, default=20)
+    ap.add_argument("--market-max-age-minutes", type=int, default=5, help="Latest acceptable age for mark price.")
     ap.add_argument("--max-watch", type=int, default=20)
     ap.add_argument("--cache-only", action="store_true", help="Do not call vendor; read local cache only.")
     ap.add_argument("--verbose", action="store_true")
