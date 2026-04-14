@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -185,7 +186,13 @@ def _latest_mark_from_bars(
     z = z[z["ts"] <= asof_ts]
     if z.empty:
         return (float("nan"), None, float("nan"), 0)
-    last = z.iloc[-1]
+    z_mark = z
+    if "volume" in z_mark.columns:
+        zv = pd.to_numeric(z_mark["volume"], errors="coerce")
+        z_nz = z_mark[zv > 0].copy()
+        if not z_nz.empty:
+            z_mark = z_nz
+    last = z_mark.iloc[-1]
     ts = pd.Timestamp(last["ts"])
     px = _safe_float(last.get("close"), float("nan"))
     age_min = float((asof_ts - ts).total_seconds() / 60.0)
@@ -488,6 +495,170 @@ def _fetch_intraday_yahoo(
         return empty, f"yahoo_fetch_failed:{type(exc).__name__}:{msg}"
 
 
+def _provider_order(raw: str = "") -> List[str]:
+    src = str(raw).strip()
+    if not src:
+        src = str(
+            os.environ.get(
+                "LEGACY_STEP7C_INTRADAY_PROVIDERS",
+                os.environ.get("QM_INTRADAY_PROVIDERS", "alphavantage,yahoo"),
+            )
+        ).strip()
+    out: List[str] = []
+    for tok in src.replace(";", ",").split(","):
+        p = str(tok).strip().lower()
+        if p in {"yahoo", "alphavantage"} and p not in out:
+            out.append(p)
+    if not out:
+        out = ["yahoo", "alphavantage"]
+    return out
+
+
+def _merge_bars(base: pd.DataFrame, add: pd.DataFrame) -> pd.DataFrame:
+    if add is None or add.empty:
+        return base.copy() if base is not None else pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
+    if base is None or base.empty:
+        return add.copy().sort_values("ts").drop_duplicates(subset=["ticker", "ts"], keep="last")
+    got = pd.concat([base, add], ignore_index=True)
+    got = got.drop_duplicates(subset=["ticker", "ts"], keep="last").sort_values("ts")
+    return got
+
+
+def _bars_fingerprint(df: pd.DataFrame, tail_n: int = 96) -> str:
+    if df is None or df.empty:
+        return ""
+    z = df.copy()
+    if "ts" not in z.columns:
+        return ""
+    z["ts"] = pd.to_datetime(z["ts"], errors="coerce")
+    z["close"] = pd.to_numeric(z.get("close"), errors="coerce")
+    z["volume"] = pd.to_numeric(z.get("volume"), errors="coerce")
+    z = z.dropna(subset=["ts", "close"]).sort_values("ts").tail(max(16, int(tail_n)))
+    if z.empty:
+        return ""
+    ts = z["ts"].dt.strftime("%Y-%m-%d %H:%M").fillna("")
+    cl = z["close"].round(6).astype(str)
+    vol = z["volume"].fillna(-1).round(0).astype(int).astype(str)
+    payload = "|".join((ts + "@" + cl + "@" + vol).tolist())
+    if not payload:
+        return ""
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def _find_duplicate_series_groups(
+    bars_map: Dict[str, pd.DataFrame],
+    tail_n: int = 96,
+    min_bars: int = 16,
+    asof_ts: Optional[pd.Timestamp] = None,
+) -> List[List[str]]:
+    groups: Dict[str, List[str]] = {}
+    for tk, df in bars_map.items():
+        z = df.copy() if df is not None else pd.DataFrame()
+        if z is None or z.empty:
+            continue
+        if asof_ts is not None and "ts" in z.columns:
+            z["ts"] = pd.to_datetime(z["ts"], errors="coerce")
+            z = z[z["ts"].notna() & (z["ts"] <= asof_ts)]
+        if z is None or z.empty or len(z) < max(1, int(min_bars)):
+            continue
+        fp = _bars_fingerprint(z, tail_n=int(tail_n))
+        if fp:
+            groups.setdefault(fp, []).append(str(tk).upper().strip())
+    out: List[List[str]] = []
+    for vals in groups.values():
+        uniq = sorted({v for v in vals if v})
+        if len(uniq) > 1:
+            out.append(uniq)
+    return out
+
+
+def _provider_last_ts_status(provider: str, bars: pd.DataFrame, fresh_limit: pd.Timestamp) -> str:
+    p = str(provider).strip().lower()
+    key = "av" if p == "alphavantage" else "yahoo"
+    if bars is None or bars.empty:
+        return f"{key}_empty_response"
+    last_ts = pd.to_datetime(bars["ts"], errors="coerce").max()
+    if pd.isna(last_ts):
+        return f"{key}_stale_no_ts"
+    if pd.Timestamp(last_ts) < fresh_limit:
+        return f"{key}_stale_last_ts:{pd.Timestamp(last_ts).isoformat()}"
+    return f"{key}_fresh_last_ts:{pd.Timestamp(last_ts).isoformat()}"
+
+
+def _resample_15m_from_5m(bars5: pd.DataFrame, asof_ts: pd.Timestamp, ticker: str = "") -> pd.DataFrame:
+    empty = pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
+    if bars5 is None or bars5.empty:
+        return empty
+    d = bars5.copy()
+    d["ts"] = pd.to_datetime(d["ts"], errors="coerce")
+    d = d[d["ts"].notna()]
+    d = d[d["ts"] <= asof_ts]
+    if d.empty:
+        return empty
+    for c in ["open", "high", "low", "close", "volume"]:
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna(subset=["ts", "close"]).sort_values("ts")
+    if d.empty:
+        return empty
+    x = (
+        d.set_index("ts")[["open", "high", "low", "close", "volume"]]
+        .resample("15min", label="right", closed="right")
+        .agg(
+            {
+                "open": "first",
+                "high": "max",
+                "low": "min",
+                "close": "last",
+                "volume": "sum",
+            }
+        )
+        .dropna(subset=["close"])
+        .reset_index()
+    )
+    if x.empty:
+        return empty
+    x["ticker"] = str(ticker).upper().strip()
+    return x[["ticker", "ts", "open", "high", "low", "close", "volume"]]
+
+
+def _shift_naive_utc_if_needed(df: pd.DataFrame, asof_ts: pd.Timestamp) -> pd.DataFrame:
+    """
+    AV can occasionally come as naive UTC-like timestamps. If we compare those
+    directly to local asof_ts, same-day bars can be filtered out as "future",
+    leaving only prior-day bars. Detect and shift to market-local when needed.
+    """
+    if df is None or df.empty or "ts" not in df.columns:
+        return df
+    d = df.copy()
+    ts = pd.to_datetime(d["ts"], errors="coerce")
+    if ts.isna().all():
+        return d
+    # Already tz-aware -> handled elsewhere.
+    try:
+        if hasattr(ts.dt, "tz") and ts.dt.tz is not None:
+            return d
+    except Exception:
+        return d
+
+    max_ts = pd.to_datetime(ts, errors="coerce").max()
+    if pd.isna(max_ts):
+        return d
+    ahead_min = float((pd.Timestamp(max_ts) - pd.Timestamp(asof_ts)).total_seconds() / 60.0)
+    # If naive timestamps are materially ahead of asof by a few hours, treat as UTC.
+    if 30.0 < ahead_min <= 8.0 * 60.0:
+        market_tz = str(os.environ.get("QM_MARKET_TZ", "America/New_York")).strip() or "America/New_York"
+        try:
+            d["ts"] = (
+                pd.to_datetime(d["ts"], errors="coerce")
+                .dt.tz_localize("UTC")
+                .dt.tz_convert(market_tz)
+                .dt.tz_localize(None)
+            )
+        except Exception:
+            return d
+    return d
+
+
 def _refresh_intraday_one(
     ticker: str,
     interval: str,
@@ -496,46 +667,56 @@ def _refresh_intraday_one(
     retain_days: int,
     stale_minutes: int,
     use_vendor: bool,
+    providers: List[str],
+    force_vendor: bool = False,
 ) -> Tuple[pd.DataFrame, str]:
-    p = _cache_path(cache_root, interval, ticker)
-    _ensure_dir(p.parent)
+    cache_path = _cache_path(cache_root, interval, ticker)
+    _ensure_dir(cache_path.parent)
 
-    cached = _load_cached_intraday(p)
+    cached = _load_cached_intraday(cache_path)
+    cached = _shift_naive_utc_if_needed(cached, asof_ts=asof_ts)
     last_ts = pd.to_datetime(cached["ts"], errors="coerce").max() if not cached.empty else pd.NaT
     fresh_limit = asof_ts - pd.Timedelta(minutes=max(1, int(stale_minutes)))
     is_fresh = bool(pd.notna(last_ts) and pd.Timestamp(last_ts) >= fresh_limit)
 
     got = cached.copy()
     fetch_error = ""
-    if use_vendor and (not is_fresh):
-        av_status = ""
-        try:
-            raw = fetch_intraday(ticker, interval=interval, outputsize="full")
-            vend = _normalize_intraday(raw, ticker=ticker)
-            if not vend.empty:
-                got = pd.concat([cached, vend], ignore_index=True)
-                got = got.drop_duplicates(subset=["ticker", "ts"], keep="last").sort_values("ts")
+    if use_vendor and ((not is_fresh) or bool(force_vendor)):
+        statuses: List[str] = []
+        for provider in providers:
+            provider_key = str(provider).strip().lower()
+            if provider_key == "alphavantage":
+                try:
+                    raw = fetch_intraday(ticker, interval=interval, outputsize="full")
+                    vend = _normalize_intraday(raw, ticker=ticker)
+                    vend = _shift_naive_utc_if_needed(vend, asof_ts=asof_ts)
+                    statuses.append(_provider_last_ts_status("alphavantage", vend, fresh_limit))
+                except Exception as exc:
+                    msg = str(exc).replace("\n", " ").replace(",", ";").strip()
+                    if len(msg) > 120:
+                        msg = msg[:120]
+                    statuses.append(f"av_fetch_failed:{type(exc).__name__}:{msg}")
+                    vend = pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
+            elif provider_key == "yahoo":
+                vend, y_status = _fetch_intraday_yahoo(ticker=ticker, interval=interval, asof_ts=asof_ts, retain_days=retain_days)
+                vend = _shift_naive_utc_if_needed(vend, asof_ts=asof_ts)
+                status = _provider_last_ts_status("yahoo", vend, fresh_limit) if vend is not None and not vend.empty else y_status
+                statuses.append(str(status or "yahoo_empty_response"))
             else:
-                av_status = "av_empty_response"
-        except Exception as exc:
-            got = cached
-            msg = str(exc).replace("\n", " ").replace(",", ";").strip()
-            if len(msg) > 120:
-                msg = msg[:120]
-            av_status = f"av_fetch_failed:{type(exc).__name__}:{msg}"
+                continue
 
-        last_ts_post = pd.to_datetime(got["ts"], errors="coerce").max() if not got.empty else pd.NaT
-        is_fresh_post = bool(pd.notna(last_ts_post) and pd.Timestamp(last_ts_post) >= fresh_limit)
-        if not is_fresh_post:
-            ydf, y_status = _fetch_intraday_yahoo(ticker=ticker, interval=interval, asof_ts=asof_ts, retain_days=retain_days)
-            if not ydf.empty:
-                got = pd.concat([got, ydf], ignore_index=True)
-                got = got.drop_duplicates(subset=["ticker", "ts"], keep="last").sort_values("ts")
-                fetch_error = "av_stale_yahoo_fallback_used"
-            else:
-                fetch_error = av_status or y_status or "vendor_stale_no_fallback"
-        elif av_status:
-            fetch_error = av_status
+            got = _merge_bars(got, vend)
+            last_ts_post = pd.to_datetime(got["ts"], errors="coerce").max() if not got.empty else pd.NaT
+            is_fresh_post = bool(pd.notna(last_ts_post) and pd.Timestamp(last_ts_post) >= fresh_limit)
+            if is_fresh_post:
+                non_fresh = [s for s in statuses[:-1] if ("stale" in str(s).lower() or "failed" in str(s).lower() or "empty" in str(s).lower())]
+                fetch_error = ";".join(non_fresh) if non_fresh else ""
+                break
+
+        if (not fetch_error) and statuses:
+            all_status = ";".join([s for s in statuses if str(s).strip()])
+            if any(("stale" in s.lower() or "failed" in s.lower() or "empty" in s.lower()) for s in statuses):
+                fetch_error = all_status or "vendor_stale_no_fallback"
     elif (not use_vendor) and (not is_fresh):
         fetch_error = "vendor_disabled_stale_cache"
 
@@ -547,7 +728,7 @@ def _refresh_intraday_one(
     got = got.sort_values("ts").drop_duplicates(subset=["ticker", "ts"], keep="last")
 
     try:
-        got.to_parquet(p, index=False)
+        got.to_parquet(cache_path, index=False)
     except Exception:
         pass
     return got, fetch_error
@@ -562,6 +743,7 @@ def _fetch_intraday_universe(
     stale_minutes: int,
     workers: int,
     use_vendor: bool,
+    providers: List[str],
 ) -> Tuple[Dict[str, pd.DataFrame], Dict[str, str]]:
     out: Dict[str, pd.DataFrame] = {}
     errs: Dict[str, str] = {}
@@ -578,6 +760,8 @@ def _fetch_intraday_universe(
                 retain_days=retain_days,
                 stale_minutes=stale_minutes,
                 use_vendor=use_vendor,
+                providers=providers,
+                force_vendor=False,
             ): t
             for t in tickers
         }
@@ -607,7 +791,8 @@ def _fast_state(
     p = s * _safe_float(price_slope, 0.0)
     pdlt = s * _safe_float(price_slope_delta, 0.0)
     r = s * _safe_float(rsi_slope, 0.0)
-    v = s * _safe_float(rvol_slope, 0.0)
+    # Participation should expand in both directions; keep RVOL as magnitude.
+    v = _safe_float(rvol_slope, 0.0)
     b = s * _safe_float(last_ret, 0.0)
 
     if p < -0.0008 and r < -0.20:
@@ -618,9 +803,53 @@ def _fast_state(
         return "STABILIZED"
     if r > 0.05 and v > 0.00 and pdlt > 0 and (bool(compression) or b > 0):
         return "TURNING"
-    if p < -0.0012 and r < -0.25 and v < -0.20:
+    if p < -0.0012 and r < -0.25 and v > 0.20:
         return "FAILED"
     return "UNSET"
+
+
+def _state_speed_labels(
+    side: str,
+    state: str,
+    price_slope: float,
+    price_slope_delta: float,
+    rsi_slope: float,
+    rvol_slope: float,
+) -> Tuple[str, str, float]:
+    s = _side_sign(side)
+    ap = s * _safe_float(price_slope, 0.0)
+    apd = s * _safe_float(price_slope_delta, 0.0)
+    ars = s * _safe_float(rsi_slope, 0.0)
+    vs = _safe_float(rvol_slope, 0.0)
+
+    speed_score = float(0.45 * np.tanh(220.0 * apd) + 0.35 * np.tanh(ars / 3.0) + 0.20 * np.tanh(vs / 2.0))
+    if speed_score >= 0.45:
+        speed_label = "Fast Favorable"
+    elif speed_score >= 0.15:
+        speed_label = "Favorable"
+    elif speed_score > -0.15:
+        speed_label = "Neutral"
+    elif speed_score > -0.45:
+        speed_label = "Adverse"
+    else:
+        speed_label = "Fast Adverse"
+
+    if state == "TURNING":
+        state_text = "Directional Turn Building"
+    elif state == "STABILIZED":
+        state_text = "Base Stabilizing"
+    elif state == "SLOWING":
+        state_text = "Counter-Move Losing Speed"
+    elif state == "FALLING":
+        state_text = "Pressure Against Setup"
+    elif state == "FAILED":
+        state_text = "Setup Failure Risk"
+    elif state == "NO_BARS_5M":
+        state_text = "No Intraday Bars"
+    else:
+        state_text = "Mixed/Unclear"
+
+    return state_text, speed_label, speed_score
 
 
 def _score_ticker_fast(
@@ -639,10 +868,21 @@ def _score_ticker_fast(
         max_age_minutes=int(stale_minutes_5m),
     )
     if bars5 is None or bars5.empty:
+        state_text, speed_label, speed_score = _state_speed_labels(
+            side=side,
+            state="NO_BARS_5M",
+            price_slope=np.nan,
+            price_slope_delta=np.nan,
+            rsi_slope=np.nan,
+            rvol_slope=np.nan,
+        )
         return {
             "ticker": ticker,
             "side": side,
             "state_label": "NO_BARS_5M",
+            "state_text": state_text,
+            "speed_label": speed_label,
+            "speed_score": speed_score,
             "action_hint": "SKIP",
             "score_5m": np.nan,
             "score_15m": np.nan,
@@ -655,6 +895,12 @@ def _score_ticker_fast(
             "mark_ts": mark_ts,
             "mark_age_min": mark_age_min,
             "mark_is_fresh": mark_is_fresh,
+            "price_slope": np.nan,
+            "price_slope_delta": np.nan,
+            "rsi14": np.nan,
+            "rsi_slope": np.nan,
+            "rvol": np.nan,
+            "rvol_slope": np.nan,
             "last_ret": np.nan,
         }
 
@@ -668,8 +914,15 @@ def _score_ticker_fast(
     d["price_slope_delta"] = d["price_slope"].diff(1)
     d["rsi14"] = _rsi(d["close"], 14)
     d["rsi_slope"] = d["rsi14"].diff(3)
-    d["rvol"] = d["volume"] / d["volume"].rolling(20, min_periods=8).median().replace(0, np.nan)
-    d["rvol_slope"] = d["rvol"].diff(3)
+    vol_num = pd.to_numeric(d["volume"], errors="coerce")
+    d["volume_clean"] = vol_num.where(vol_num > 0, np.nan)
+    d["rvol"] = d["volume_clean"] / d["volume_clean"].rolling(20, min_periods=8).median().replace(0, np.nan)
+    rv = d.loc[d["volume_clean"].notna(), ["ts", "rvol"]].copy()
+    rv["rvol_slope"] = rv["rvol"].diff(3)
+    rv = rv.set_index("ts")
+    d = d.set_index("ts")
+    d["rvol_slope"] = rv["rvol_slope"]
+    d = d.reset_index()
     d["range_pct"] = (d["high"] - d["low"]) / d["close"].replace(0, np.nan)
 
     p = _last_valid(d["price_slope"], 0.0)
@@ -692,8 +945,17 @@ def _score_ticker_fast(
         compression=compression,
         last_ret=last_ret,
     )
+    state_text, speed_label, speed_score = _state_speed_labels(
+        side=side,
+        state=state,
+        price_slope=p,
+        price_slope_delta=pdlt,
+        rsi_slope=rs,
+        rvol_slope=vs,
+    )
 
-    score_5m = float(0.5 * np.tanh(200.0 * pdlt) + 0.3 * np.tanh(rs / 3.0) + 0.2 * np.tanh(vs / 2.0))
+    s = _side_sign(side)
+    score_5m = float(0.5 * np.tanh(200.0 * (s * pdlt)) + 0.3 * np.tanh((s * rs) / 3.0) + 0.2 * np.tanh(vs / 2.0))
 
     confirm_pass = 0
     confirm_mode = "none"
@@ -727,6 +989,9 @@ def _score_ticker_fast(
         "ticker": ticker,
         "side": side,
         "state_label": state,
+        "state_text": state_text,
+        "speed_label": speed_label,
+        "speed_score": speed_score,
         "action_hint": "ENTER" if state == "TURNING" else ("WATCH" if state in {"SLOWING", "STABILIZED"} else "SKIP"),
         "score_5m": score_5m,
         "score_15m": score_15m,
@@ -739,6 +1004,12 @@ def _score_ticker_fast(
         "mark_ts": mark_ts,
         "mark_age_min": mark_age_min,
         "mark_is_fresh": int(mark_is_fresh),
+        "price_slope": float(p),
+        "price_slope_delta": float(pdlt),
+        "rsi14": float(_last_valid(d["rsi14"], np.nan)),
+        "rsi_slope": float(rs),
+        "rvol": float(_last_valid(d["rvol"], np.nan)),
+        "rvol_slope": float(vs),
         "last_ret": float(last_ret),
     }
 
@@ -800,6 +1071,35 @@ _WATCH_COLS = [
     "reasons",
 ]
 
+_MONITOR_COLS = [
+    "asof_ts",
+    "ticker",
+    "side",
+    "source_tier",
+    "order_rank",
+    "qty",
+    "entry_price",
+    "stop_price",
+    "mark_price",
+    "mark_ts",
+    "mark_age_min",
+    "mark_is_fresh",
+    "state_label",
+    "state_text",
+    "speed_label",
+    "speed_score",
+    "price_slope",
+    "price_slope_delta",
+    "rsi14",
+    "rsi_slope",
+    "rvol",
+    "rvol_slope",
+    "score_5m",
+    "score_15m",
+    "score_composite",
+    "reasons",
+]
+
 _TAPE_COLS = [
     "asof_ts",
     "ticker",
@@ -812,12 +1112,21 @@ _TAPE_COLS = [
     "mark_age_min",
     "mark_is_fresh",
     "state_label",
+    "state_text",
+    "speed_label",
+    "speed_score",
     "prev_state",
     "state_changed",
     "action",
     "score_5m",
     "score_15m",
     "score_composite",
+    "price_slope",
+    "price_slope_delta",
+    "rsi14",
+    "rsi_slope",
+    "rvol",
+    "rvol_slope",
     "confirm_mode",
     "confirm_pass",
     "agreement",
@@ -828,6 +1137,17 @@ _TAPE_COLS = [
 
 _ROLLING_COLS = ["ticker", "last_seen_ts", "source"]
 _SCORE_STATE_COLS = ["ticker", "side", "last_state", "last_score", "update_ts"]
+_ORDERS_SNAPSHOT_COLS = [
+    "ticker",
+    "side",
+    "qty",
+    "entry_price",
+    "stop_price",
+    "order_rank",
+    "source_tier",
+    "source_file",
+    "update_ts",
+]
 
 
 def _rolling_update(rolling: pd.DataFrame, ticker_source: pd.DataFrame, asof_ts: pd.Timestamp, keep_days: int) -> pd.DataFrame:
@@ -859,11 +1179,139 @@ def _rolling_update(rolling: pd.DataFrame, ticker_source: pd.DataFrame, asof_ts:
         else:
             r = pd.concat([r, pd.DataFrame([{"ticker": t, "last_seen_ts": now_txt, "source": src}], columns=_ROLLING_COLS)], ignore_index=True)
 
-    cutoff = asof_ts - pd.Timedelta(days=max(1, int(keep_days)))
+    cutoff = asof_ts.normalize() - pd.Timedelta(days=max(1, int(keep_days)))
     seen_ts = pd.to_datetime(r["last_seen_ts"], errors="coerce")
     r = r[seen_ts >= cutoff].copy()
     r = r.sort_values(["last_seen_ts", "ticker"], ascending=[False, True], kind="mergesort")
     return r[_ROLLING_COLS]
+
+
+def _recent_tickers_from_tape(tape_path: Path, asof_ts: pd.Timestamp, keep_days: int) -> pd.DataFrame:
+    cols = ["ticker", "source", "last_seen_ts"]
+    if (not tape_path.exists()) or tape_path.stat().st_size == 0:
+        return pd.DataFrame(columns=cols)
+    try:
+        d = pd.read_csv(tape_path, usecols=["asof_ts", "ticker"])
+    except Exception:
+        return pd.DataFrame(columns=cols)
+    if d.empty:
+        return pd.DataFrame(columns=cols)
+    d["ticker"] = d["ticker"].astype(str).str.upper().str.strip()
+    d["asof_ts"] = pd.to_datetime(d["asof_ts"], errors="coerce")
+    d = d[(d["ticker"] != "") & d["asof_ts"].notna()].copy()
+    if d.empty:
+        return pd.DataFrame(columns=cols)
+    cutoff = asof_ts.normalize() - pd.Timedelta(days=max(1, int(keep_days)))
+    d = d[d["asof_ts"] >= cutoff].copy()
+    if d.empty:
+        return pd.DataFrame(columns=cols)
+    out = d.groupby("ticker", as_index=False)["asof_ts"].max()
+    out["source"] = "tape_recent"
+    out = out.rename(columns={"asof_ts": "last_seen_ts"})
+    out["last_seen_ts"] = pd.to_datetime(out["last_seen_ts"], errors="coerce").dt.strftime("%Y-%m-%dT%H:%M:%S")
+    return out[["ticker", "source", "last_seen_ts"]]
+
+
+def _recent_side_hints_from_tape(tape_path: Path, asof_ts: pd.Timestamp, keep_days: int) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = {}
+    if (not tape_path.exists()) or tape_path.stat().st_size == 0:
+        return out
+    try:
+        d = pd.read_csv(tape_path, usecols=["asof_ts", "ticker", "side"])
+    except Exception:
+        return out
+    if d.empty:
+        return out
+    d["ticker"] = d["ticker"].astype(str).str.upper().str.strip()
+    d["side"] = d["side"].astype(str).str.upper().str.strip()
+    d["asof_ts"] = pd.to_datetime(d["asof_ts"], errors="coerce")
+    d = d[(d["ticker"] != "") & d["asof_ts"].notna() & d["side"].isin(["LONG", "SHORT"])].copy()
+    if d.empty:
+        return out
+    cutoff = asof_ts.normalize() - pd.Timedelta(days=max(1, int(keep_days)))
+    d = d[d["asof_ts"] >= cutoff].copy()
+    if d.empty:
+        return out
+    d = d.sort_values("asof_ts", ascending=False, kind="mergesort")
+    for tk, g in d.groupby("ticker", sort=False):
+        sides = [s for s in g["side"].astype(str).tolist() if s in {"LONG", "SHORT"}]
+        uniq: List[str] = []
+        for s in sides:
+            if s not in uniq:
+                uniq.append(s)
+        if uniq:
+            out[str(tk)] = uniq
+    return out
+
+
+def _load_recent_step5_entry_overlay(
+    out_dir: Path,
+    asof_ts: pd.Timestamp,
+    keep_days: int,
+) -> pd.DataFrame:
+    rows: List[Dict[str, Any]] = []
+    cutoff = asof_ts.normalize() - pd.Timedelta(days=max(1, int(keep_days)))
+    for p in sorted(out_dir.glob("step5_signals_*.csv")):
+        try:
+            d = pd.read_csv(p)
+        except Exception:
+            continue
+        if d is None or d.empty:
+            continue
+
+        d["ticker"] = d.get("ticker", "").astype(str).str.upper().str.strip()
+        d["entry_signal"] = pd.to_numeric(d.get("entry_signal"), errors="coerce").fillna(0).astype(int)
+        d["watch_rank"] = pd.to_numeric(d.get("watch_rank"), errors="coerce")
+        d["signal_date"] = pd.to_datetime(d.get("signal_date"), errors="coerce")
+        d["asof_date"] = pd.to_datetime(d.get("asof_date"), errors="coerce")
+        d["effective_dt"] = d["signal_date"]
+        d.loc[d["effective_dt"].isna(), "effective_dt"] = d["asof_date"]
+        d = d[(d["ticker"] != "") & d["effective_dt"].notna()].copy()
+        if d.empty:
+            continue
+        d = d[d["effective_dt"] >= cutoff].copy()
+        if d.empty:
+            continue
+        d = d[d["entry_signal"] == 1].copy()
+        if d.empty:
+            continue
+
+        side = d.get("entry_direction", "").astype(str).str.upper().str.strip()
+        watch_side = d.get("watch_direction", "").astype(str).str.upper().str.strip()
+        d["side"] = side
+        d.loc[~d["side"].isin(["LONG", "SHORT"]), "side"] = watch_side
+        d = d[d["side"].isin(["LONG", "SHORT"])].copy()
+        if d.empty:
+            continue
+
+        sig_key = d.get("signal_key", "").astype(str)
+        d["tier"] = sig_key.str.split("|").str[2].fillna("")
+        d.loc[~d["tier"].isin(["T1", "T2"]), "tier"] = "STEP5"
+        d["source_tier"] = "STEP5_" + d["tier"].astype(str)
+        d["order_rank"] = 12000 + d["watch_rank"].fillna(9999).astype(float)
+
+        for _, r in d.iterrows():
+            rows.append(
+                {
+                    "ticker": str(r.get("ticker", "")).upper().strip(),
+                    "side": str(r.get("side", "")).upper().strip(),
+                    "source_tier": str(r.get("source_tier", "STEP5")),
+                    "qty": 0,
+                    "entry_price": np.nan,
+                    "stop_price": np.nan,
+                    "order_rank": _safe_int(r.get("order_rank"), 21999),
+                    "signal_dt": pd.to_datetime(r.get("effective_dt"), errors="coerce"),
+                }
+            )
+
+    if not rows:
+        return pd.DataFrame(columns=["ticker", "side", "source_tier", "qty", "entry_price", "stop_price", "order_rank", "signal_dt"])
+
+    out = pd.DataFrame(rows)
+    out = out[(out["ticker"] != "") & out["side"].isin(["LONG", "SHORT"])].copy()
+    out = out.sort_values(["signal_dt", "order_rank", "ticker"], ascending=[False, True, True], kind="mergesort")
+    out = out.drop_duplicates(subset=["ticker", "side"], keep="first")
+    return out[["ticker", "side", "source_tier", "qty", "entry_price", "stop_price", "order_rank", "signal_dt"]].reset_index(drop=True)
 
 
 def _decide_action(
@@ -875,6 +1323,7 @@ def _decide_action(
     stop_breached: int,
     near_stop: bool,
     use_15m_confirm: bool,
+    last_ret: float,
 ) -> str:
     if int(stop_breached) == 1:
         return "EXIT_HARD" if is_active else "SKIP"
@@ -885,7 +1334,10 @@ def _decide_action(
     if not is_active:
         if near_stop:
             return "SKIP"
-        if state == "TURNING" and ((not use_15m_confirm) or int(confirm_pass) == 1):
+        side_u = str(side).upper().strip()
+        lr = _safe_float(last_ret, 0.0)
+        entry_ret_ok = (lr > 0) if side_u == "LONG" else (lr < 0)
+        if state == "TURNING" and ((not use_15m_confirm) or int(confirm_pass) == 1) and bool(entry_ret_ok):
             return "ENTER"
         if state in {"SLOWING", "STABILIZED"}:
             return "WATCH"
@@ -902,6 +1354,8 @@ def run(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     asof_ts = _now_ts(args.asof_ts)
     asof_date = asof_ts.strftime("%Y-%m-%d")
+    provider_order = _provider_order(str(getattr(args, "providers", "")).strip())
+    persist_state = not bool(args.cache_only)
 
     out_dir = Path(args.orders_dir).expanduser().resolve()
     live_dir = Path(args.live_dir).expanduser().resolve()
@@ -918,11 +1372,25 @@ def run(args: argparse.Namespace) -> int:
     active_path = state_dir / "active_positions.csv"
     exits_path = state_dir / "recent_exits.csv"
     watch_path = state_dir / "watchlist_candidates.csv"
+    monitor_path = state_dir / "continuous_monitor.csv"
     rolling_path = state_dir / "rolling_tickers.csv"
     score_state_path = state_dir / "score_state.csv"
     tape_path = tape_dir / "decision_tape.csv"
+    orders_snapshot_path = state_dir / "last_orders_snapshot.csv"
 
     orders = _load_step7_orders(out_dir=out_dir, asof_date=asof_date)
+    orders_source = "live"
+    if orders.empty:
+        snap = _read_csv(orders_snapshot_path, _ORDERS_SNAPSHOT_COLS)
+        if not snap.empty:
+            orders = snap[["ticker", "side", "qty", "entry_price", "stop_price", "order_rank", "source_tier", "source_file"]].copy()
+            orders_source = "snapshot_fallback"
+    else:
+        if persist_state:
+            snap = orders.copy()
+            snap["update_ts"] = asof_ts.isoformat()
+            _write_csv(snap.reindex(columns=_ORDERS_SNAPSHOT_COLS), orders_snapshot_path)
+
     active = _read_csv(active_path, _ACTIVE_COLS)
     rolling = _read_csv(rolling_path, _ROLLING_COLS)
     score_state = _read_csv(score_state_path, _SCORE_STATE_COLS)
@@ -939,9 +1407,9 @@ def run(args: argparse.Namespace) -> int:
     order_universe = orders[["ticker", "source_tier"]].copy() if not orders.empty else pd.DataFrame(columns=["ticker", "source_tier"])
     if not order_universe.empty:
         order_universe["source"] = "step7_orders"
-    active_universe = active[["ticker"]].copy() if not active.empty else pd.DataFrame(columns=["ticker"])
-    if not active_universe.empty:
-        active_universe["source"] = "active_positions"
+    # Strict universe policy:
+    # 1) Step7 orders rolling window (T1/T2 only)
+    # 2) Manual overlay tickers
     manual_universe = manual_overlay[["ticker"]].copy() if not manual_overlay.empty else pd.DataFrame(columns=["ticker"])
     if not manual_universe.empty:
         manual_universe["source"] = "manual_overlay"
@@ -950,16 +1418,21 @@ def run(args: argparse.Namespace) -> int:
         rolling=rolling,
         ticker_source=pd.concat([
             order_universe[["ticker", "source"]] if not order_universe.empty else pd.DataFrame(columns=["ticker", "source"]),
-            active_universe[["ticker", "source"]] if not active_universe.empty else pd.DataFrame(columns=["ticker", "source"]),
             manual_universe[["ticker", "source"]] if not manual_universe.empty else pd.DataFrame(columns=["ticker", "source"]),
         ], ignore_index=True),
         asof_ts=asof_ts,
         keep_days=int(args.rolling_days),
     )
-    _write_csv(rolling, rolling_path)
+    # Hard enforce rolling universe provenance:
+    # keep only Step7 order-derived and manual overlay-derived names.
+    rolling["source"] = rolling.get("source", "").astype(str).str.strip().str.lower()
+    rolling = rolling[rolling["source"].isin({"step7_orders", "manual_overlay"})].copy()
+    rolling = rolling.sort_values(["last_seen_ts", "ticker"], ascending=[False, True], kind="mergesort")
+    if persist_state:
+        _write_csv(rolling, rolling_path)
 
     side_hint_map: Dict[str, List[str]] = {}
-    for df in (orders, active):
+    for df in (orders, active, score_state):
         if df is None or df.empty:
             continue
         for _, r in df.iterrows():
@@ -970,6 +1443,7 @@ def run(args: argparse.Namespace) -> int:
             side_hint_map.setdefault(tk, [])
             if sd not in side_hint_map[tk]:
                 side_hint_map[tk].append(sd)
+    tape_side_hints: Dict[str, List[str]] = {}
 
     manual_ctx = _resolve_manual_context(
         manual_overlay=manual_overlay,
@@ -979,7 +1453,6 @@ def run(args: argparse.Namespace) -> int:
 
     universe = sorted(
         set(orders["ticker"].astype(str).str.upper().tolist() if not orders.empty else [])
-        | set(active["ticker"].astype(str).str.upper().tolist() if not active.empty else [])
         | set(rolling["ticker"].astype(str).str.upper().tolist() if not rolling.empty else [])
         | set(manual_ctx["ticker"].astype(str).str.upper().tolist() if not manual_ctx.empty else [])
     )
@@ -1003,25 +1476,105 @@ def run(args: argparse.Namespace) -> int:
         asof_ts=asof_ts,
         cache_root=cache_root,
         retain_days=int(args.retain_days),
-        stale_minutes=int(args.stale_minutes_5m),
+        stale_minutes=min(int(args.stale_minutes_5m), int(args.market_max_age_minutes)),
         workers=int(args.workers),
         use_vendor=not bool(args.cache_only),
+        providers=provider_order,
     )
+
+    duplicate_groups_full = _find_duplicate_series_groups(
+        bars5_map,
+        tail_n=96,
+        min_bars=16,
+        asof_ts=asof_ts,
+    )
+    duplicate_groups_recent = _find_duplicate_series_groups(
+        bars5_map,
+        tail_n=24,
+        min_bars=12,
+        asof_ts=asof_ts,
+    )
+    duplicate_groups = duplicate_groups_full
+    duplicate_refetch_attempted = 0
+    duplicate_quarantined_tickers: List[str] = []
+    groups_for_refetch: List[List[str]] = []
+    _seen_group_keys: set = set()
+    for g in (duplicate_groups_recent + duplicate_groups_full):
+        key = tuple(sorted({str(x).upper().strip() for x in g if str(x).strip()}))
+        if len(key) < 2 or key in _seen_group_keys:
+            continue
+        _seen_group_keys.add(key)
+        groups_for_refetch.append(list(key))
+
+    if groups_for_refetch and (not bool(args.cache_only)):
+        alt_order = list(provider_order)
+        if len(alt_order) > 1:
+            alt_order = alt_order[1:] + alt_order[:1]
+        for group in groups_for_refetch:
+            for tk in group:
+                duplicate_refetch_attempted += 1
+                try:
+                    ref_df, ref_err = _refresh_intraday_one(
+                        ticker=tk,
+                        interval="5min",
+                        asof_ts=asof_ts,
+                        cache_root=cache_root,
+                        retain_days=int(args.retain_days),
+                        stale_minutes=min(int(args.stale_minutes_5m), int(args.market_max_age_minutes)),
+                        use_vendor=True,
+                        providers=alt_order,
+                        force_vendor=True,
+                    )
+                    if ref_df is not None and (not ref_df.empty):
+                        bars5_map[tk] = ref_df
+                    if str(ref_err).strip():
+                        fetch_errs_5m[tk] = str(ref_err).strip()
+                except Exception:
+                    fetch_errs_5m[tk] = "duplicate_refetch_failed"
+
+    duplicate_groups_full = _find_duplicate_series_groups(
+        bars5_map,
+        tail_n=96,
+        min_bars=16,
+        asof_ts=asof_ts,
+    )
+    duplicate_groups_recent = _find_duplicate_series_groups(
+        bars5_map,
+        tail_n=24,
+        min_bars=12,
+        asof_ts=asof_ts,
+    )
+    duplicate_groups = duplicate_groups_full
+
+    if duplicate_groups_full:
+        for group in duplicate_groups_full:
+            gtxt = ",".join(sorted(group))
+            for tk in group:
+                prior = str(fetch_errs_5m.get(tk, "")).strip()
+                tag = f"duplicate_series_signature:{gtxt}"
+                fetch_errs_5m[tk] = f"{prior};{tag}".strip(";")
+
+    if duplicate_groups_recent:
+        for group in duplicate_groups_recent:
+            gtxt = ",".join(sorted(group))
+            for tk in group:
+                prior = str(fetch_errs_5m.get(tk, "")).strip()
+                tag = f"duplicate_recent_series_signature:{gtxt}"
+                fetch_errs_5m[tk] = f"{prior};{tag}".strip(";")
+                duplicate_quarantined_tickers.append(str(tk).upper().strip())
+        for tk in sorted({t for t in duplicate_quarantined_tickers if t}):
+            bars5_map[tk] = pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
 
     bars15_map: Dict[str, pd.DataFrame] = {t: pd.DataFrame(columns=["ticker", "ts", "open", "high", "low", "close", "volume"]) for t in universe}
     fetch_errs_15m: Dict[str, str] = {}
     use_15m_confirm = not bool(args.disable_15m_confirm)
     if use_15m_confirm:
-        bars15_map, fetch_errs_15m = _fetch_intraday_universe(
-            tickers=universe,
-            interval="15min",
-            asof_ts=asof_ts,
-            cache_root=cache_root,
-            retain_days=int(args.retain_days),
-            stale_minutes=int(args.stale_minutes_15m),
-            workers=max(1, int(args.workers // 2) or 1),
-            use_vendor=not bool(args.cache_only),
-        )
+        for t in universe:
+            b5 = bars5_map.get(t, pd.DataFrame())
+            b15 = _resample_15m_from_5m(bars5=b5, asof_ts=asof_ts, ticker=t)
+            bars15_map[t] = b15
+            if b5 is None or b5.empty:
+                fetch_errs_15m[t] = "derived_15m_missing_5m"
 
     context_rows: List[Dict[str, Any]] = []
     if not orders.empty:
@@ -1037,19 +1590,22 @@ def run(args: argparse.Namespace) -> int:
                     "order_rank": _safe_int(r.get("order_rank"), 9999),
                 }
             )
-    if not active.empty:
-        for _, r in active.iterrows():
+    # Keep rolling names in context for monitoring continuity (orders rolling window).
+    passive_tickers = set(rolling["ticker"].astype(str).str.upper().tolist() if not rolling.empty else [])
+    for tk in sorted(passive_tickers):
+        for sd in side_hint_map.get(tk, []):
             context_rows.append(
                 {
-                    "ticker": str(r.get("ticker", "")).upper().strip(),
-                    "side": str(r.get("side", "")).upper().strip(),
-                    "source_tier": str(r.get("source_tier", "")),
-                    "qty": _safe_int(r.get("qty"), 0),
-                    "entry_price": _safe_float(r.get("entry_price"), np.nan),
-                    "stop_price": _safe_float(r.get("stop_price"), np.nan),
-                    "order_rank": _safe_int(r.get("order_rank"), 9999),
+                    "ticker": tk,
+                    "side": sd,
+                    "source_tier": "ROLLING",
+                    "qty": 0,
+                    "entry_price": np.nan,
+                    "stop_price": np.nan,
+                    "order_rank": 15000,
                 }
             )
+
     if not manual_ctx.empty:
         for _, r in manual_ctx.iterrows():
             context_rows.append(
@@ -1084,8 +1640,10 @@ def run(args: argparse.Namespace) -> int:
     new_active_rows: List[Dict[str, Any]] = []
     exits_rows: List[Dict[str, Any]] = []
     watch_rows: List[Dict[str, Any]] = []
+    monitor_rows: List[Dict[str, Any]] = []
     tape_rows: List[Dict[str, Any]] = []
     score_state_rows: List[Dict[str, Any]] = []
+    monitor_mode = True
 
     for _, row in ctx.iterrows():
         ticker = str(row.get("ticker", "")).upper().strip()
@@ -1098,7 +1656,7 @@ def run(args: argparse.Namespace) -> int:
             bars5=bars5_map.get(ticker, pd.DataFrame()),
             bars15=bars15_map.get(ticker, pd.DataFrame()),
             asof_ts=asof_ts,
-            stale_minutes_5m=int(args.stale_minutes_5m),
+            stale_minutes_5m=int(args.market_max_age_minutes),
             stale_minutes_15m=int(args.stale_minutes_15m),
             use_15m_confirm=use_15m_confirm,
         )
@@ -1110,9 +1668,17 @@ def run(args: argparse.Namespace) -> int:
 
         entry_px = _safe_float(row.get("entry_price"), np.nan)
         stop_px = _safe_float(row.get("stop_price"), np.nan)
+        stop_side_valid = bool(
+            np.isfinite(entry_px)
+            and np.isfinite(stop_px)
+            and (
+                (side == "LONG" and stop_px < entry_px)
+                or (side == "SHORT" and stop_px > entry_px)
+            )
+        )
         stop_dist_pct = np.nan
         stop_breached = 0
-        if np.isfinite(mark) and mark > 0 and np.isfinite(stop_px) and stop_px > 0:
+        if np.isfinite(mark) and mark > 0 and np.isfinite(stop_px) and stop_px > 0 and stop_side_valid:
             if side == "LONG":
                 stop_dist_pct = (mark - stop_px) / mark
                 stop_breached = int(mark <= stop_px)
@@ -1128,19 +1694,27 @@ def run(args: argparse.Namespace) -> int:
         state = str(sc.get("state_label", "UNSET"))
         state_changed = int(state != prev_state)
 
-        action = _decide_action(
-            side=side,
-            state=state,
-            is_active=is_active,
-            confirm_pass=_safe_int(sc.get("confirm_pass"), 0),
-            mark_is_fresh=mark_is_fresh,
-            stop_breached=stop_breached,
-            near_stop=near_stop,
-            use_15m_confirm=use_15m_confirm,
+        action = "MONITOR"
+        if not stop_side_valid:
+            action = "MONITOR"
+        reason_txt = str(sc.get("reasons", ""))
+        if not stop_side_valid:
+            reason_txt = f"{reason_txt}, invalid_stop_side".strip(", ").strip()
+
+        # Manual overlay rows are for monitoring/watch only unless they are
+        # backed by executable order fields.
+        is_order_backed = bool(
+            _safe_int(row.get("qty"), 0) > 0
+            and np.isfinite(entry_px)
+            and entry_px > 0
+            and np.isfinite(stop_px)
+            and stop_px > 0
         )
+        if (not is_active) and action == "ENTER" and (not is_order_backed):
+            action = "MONITOR"
 
         # Keep active if already active and no exit.
-        if is_active and action not in {"EXIT_HARD", "EXIT_SOFT", "EXIT_TIME"}:
+        if (not monitor_mode) and is_active and action not in {"EXIT_HARD", "EXIT_SOFT", "EXIT_TIME"}:
             pos = prev.copy()
             pos.update(
                 {
@@ -1158,7 +1732,7 @@ def run(args: argparse.Namespace) -> int:
             new_active_rows.append({c: pos.get(c, np.nan) for c in _ACTIVE_COLS})
 
         # Enter new active position.
-        if (not is_active) and action == "ENTER":
+        if (not monitor_mode) and (not is_active) and action == "ENTER":
             new_active_rows.append(
                 {
                     "position_id": str(uuid.uuid4()),
@@ -1183,7 +1757,7 @@ def run(args: argparse.Namespace) -> int:
             )
 
         # Exit existing active position.
-        if is_active and action in {"EXIT_HARD", "EXIT_SOFT", "EXIT_TIME"}:
+        if (not monitor_mode) and is_active and action in {"EXIT_HARD", "EXIT_SOFT", "EXIT_TIME"}:
             epx = _safe_float(prev.get("entry_price"), np.nan)
             qty = _safe_int(prev.get("qty"), 0)
             pnl_pct = np.nan
@@ -1211,7 +1785,7 @@ def run(args: argparse.Namespace) -> int:
             )
 
         # Watch rows: only meaningful change/interest states.
-        if (not is_active) and action in {"WATCH", "ENTER"} and state_changed == 1:
+        if (not monitor_mode) and (not is_active) and action in {"WATCH", "ENTER"} and state_changed == 1:
             watch_rows.append(
                 {
                     "asof_ts": asof_ts.isoformat(),
@@ -1230,9 +1804,40 @@ def run(args: argparse.Namespace) -> int:
                     "confirm_mode": str(sc.get("confirm_mode", "none")),
                     "confirm_pass": _safe_int(sc.get("confirm_pass"), 0),
                     "agreement": _safe_int(sc.get("agreement"), 0),
-                    "reasons": str(sc.get("reasons", "")),
+                    "reasons": reason_txt,
                 }
             )
+
+        monitor_rows.append(
+            {
+                "asof_ts": asof_ts.isoformat(),
+                "ticker": ticker,
+                "side": side,
+                "source_tier": str(row.get("source_tier", "")),
+                "order_rank": _safe_int(row.get("order_rank"), 9999),
+                "qty": _safe_int(row.get("qty"), 0),
+                "entry_price": entry_px,
+                "stop_price": stop_px,
+                "mark_price": mark,
+                "mark_ts": (mark_ts.isoformat() if mark_ts is not None else ""),
+                "mark_age_min": mark_age_min,
+                "mark_is_fresh": mark_is_fresh,
+                "state_label": state,
+                "state_text": str(sc.get("state_text", "")),
+                "speed_label": str(sc.get("speed_label", "")),
+                "speed_score": _safe_float(sc.get("speed_score"), np.nan),
+                "price_slope": _safe_float(sc.get("price_slope"), np.nan),
+                "price_slope_delta": _safe_float(sc.get("price_slope_delta"), np.nan),
+                "rsi14": _safe_float(sc.get("rsi14"), np.nan),
+                "rsi_slope": _safe_float(sc.get("rsi_slope"), np.nan),
+                "rvol": _safe_float(sc.get("rvol"), np.nan),
+                "rvol_slope": _safe_float(sc.get("rvol_slope"), np.nan),
+                "score_5m": _safe_float(sc.get("score_5m"), np.nan),
+                "score_15m": _safe_float(sc.get("score_15m"), np.nan),
+                "score_composite": _safe_float(sc.get("score_composite"), np.nan),
+                "reasons": reason_txt,
+            }
+        )
 
         tape_rows.append(
             {
@@ -1247,18 +1852,27 @@ def run(args: argparse.Namespace) -> int:
                 "mark_age_min": mark_age_min,
                 "mark_is_fresh": mark_is_fresh,
                 "state_label": state,
+                "state_text": str(sc.get("state_text", "")),
+                "speed_label": str(sc.get("speed_label", "")),
+                "speed_score": _safe_float(sc.get("speed_score"), np.nan),
                 "prev_state": prev_state,
                 "state_changed": state_changed,
                 "action": action,
                 "score_5m": _safe_float(sc.get("score_5m"), np.nan),
                 "score_15m": _safe_float(sc.get("score_15m"), np.nan),
                 "score_composite": _safe_float(sc.get("score_composite"), np.nan),
+                "price_slope": _safe_float(sc.get("price_slope"), np.nan),
+                "price_slope_delta": _safe_float(sc.get("price_slope_delta"), np.nan),
+                "rsi14": _safe_float(sc.get("rsi14"), np.nan),
+                "rsi_slope": _safe_float(sc.get("rsi_slope"), np.nan),
+                "rvol": _safe_float(sc.get("rvol"), np.nan),
+                "rvol_slope": _safe_float(sc.get("rvol_slope"), np.nan),
                 "confirm_mode": str(sc.get("confirm_mode", "none")),
                 "confirm_pass": _safe_int(sc.get("confirm_pass"), 0),
                 "agreement": _safe_int(sc.get("agreement"), 0),
                 "stop_dist_pct": stop_dist_pct,
                 "stop_breached": stop_breached,
-                "reasons": str(sc.get("reasons", "")),
+                "reasons": reason_txt,
             }
         )
 
@@ -1275,26 +1889,65 @@ def run(args: argparse.Namespace) -> int:
     new_active = pd.DataFrame(new_active_rows, columns=_ACTIVE_COLS)
     if not new_active.empty:
         new_active = new_active.sort_values(["source_tier", "order_rank", "ticker"], ascending=[True, True, True], kind="mergesort")
-    _write_csv(new_active, active_path)
+    if persist_state:
+        _write_csv(new_active, active_path)
 
     exits_delta = pd.DataFrame(exits_rows, columns=_EXIT_COLS)
-    if not exits_delta.empty:
+    if persist_state and (not exits_delta.empty):
         _append_csv(exits_delta, exits_path)
 
     watch_df = pd.DataFrame(watch_rows, columns=_WATCH_COLS)
     if not watch_df.empty:
         watch_df = watch_df.sort_values(["source_tier", "order_rank", "ticker"], ascending=[True, True, True], kind="mergesort")
         watch_df = watch_df.head(max(0, int(args.max_watch)))
-    _write_csv(watch_df, watch_path)
+    if persist_state:
+        _write_csv(watch_df, watch_path)
+
+    monitor_df = pd.DataFrame(monitor_rows, columns=_MONITOR_COLS)
+    if not monitor_df.empty:
+        monitor_df = monitor_df.sort_values(
+            ["side", "speed_score", "order_rank", "ticker"],
+            ascending=[True, False, True, True],
+            kind="mergesort",
+        )
+    if persist_state:
+        _write_csv(monitor_df, monitor_path)
 
     tape_df = pd.DataFrame(tape_rows, columns=_TAPE_COLS)
-    _append_csv(tape_df, tape_path)
+    if persist_state:
+        _append_csv(tape_df, tape_path)
 
     score_state_df = pd.DataFrame(score_state_rows, columns=_SCORE_STATE_COLS)
     if not score_state_df.empty:
         score_state_df = score_state_df.sort_values(["ticker", "side"], ascending=[True, True], kind="mergesort")
         score_state_df = score_state_df.drop_duplicates(subset=["ticker", "side"], keep="last")
-    _write_csv(score_state_df, score_state_path)
+    if persist_state:
+        _write_csv(score_state_df, score_state_path)
+
+    # Treat AV-stale + successful fallback as warning (not hard error) so stale email
+    # counts represent unresolved issues only.
+    ticker_fresh: Dict[str, int] = {}
+    if not tape_df.empty and {"ticker", "mark_is_fresh"}.issubset(set(tape_df.columns)):
+        z = tape_df[["ticker", "mark_is_fresh"]].copy()
+        z["ticker"] = z["ticker"].astype(str).str.upper().str.strip()
+        z["mark_is_fresh"] = pd.to_numeric(z["mark_is_fresh"], errors="coerce").fillna(0).astype(int)
+        ticker_fresh = {str(r["ticker"]): int(r["mark_is_fresh"]) for _, r in z.iterrows()}
+
+    hard_tokens = ("failed", "executor_failed", "vendor_disabled", "stale_no_fallback", "empty_response", "missing_5m")
+    hard_fetch_errs_5m: Dict[str, str] = {}
+    for tk, msg in fetch_errs_5m.items():
+        s = str(msg).lower()
+        fresh = int(ticker_fresh.get(str(tk).upper(), 0)) == 1
+        is_hard = (not fresh) or any(tok in s for tok in hard_tokens)
+        if is_hard:
+            hard_fetch_errs_5m[str(tk)] = str(msg)
+
+    hard_fetch_errs_15m: Dict[str, str] = {}
+    for tk, msg in fetch_errs_15m.items():
+        s = str(msg).lower()
+        # 15m is confirmation-only; classify as hard only for explicit fetch failures.
+        if any(tok in s for tok in hard_tokens):
+            hard_fetch_errs_15m[str(tk)] = str(msg)
 
     summary = {
         "asof_ts": asof_ts.isoformat(),
@@ -1307,22 +1960,47 @@ def run(args: argparse.Namespace) -> int:
         "new_entries": int(sum(1 for r in tape_rows if r.get("action") == "ENTER")),
         "new_exits": int(len(exits_rows)),
         "watch_count": int(len(watch_df)),
+        "monitor_rows": int(len(monitor_df)),
         "cache_only": bool(args.cache_only),
+        "persist_state": bool(persist_state),
+        "providers": provider_order,
+        "duplicate_series_groups": [sorted(g) for g in duplicate_groups_full],
+        "duplicate_series_group_count": int(len(duplicate_groups_full)),
+        "duplicate_recent_series_groups": [sorted(g) for g in duplicate_groups_recent],
+        "duplicate_recent_series_group_count": int(len(duplicate_groups_recent)),
+        "duplicate_quarantined_tickers": sorted({str(t).upper().strip() for t in duplicate_quarantined_tickers if str(t).strip()}),
+        "duplicate_refetch_attempted": int(duplicate_refetch_attempted),
         "workers": int(args.workers),
         "retain_days": int(args.retain_days),
         "runtime_seconds": round(float(time.perf_counter() - t0), 3),
-        "fetch_error_count_5m": int(len(fetch_errs_5m)),
-        "fetch_error_count_15m": int(len(fetch_errs_15m)),
-        "fetch_errors_5m": {str(k): str(v) for k, v in sorted(fetch_errs_5m.items())},
-        "fetch_errors_15m": {str(k): str(v) for k, v in sorted(fetch_errs_15m.items())},
+        "fetch_warning_count_5m": int(len(fetch_errs_5m)),
+        "fetch_warning_count_15m": int(len(fetch_errs_15m)),
+        "fetch_warnings_5m": {str(k): str(v) for k, v in sorted(fetch_errs_5m.items())},
+        "fetch_warnings_15m": {str(k): str(v) for k, v in sorted(fetch_errs_15m.items())},
+        "fetch_error_count_5m": int(len(hard_fetch_errs_5m)),
+        "fetch_error_count_15m": int(len(hard_fetch_errs_15m)),
+        "fetch_errors_5m": {str(k): str(v) for k, v in sorted(hard_fetch_errs_5m.items())},
+        "fetch_errors_15m": {str(k): str(v) for k, v in sorted(hard_fetch_errs_15m.items())},
+        "fetch_error_rows_5m": int(len(hard_fetch_errs_5m)),
+        "fetch_error_rows_15m": int(len(hard_fetch_errs_15m)),
         "manual_overlay_file": str(manual_file),
         "manual_overlay_rows": int(len(manual_overlay)),
+        "step5_overlay_rows": 0,
         "manual_context_rows": int(len(manual_ctx)),
+        "tape_side_hint_tickers": int(len(tape_side_hints)),
+        "orders_source": str(orders_source),
+        "orders_snapshot_path": str(orders_snapshot_path),
         "stale_mark_rows": int((tape_df["mark_is_fresh"] == 0).sum() if not tape_df.empty and "mark_is_fresh" in tape_df.columns else 0),
+        "scored_rows": int(len(tape_df)),
+        "state_counts": (tape_df["state_label"].value_counts(dropna=False).to_dict() if not tape_df.empty and "state_label" in tape_df.columns else {}),
         "state_change_rows": int((tape_df["state_changed"] == 1).sum() if not tape_df.empty and "state_changed" in tape_df.columns else 0),
         "action_counts": (tape_df["action"].value_counts(dropna=False).to_dict() if not tape_df.empty and "action" in tape_df.columns else {}),
     }
-    _write_json(summary, reports_dir / f"step7c_intraday_summary_{asof_date}.json")
+    if bool(args.cache_only):
+        # Do not overwrite the live summary consumed by scheduled email/reporting.
+        _write_json(summary, reports_dir / f"step7c_intraday_cacheonly_summary_{asof_date}.json")
+    else:
+        _write_json(summary, reports_dir / f"step7c_intraday_summary_{asof_date}.json")
 
     if args.verbose:
         print(
@@ -1344,11 +2022,16 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--cache-dir", default="HoneyDew-Legacy/data/live/step7c/cache/intraday", help="Intraday cache root (parquet by interval/ticker).")
     ap.add_argument("--asof-ts", default="", help="As-of timestamp override (ISO).")
     ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument(
+        "--providers",
+        default=str(os.environ.get("LEGACY_STEP7C_INTRADAY_PROVIDERS", "alphavantage,yahoo")).strip(),
+        help="Comma-separated provider order for intraday refresh (supported: yahoo,alphavantage).",
+    )
     ap.add_argument("--retain-days", type=int, default=30)
     ap.add_argument("--rolling-days", type=int, default=2)
     ap.add_argument("--stale-minutes-5m", type=int, default=10)
     ap.add_argument("--stale-minutes-15m", type=int, default=20)
-    ap.add_argument("--market-max-age-minutes", type=int, default=5)
+    ap.add_argument("--market-max-age-minutes", type=int, default=15)
     ap.add_argument("--max-watch", type=int, default=20)
     ap.add_argument(
         "--manual-tickers",

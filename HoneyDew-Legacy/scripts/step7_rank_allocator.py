@@ -751,8 +751,18 @@ def build_trade_sheet(df: pd.DataFrame, p: Params) -> pd.DataFrame:
         stop_price, stop_rule = compute_stop_price(row, p, side)
 
         rps, tp1, tp2, tp3 = compute_targets(entry_price, stop_price, side)
-
-        readiness_pass, readiness_fail_reason = readiness_check(row, p, entry_price, side, enforce_side_filter=True)
+        stop_side_ok = bool(
+            np.isfinite(entry_price)
+            and np.isfinite(stop_price)
+            and (
+                (side == "LONG" and stop_price < entry_price)
+                or (side == "SHORT" and stop_price > entry_price)
+            )
+        )
+        if stop_side_ok:
+            readiness_pass, readiness_fail_reason = readiness_check(row, p, entry_price, side, enforce_side_filter=True)
+        else:
+            readiness_pass, readiness_fail_reason = 0, "invalid_stop_side"
 
         shares = 0
         notional = 0.0

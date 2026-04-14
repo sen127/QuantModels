@@ -88,6 +88,8 @@ HoneyDew/config/v6_dynamic_priority.json
 LeapFrog/data/logs/json/run_manifest_*.json
 LeapFrog/data/logs/json/*_latest.meta.json
 HoneyDew/data/archive/runs/
+HoneyDew-Legacy/data/live/
+HoneyDew-Legacy/data/archive/runs/
 
 # Research run artifacts (date-stamped output folders)
 research/models/HoneyDew/20*/

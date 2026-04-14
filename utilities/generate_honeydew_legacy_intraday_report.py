@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Send Legacy Step7c intraday email report.
-
-Reads Legacy Step7c live state files and sends a concise intraday email:
-- Active positions
-- Watchlist candidates
-- Recent exits
-"""
+"""Send Legacy Step7c intraday continuous monitor email report."""
 
 from __future__ import annotations
 
@@ -86,117 +80,85 @@ def _table_html(title: str, headers: List[str], rows: List[List[str]]) -> str:
 
 def _build_report(live_dir: Path, asof_ts: dt.datetime) -> Dict[str, str]:
     state_dir = live_dir / "state"
-    active = _safe_read_csv(state_dir / "active_positions.csv")
-    watch = _safe_read_csv(state_dir / "watchlist_candidates.csv")
-    exits = _safe_read_csv(state_dir / "recent_exits.csv")
+    monitor = _safe_read_csv(state_dir / "continuous_monitor.csv")
+    if not monitor.empty:
+        monitor["speed_score"] = pd.to_numeric(monitor.get("speed_score"), errors="coerce")
+        monitor["mark_is_fresh"] = pd.to_numeric(monitor.get("mark_is_fresh", 0), errors="coerce").fillna(0).astype(int)
+        monitor = monitor.sort_values(["side", "speed_score", "order_rank", "ticker"], ascending=[True, False, True, True], kind="mergesort")
 
-    if not active.empty and "update_ts" in active.columns:
-        active["update_ts"] = pd.to_datetime(active["update_ts"], errors="coerce")
-        active = active.sort_values(["order_rank", "ticker"], ascending=[True, True], kind="mergesort")
-
-    if not watch.empty:
-        if "asof_ts" in watch.columns:
-            watch["asof_ts"] = pd.to_datetime(watch["asof_ts"], errors="coerce")
-        watch = watch.sort_values(["source_tier", "order_rank", "ticker"], ascending=[True, True, True], kind="mergesort")
-
-    if not exits.empty and "exit_ts" in exits.columns:
-        exits["exit_ts"] = pd.to_datetime(exits["exit_ts"], errors="coerce")
-        cutoff = pd.Timestamp(asof_ts) - pd.Timedelta(days=2)
-        exits = exits[exits["exit_ts"] >= cutoff].copy()
-        exits = exits.sort_values(["exit_ts", "ticker"], ascending=[False, True], kind="mergesort")
-
-    active_rows: List[List[str]] = []
-    for _, r in active.head(20).iterrows():
-        active_rows.append(
-            [
-                f"<b>{html.escape(str(r.get('ticker', '')))}</b>",
-                _side_badge(str(r.get("side", ""))),
-                html.escape(str(r.get("source_tier", ""))),
-                _fmt_int(r.get("qty"), "n/a"),
-                _fmt_float(r.get("entry_price")),
-                _fmt_float(r.get("last_price")),
-                _fmt_float(r.get("last_score"), 3),
-                html.escape(str(r.get("last_state", "n/a"))),
-                html.escape(str(r.get("last_action", "n/a"))),
-            ]
+    monitor_rows: List[List[str]] = []
+    for _, r in monitor.head(60).iterrows():
+        fresh = int(pd.to_numeric(r.get("mark_is_fresh"), errors="coerce") or 0)
+        fresh_badge = (
+            "<span style='font-weight:700;color:#0B7A3E;'>FRESH</span>"
+            if fresh == 1
+            else "<span style='font-weight:700;color:#B42318;'>STALE</span>"
         )
-
-    watch_rows: List[List[str]] = []
-    for _, r in watch.head(20).iterrows():
-        watch_rows.append(
+        monitor_rows.append(
             [
                 f"<b>{html.escape(str(r.get('ticker', '')))}</b>",
                 _side_badge(str(r.get("side", ""))),
                 html.escape(str(r.get("source_tier", ""))),
-                _fmt_int(r.get("qty"), "n/a"),
+                _fmt_float(r.get("mark_price")),
                 _fmt_float(r.get("entry_price")),
                 _fmt_float(r.get("stop_price")),
-                _fmt_float(r.get("score_composite"), 3),
-                html.escape(str(r.get("state_label", "n/a"))),
-                html.escape(str(r.get("action", "n/a"))),
-            ]
-        )
-
-    exit_rows: List[List[str]] = []
-    for _, r in exits.head(15).iterrows():
-        ts = r.get("exit_ts")
-        ts_txt = ""
-        if pd.notna(ts):
-            try:
-                ts_txt = pd.Timestamp(ts).strftime("%Y-%m-%d %H:%M")
-            except Exception:
-                ts_txt = str(ts)
-        exit_rows.append(
-            [
-                ts_txt,
-                f"<b>{html.escape(str(r.get('ticker', '')))}</b>",
-                _side_badge(str(r.get("side", ""))),
-                _fmt_float(r.get("entry_price")),
-                _fmt_float(r.get("exit_price")),
-                _fmt_float(100.0 * float(pd.to_numeric(r.get("pnl_pct"), errors="coerce")), 2, "n/a"),
-                html.escape(str(r.get("exit_reason", "n/a"))),
+                html.escape(str(r.get("state_text", r.get("state_label", "n/a")))),
+                html.escape(str(r.get("speed_label", "n/a"))),
+                _fmt_float(r.get("speed_score"), 3),
+                _fmt_float(r.get("rsi14"), 2),
+                _fmt_float(r.get("rsi_slope"), 3),
+                _fmt_float(r.get("rvol"), 2),
+                _fmt_float(r.get("rvol_slope"), 3),
+                _fmt_float(r.get("price_slope_delta"), 6),
+                fresh_badge,
             ]
         )
 
     counts = {
-        "active": int(len(active)),
-        "watch": int(len(watch)),
-        "exits_2d": int(len(exits)),
+        "monitor": int(len(monitor)),
+        "fresh": int((monitor["mark_is_fresh"] == 1).sum()) if not monitor.empty else 0,
+        "stale": int((monitor["mark_is_fresh"] == 0).sum()) if not monitor.empty else 0,
     }
     stamp = asof_ts.strftime("%Y-%m-%d %H:%M")
     subject = (
-        f"{asof_ts.strftime('%Y-%m-%d')} | HoneyDew Legacy Step7c Intraday | "
-        f"Active {counts['active']} | Watch {counts['watch']} | Exits2D {counts['exits_2d']}"
+        f"{asof_ts.strftime('%Y-%m-%d')} | HoneyDew Legacy Step7c Continuous Monitor | "
+        f"Rows {counts['monitor']} | Fresh {counts['fresh']} | Stale {counts['stale']}"
     )
 
     html_parts = [
         "<div style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Arial,sans-serif;color:#101828;'>",
-        f"<h2 style='margin:0 0 6px 0;'>HoneyDew Legacy Step7c Intraday</h2>",
+        f"<h2 style='margin:0 0 6px 0;'>HoneyDew Legacy Step7c Continuous Monitor</h2>",
         f"<div style='color:#667085;margin-bottom:12px;'>As of {html.escape(stamp)}</div>",
         _table_html(
-            "Active Positions",
-            ["Ticker", "Side", "Tier", "Qty", "Entry", "Market", "Score", "State", "Action"],
-            active_rows,
-        ),
-        _table_html(
-            "Watchlist Candidates",
-            ["Ticker", "Side", "Tier", "Qty", "Entry", "Stop", "Score", "State", "Action"],
-            watch_rows,
-        ),
-        _table_html(
-            "Recent Exits (2D)",
-            ["Exit TS", "Ticker", "Side", "Entry", "Exit", "PnL %", "Reason"],
-            exit_rows,
+            "Continuous State Snapshot",
+            [
+                "Ticker",
+                "Side",
+                "Tier",
+                "Market",
+                "Entry",
+                "Stop",
+                "State",
+                "Speed",
+                "Speed Score",
+                "RSI",
+                "RSI Slope",
+                "RVOL",
+                "RVOL Slope",
+                "Price Slope Δ",
+                "Freshness",
+            ],
+            monitor_rows,
         ),
         "</div>",
     ]
 
     text_lines = [
-        "HoneyDew Legacy Step7c Intraday",
+        "HoneyDew Legacy Step7c Continuous Monitor",
         f"As of: {stamp}",
-        f"Active: {counts['active']}",
-        f"Watch: {counts['watch']}",
-        f"Recent Exits (2D): {counts['exits_2d']}",
+        f"Rows: {counts['monitor']}",
+        f"Fresh marks: {counts['fresh']}",
+        f"Stale marks: {counts['stale']}",
     ]
     return {"subject": subject, "html": "\n".join(html_parts), "text": "\n".join(text_lines)}
 
