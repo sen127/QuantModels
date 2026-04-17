@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta
 import os
 from pathlib import Path
@@ -319,6 +319,7 @@ def _fetch_vendor_yahoo(
         auto_adjust=False,
         progress=False,
         threads=False,
+        timeout=float(os.environ.get("QM_INTRADAY_YF_TIMEOUT_SEC", "20")),
     )
     if raw is None or raw.empty:
         return pd.DataFrame(columns=_CANONICAL_COLS)
@@ -429,6 +430,10 @@ def get_ohlcv_intraday_15m(
         if missing:
             frames: list[pd.DataFrame] = []
             workers = max(1, int(os.getenv("QM_WORKERS", "4")))
+            vendor_total_timeout_sec = max(
+                10.0,
+                float(os.environ.get("QM_INTRADAY_VENDOR_TOTAL_TIMEOUT_SEC", "90")),
+            )
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 future_map = {
                     ex.submit(
@@ -440,13 +445,22 @@ def get_ohlcv_intraday_15m(
                     ): ticker
                     for ticker in missing
                 }
-                for fut in as_completed(future_map):
-                    try:
-                        got = fut.result()
-                    except Exception:
-                        got = pd.DataFrame(columns=_CANONICAL_COLS)
-                    if got is not None and not got.empty:
-                        frames.append(got)
+                timed_out = False
+                try:
+                    for fut in as_completed(future_map, timeout=vendor_total_timeout_sec):
+                        try:
+                            got = fut.result()
+                        except Exception:
+                            got = pd.DataFrame(columns=_CANONICAL_COLS)
+                        if got is not None and not got.empty:
+                            frames.append(got)
+                except FuturesTimeoutError:
+                    timed_out = True
+
+                if timed_out:
+                    for fut in future_map:
+                        if not fut.done():
+                            fut.cancel()
             vendor_df = _merge_intraday_frames(frames)
             if not vendor_df.empty:
                 per_source_frames.append(vendor_df)

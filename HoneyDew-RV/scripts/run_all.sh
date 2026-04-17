@@ -4,6 +4,51 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="${PYTHON_BIN:-/usr/local/bin/python3}"
 
+# Prevent overlapping RV runs from trampling outputs.
+LOCK_DIR="$ROOT_DIR/data/live/.rv_run_lock"
+
+acquire_run_lock() {
+  mkdir -p "$(dirname "$LOCK_DIR")"
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "$$" > "$LOCK_DIR/pid"
+    date '+%Y-%m-%d %H:%M:%S' > "$LOCK_DIR/started_at"
+    return 0
+  fi
+
+  local prior_pid=""
+  if [ -f "$LOCK_DIR/pid" ]; then
+    prior_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  fi
+
+  if [ -n "$prior_pid" ] && kill -0 "$prior_pid" 2>/dev/null; then
+    echo "[rv run_all] Another RV run is active (pid=$prior_pid). Skipping this invocation."
+    exit 0
+  fi
+
+  echo "[rv run_all] Stale lock detected at $LOCK_DIR; recovering."
+  rm -rf "$LOCK_DIR" 2>/dev/null || true
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "$$" > "$LOCK_DIR/pid"
+    date '+%Y-%m-%d %H:%M:%S' > "$LOCK_DIR/started_at"
+    return 0
+  fi
+  echo "[rv run_all] ERROR: unable to acquire run lock at $LOCK_DIR"
+  exit 1
+}
+
+release_run_lock() {
+  if [ -d "$LOCK_DIR" ]; then
+    local lock_pid=""
+    lock_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ -z "$lock_pid" ] || [ "$lock_pid" = "$$" ]; then
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+  fi
+}
+
+acquire_run_lock
+trap 'release_run_lock' EXIT INT TERM
+
 # Keep legacy cache namespace isolated while using shared cache->db->vendor accessors.
 LEGACY_OHLCV_CACHE_DIR="${LEGACY_OHLCV_CACHE_DIR:-$ROOT_DIR/../HoneyDew/data/cache/ohlcv}"
 LEGACY_MARKET_RAW_CACHE_DIR="${LEGACY_MARKET_RAW_CACHE_DIR:-$ROOT_DIR/../HoneyDew/data/raw/market_raw}"
@@ -68,6 +113,7 @@ STEP1_RV_ATS_CAP="${STEP1_RV_ATS_CAP:-}"
 STEP1_RV_ATS_MIN_HISTORY="${STEP1_RV_ATS_MIN_HISTORY:-}"
 STEP1_RV_ATS_CONF_K="${STEP1_RV_ATS_CONF_K:-}"
 STEP1_ENFORCE_DISJOINT_TIERS="${STEP1_ENFORCE_DISJOINT_TIERS:-1}"
+RV_ABORT_ON_EMPTY_STEP1="${RV_ABORT_ON_EMPTY_STEP1:-1}"
 STEP7_RANK_W_SQUEEZE="${STEP7_RANK_W_SQUEEZE:-0.10}"
 STEP7_SQUEEZE_TURNOVER_CAP="${STEP7_SQUEEZE_TURNOVER_CAP:-0.12}"
 STEP7_SQUEEZE_MIN_DOLLAR_VOL="${STEP7_SQUEEZE_MIN_DOLLAR_VOL:-1500000}"
@@ -182,9 +228,9 @@ else
 fi
 
 if [ "$RV_LANE" = "fast" ]; then
-  STEP1_SOURCE_ORDER="${STEP1_SOURCE_ORDER_FAST:-db,cache,vendor}"
+  STEP1_SOURCE_ORDER="${STEP1_SOURCE_ORDER_FAST:-db,cache}"
   RV_OHLCV_SOURCE_ORDER="${RV_OHLCV_SOURCE_ORDER_FAST:-db,cache,vendor}"
-  STEP1_RV_INTRADAY_SOURCE_ORDER="${STEP1_RV_INTRADAY_SOURCE_ORDER_FAST:-db,cache,vendor}"
+  STEP1_RV_INTRADAY_SOURCE_ORDER="${STEP1_RV_INTRADAY_SOURCE_ORDER_FAST:-db,cache}"
   STEP1_RV_INTRADAY_LOOKBACK_DAYS="${STEP1_RV_INTRADAY_LOOKBACK_DAYS_FAST:-8}"
   STEP1_RV_INTRADAY_PREFILTER_TOP_N="${STEP1_RV_INTRADAY_PREFILTER_TOP_N_FAST:-900}"
   STEP1_RV_INTRADAY_PREFILTER_RELVOL_MIN="${STEP1_RV_INTRADAY_PREFILTER_RELVOL_MIN_FAST:-1.15}"
@@ -442,6 +488,21 @@ run_step1_for_tier() {
     --verbose
 }
 
+csv_data_rows() {
+  local path="$1"
+  if [ -z "$path" ] || [ ! -f "$path" ]; then
+    echo 0
+    return 0
+  fi
+  local n
+  n="$(wc -l < "$path" 2>/dev/null || echo 0)"
+  if [ "${n:-0}" -le 1 ]; then
+    echo 0
+  else
+    echo $((n - 1))
+  fi
+}
+
 timing_step_start "step1"
 run_step1_for_tier T1
 
@@ -467,6 +528,27 @@ if [ "$STEP1_ENFORCE_DISJOINT_TIERS" = "1" ]; then
     --out-csv "$STEP1_T2" \
     --verbose
 fi
+STEP1_T1_ROWS="$(csv_data_rows "$STEP1_T1")"
+STEP1_T2_ROWS="$(csv_data_rows "$STEP1_T2")"
+echo "[rv run_all] Step1 output rows: T1=$STEP1_T1_ROWS T2=$STEP1_T2_ROWS"
+
+if [ "$RV_ABORT_ON_EMPTY_STEP1" = "1" ] && [ "$STEP1_T1_ROWS" -eq 0 ] && [ "$STEP1_T2_ROWS" -eq 0 ]; then
+  ALERT_DIR="$ROOT_DIR/data/live/alerts"
+  mkdir -p "$ALERT_DIR"
+  ALERT_FILE="$ALERT_DIR/rv_step1_empty_$(date +%Y%m%d_%H%M%S).txt"
+  {
+    echo "ts=$(date '+%Y-%m-%d %H:%M:%S')"
+    echo "run_date=$RUN_DATE"
+    echo "lane=$RV_LANE"
+    echo "reason=step1_empty_both_tiers"
+    echo "t1_rows=$STEP1_T1_ROWS"
+    echo "t2_rows=$STEP1_T2_ROWS"
+  } > "$ALERT_FILE"
+  cp "$ALERT_FILE" "$ALERT_DIR/rv_step1_empty_latest.txt" 2>/dev/null || true
+  echo "[rv run_all] ERROR: Step1 produced zero candidates in both tiers (see $ALERT_FILE). Aborting."
+  exit 12
+fi
+
 record_tape "step01_candidates_T1" "$STEP1_T1" "$RUN_DATE"
 record_tape "step01_history_T1" "$ROOT_DIR/data/outputs/step1_weekly_agg_history_T1.csv" "$RUN_DATE"
 record_tape "step01_candidates_T2" "$STEP1_T2" "$RUN_DATE"
