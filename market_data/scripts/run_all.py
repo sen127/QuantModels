@@ -119,6 +119,13 @@ def main():
     parser.add_argument('--workers', type=int, default=default_workers, help='Concurrent workers for data pulls')
     args = parser.parse_args()
 
+    def _env_flag(name: str, default: bool = True) -> bool:
+        raw = str(os.getenv(name, "1" if default else "0")).strip().lower()
+        return raw in {"1", "true", "yes", "y", "on"}
+
+    run_main_step7_intraday = _env_flag("RUN_MAIN_STEP7_INTRADAY", True)
+    run_main_sniper_intraday = _env_flag("RUN_MAIN_SNIPER_INTRADAY", True)
+
     now = datetime.now()
     hour = now.hour
     minute = now.minute
@@ -152,20 +159,23 @@ def main():
     )
     if is_market_hours:
         # Step7 core intraday recheck (lightweight): 15-minute cadence.
-        run_shell_task(
-            "HoneyDew Step7 Intraday",
-            "HoneyDew/scripts/run_all.sh",
-            {
-                "RUN_CORE_BLOCK": "0",
-                "RUN_SNIPER_BLOCK": "0",
-                "RUN_STEP7_INTRADAY": "1",
-                "RUN_STEP4_INTRADAY": "1",
-            },
-        )
+        if run_main_step7_intraday:
+            run_shell_task(
+                "HoneyDew Step7 Intraday",
+                "HoneyDew/scripts/run_all.sh",
+                {
+                    "RUN_CORE_BLOCK": "0",
+                    "RUN_SNIPER_BLOCK": "0",
+                    "RUN_STEP7_INTRADAY": "1",
+                    "RUN_STEP4_INTRADAY": "1",
+                },
+            )
+        else:
+            print("--- [HoneyDew Step7 Intraday] Disabled via RUN_MAIN_STEP7_INTRADAY=0 ---")
 
         # Sniper (heavy options/gamma): 30-minute cadence on :00 and :30.
         run_sniper_now = (minute % 30 == 0)
-        if run_sniper_now:
+        if run_sniper_now and run_main_sniper_intraday:
             run_shell_task(
                 "HoneyDew Sniper",
                 "HoneyDew/scripts/run_all.sh",
@@ -179,6 +189,8 @@ def main():
                     "QM_STEP98_ALLOW_OPTIONS_LAST_SPOT": "0",
                 },
             )
+        elif run_sniper_now and not run_main_sniper_intraday:
+            print("--- [HoneyDew Sniper] Disabled via RUN_MAIN_SNIPER_INTRADAY=0 ---")
         else:
             print(f"--- [HoneyDew Sniper] Skipping this tick (30m cadence; now {hour:02d}:{minute:02d}) ---")
     else:
@@ -195,10 +207,10 @@ def main():
         run_task("LeapFrog Pipeline", "LeapFrog/scripts/backtest/06_run_all.py", ["--mode", "LIVE"])
 
     # ==========================================
-    # 2. DAILY TASKS (e.g., Run once a day at 22:00)
+    # 2. DAILY TASKS (run at 21:00 so data is ready before nightly model runs)
     # ==========================================
-    if args.force == 'daily' or (is_sun_to_fri and hour == 22 and minute == 0):
-        print("\n--- Executing Daily Bucket (Nightly Run) ---")
+    if args.force == 'daily' or (is_sun_to_fri and hour == 21 and minute == 0):
+        print("\n--- Executing Daily Data Bucket ---")
         if is_weekday:
             run_task(
                 "AV Company Overview Daily",
@@ -219,14 +231,6 @@ def main():
                     "--horizon", "12month",
                 ],
             )
-        # Task: HoneyDew Full Run (ATS Anomaly + Nightly Setup) at 10 PM
-        run_shell_task(
-            "HoneyDew Full Run",
-            "HoneyDew/scripts/run_all.sh",
-            {"RUN_CORE_BLOCK": "1", "RUN_STEP7": "1", "RUN_ARCHIVE": "1", "RUN_SNIPER_BLOCK": "0"},
-        )
-
-    # Company overview refresh now runs before the nightly HoneyDew core block.
 
     # Task: AV OHLCV daily incremental refresh (weekdays 20:00)
     if is_sun_to_fri and hour == 20 and minute == 0:

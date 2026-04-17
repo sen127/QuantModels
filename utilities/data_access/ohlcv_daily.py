@@ -412,8 +412,13 @@ def _provider_attempt_order(provider_preference: Optional[str]) -> list[str]:
     p = str(provider_preference or "").strip().lower()
     if p in {"alpha_vantage", "alpha-vantage"}:
         p = "alphavantage"
+    disable_yahoo = str(os.environ.get("QM_OHLCV_DISABLE_YAHOO", "0")).strip().lower() in {"1", "true", "yes", "y"}
     if p == "yahoo":
+        if disable_yahoo:
+            return ["alphavantage"]
         return ["yahoo", "alphavantage"]
+    if disable_yahoo:
+        return ["alphavantage"]
     return ["alphavantage", "yahoo"]
 
 

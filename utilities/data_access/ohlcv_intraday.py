@@ -306,10 +306,15 @@ def _fetch_vendor_yahoo(
         raise RuntimeError("yfinance unavailable")
 
     interval = "15m" if _normalize_interval(bar_interval).startswith("15") else _normalize_interval(bar_interval)
+    # Use date-only boundaries for Yahoo to avoid parser failures like:
+    # "ValueError: unconverted data remains: T00:00:00"
+    # observed when datetime ISO strings are passed for intraday pulls.
+    start_txt = start_dt.date().isoformat()
+    end_txt = (end_dt + timedelta(days=1)).date().isoformat()
     raw = yf.download(
         _to_yahoo_symbol(ticker),
-        start=start_dt.isoformat(),
-        end=(end_dt + timedelta(days=1)).isoformat(),
+        start=start_txt,
+        end=end_txt,
         interval=interval,
         auto_adjust=False,
         progress=False,
