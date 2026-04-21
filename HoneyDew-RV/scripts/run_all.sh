@@ -86,6 +86,7 @@ LEGACY_STEP7C_CACHE_ONLY="${LEGACY_STEP7C_CACHE_ONLY:-0}"
 STEP4_SOURCE="${STEP4_SOURCE:-alphavantage}"
 STEP1_MODE="${STEP1_MODE:-RV_LIVE}"  # RV|RV_LIVE|ATS
 STEP1_UNIVERSE_FILE="${STEP1_UNIVERSE_FILE:-$ROOT_DIR/../market_data/processed/tickers/ticker_universe.txt}"
+STEP1_MANUAL_TICKERS_FILE="${STEP1_MANUAL_TICKERS_FILE:-}"
 STEP1_SOURCE_ORDER="${STEP1_SOURCE_ORDER:-db,cache,vendor}"
 STEP1_RV_MAX_UNIVERSE="${STEP1_RV_MAX_UNIVERSE:-9000}"
 STEP1_RV_MAX_CANDIDATES_T1="${STEP1_RV_MAX_CANDIDATES_T1:-300}"
@@ -113,6 +114,7 @@ STEP1_RV_ATS_CAP="${STEP1_RV_ATS_CAP:-}"
 STEP1_RV_ATS_MIN_HISTORY="${STEP1_RV_ATS_MIN_HISTORY:-}"
 STEP1_RV_ATS_CONF_K="${STEP1_RV_ATS_CONF_K:-}"
 STEP1_ENFORCE_DISJOINT_TIERS="${STEP1_ENFORCE_DISJOINT_TIERS:-1}"
+STEP1_T2_MIN_ROWS_AFTER_RESIDUAL="${STEP1_T2_MIN_ROWS_AFTER_RESIDUAL:-0}"
 RV_ABORT_ON_EMPTY_STEP1="${RV_ABORT_ON_EMPTY_STEP1:-1}"
 STEP7_RANK_W_SQUEEZE="${STEP7_RANK_W_SQUEEZE:-0.10}"
 STEP7_SQUEEZE_TURNOVER_CAP="${STEP7_SQUEEZE_TURNOVER_CAP:-0.12}"
@@ -437,6 +439,7 @@ run_step1_for_tier() {
   local workers
   local min_price
   local min_adv_usd
+  local STEP1_MANUAL_ARGS=()
   if [ "$tier" = "T1" ]; then
     max_candidates="$STEP1_RV_MAX_CANDIDATES_T1"
     workers="$STEP1_RV_WORKERS_T1"
@@ -448,6 +451,9 @@ run_step1_for_tier() {
     min_price="$STEP1_RV_MIN_PRICE_T2"
     min_adv_usd="$STEP1_RV_MIN_ADV_USD_T2"
   fi
+  if [ -n "${STEP1_MANUAL_TICKERS_FILE:-}" ]; then
+    STEP1_MANUAL_ARGS=(--manual-tickers-file "$STEP1_MANUAL_TICKERS_FILE")
+  fi
 
   QM_WORKERS="$workers" \
   QM_INTRADAY_SOURCE_ORDER="$STEP1_RV_INTRADAY_SOURCE_ORDER" \
@@ -456,6 +462,7 @@ run_step1_for_tier() {
     --out-dir "$ROOT_DIR/data/outputs" \
     --tier-mode "$tier" \
     --universe-file "$STEP1_UNIVERSE_FILE" \
+    "${STEP1_MANUAL_ARGS[@]}" \
     --source-order "$STEP1_SOURCE_ORDER" \
     --feature-source "$step1_feature_source" \
     --intraday-lookback-days "$STEP1_RV_INTRADAY_LOOKBACK_DAYS" \
@@ -526,6 +533,7 @@ if [ "$STEP1_ENFORCE_DISJOINT_TIERS" = "1" ]; then
     --t1-csv "$STEP1_T1" \
     --t2-csv "$STEP1_T2" \
     --out-csv "$STEP1_T2" \
+    --min-rows "$STEP1_T2_MIN_ROWS_AFTER_RESIDUAL" \
     --verbose
 fi
 STEP1_T1_ROWS="$(csv_data_rows "$STEP1_T1")"

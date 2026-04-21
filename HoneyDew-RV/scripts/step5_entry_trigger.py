@@ -456,6 +456,24 @@ def load_universe(p: Params) -> pd.DataFrame:
         "behavior_bias",
         "atr_pct",
         "anomaly_week_end_date",
+        "z_score",
+        "percentile",
+        "signal_strength",
+        "rv_score",
+        "rv_long",
+        "rv_short",
+        "flow_state",
+        "direction_bias",
+        "part_score",
+        "part_slope",
+        "relvol20",
+        "relvol63",
+        "week_rel_vol12",
+        "week_z12",
+        "wp4",
+        "market_cap",
+        "adv_usd20_prev",
+        "atr20_pct",
     ]
     try:
         if not p.in_csv.exists() or p.in_csv.stat().st_size == 0:
@@ -480,7 +498,34 @@ def load_universe(p: Params) -> pd.DataFrame:
         return pd.DataFrame(columns=empty_cols)
     df["ticker"] = df.get("ticker", df["fetch_symbol"]).astype(str)
     # Preserve Step 3 / Step 2 metadata if present (used for regime routing)
-    for c in ["lane", "latent_ok", "compression_score", "vol_persist_60d", "absorption_count", "behavior_bias", "atr_pct", "anomaly_week_end_date"]:
+    for c in [
+        "lane",
+        "latent_ok",
+        "compression_score",
+        "vol_persist_60d",
+        "absorption_count",
+        "behavior_bias",
+        "atr_pct",
+        "anomaly_week_end_date",
+        "z_score",
+        "percentile",
+        "signal_strength",
+        "rv_score",
+        "rv_long",
+        "rv_short",
+        "flow_state",
+        "direction_bias",
+        "part_score",
+        "part_slope",
+        "relvol20",
+        "relvol63",
+        "week_rel_vol12",
+        "week_z12",
+        "wp4",
+        "market_cap",
+        "adv_usd20_prev",
+        "atr20_pct",
+    ]:
         if c not in df.columns:
             df[c] = np.nan
     return df
@@ -1667,6 +1712,24 @@ def main() -> int:
         "behavior_bias",
         "anomaly_week_end_date",
         "atr_pct",
+        "z_score",
+        "percentile",
+        "signal_strength",
+        "rv_score",
+        "rv_long",
+        "rv_short",
+        "flow_state",
+        "direction_bias",
+        "part_score",
+        "part_slope",
+        "relvol20",
+        "relvol63",
+        "week_rel_vol12",
+        "week_z12",
+        "wp4",
+        "market_cap",
+        "adv_usd20_prev",
+        "atr20_pct",
     ]
     uni_by_ticker: Dict[str, Dict[str, Any]] = {}
     if "ticker" in uni.columns:
@@ -1702,17 +1765,9 @@ def main() -> int:
             if df is None or len(df) == 0:
                 raise ValueError("No bars after applying --asof-date")
 
-            # Carry Step 3 metadata forward (if present)
-            meta = {
-                "lane": uni_by_ticker.get(t, {}).get("lane", np.nan),
-                "latent_ok": uni_by_ticker.get(t, {}).get("latent_ok", np.nan),
-                "compression_score": uni_by_ticker.get(t, {}).get("compression_score", np.nan),
-                "vol_persist_60d": uni_by_ticker.get(t, {}).get("vol_persist_60d", np.nan),
-                "absorption_count": uni_by_ticker.get(t, {}).get("absorption_count", np.nan),
-                "behavior_bias": uni_by_ticker.get(t, {}).get("behavior_bias", np.nan),
-                "anomaly_week_end_date": uni_by_ticker.get(t, {}).get("anomaly_week_end_date", np.nan),
-            }
-            meta["atr_pct"] = uni_by_ticker.get(t, {}).get("atr_pct", np.nan)
+            # Carry Step 3 / Step1 metadata forward (if present).
+            tmeta = uni_by_ticker.get(t, {})
+            meta = {c: tmeta.get(c, np.nan) for c in meta_cols}
 
             # Compute anomaly age in business days (as-of last available bar after apply_asof)
             meta["anomaly_age_bdays"] = np.nan
@@ -1725,7 +1780,7 @@ def main() -> int:
                 pass
 
             base = {"ticker": t, "yahoo_symbol": sym}
-            base.update({k: meta[k] for k in ["lane", "latent_ok", "compression_score", "vol_persist_60d", "absorption_count", "behavior_bias", "atr_pct", "anomaly_week_end_date", "anomaly_age_bdays"]})
+            base.update({k: meta[k] for k in (meta_cols + ["anomaly_age_bdays"])})
 
             # Snapshot features at the (as-of) last bar (regime routed)
             feat = compute_entry_features(df, p, meta)
@@ -1789,7 +1844,7 @@ def main() -> int:
                         signal_date = pd.to_datetime(fi.get("last_date"), errors="coerce")
                         signal_date = signal_date.strftime("%Y-%m-%d") if not pd.isna(signal_date) else ""
                         r = {"ticker": str(t).strip().upper(), "yahoo_symbol": sym, "signal_date": signal_date}
-                        r.update({k: meta[k] for k in ["lane", "latent_ok", "compression_score", "vol_persist_60d", "absorption_count", "behavior_bias", "atr_pct", "anomaly_week_end_date", "anomaly_age_bdays"]})
+                        r.update({k: meta[k] for k in (meta_cols + ["anomaly_age_bdays"])})
                         r.update(fi)
                         r["tier_mode"] = ((p.tier_mode or "").strip().upper() or "UNK")
                         r["entry_regime"] = str(r.get("entry_regime") or "")

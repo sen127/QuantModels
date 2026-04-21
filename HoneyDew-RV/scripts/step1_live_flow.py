@@ -49,6 +49,8 @@ class Params:
     provider: str
     source_order: list[str]
     universe_file: Path | None
+    manual_tickers_file: Path | None
+    manual_tickers: list[str]
     workers: int
     max_stale_bdays: int
     ats_mode: str
@@ -143,13 +145,31 @@ def _fallback_universe_from_db(asof_date: pd.Timestamp, max_universe: int) -> li
 
 def _load_universe(p: Params) -> list[str]:
     ticks: list[str] = []
+    manual: list[str] = []
+    if p.manual_tickers_file is not None and p.manual_tickers_file.exists():
+        manual = _read_universe_file(p.manual_tickers_file)
+    elif p.manual_tickers:
+        manual = [str(t).upper().strip() for t in p.manual_tickers if str(t).strip()]
+
     if p.universe_file is not None and p.universe_file.exists():
         ticks = _read_universe_file(p.universe_file)
     if not ticks:
         ticks = _fallback_universe_from_db(p.asof_date, p.max_universe)
-    if not ticks:
+    if not ticks and not manual:
         raise ValueError("No ticker universe found (file missing/empty and DB fallback returned none)")
-    return ticks[: p.max_universe]
+
+    manual_clean: list[str] = []
+    for t in manual:
+        t2 = _safe_symbol(t)
+        if t2 and t2 not in manual_clean:
+            manual_clean.append(t2)
+
+    out: list[str] = list(manual_clean)
+    for t in ticks:
+        t2 = _safe_symbol(t)
+        if t2 and t2 not in out:
+            out.append(t2)
+    return out[: p.max_universe]
 
 
 def _prefilter_universe_by_price_mcap(universe: list[str], p: Params) -> tuple[list[str], dict[str, int]]:
@@ -471,6 +491,11 @@ def _select_intraday_shortlist(universe: list[str], live_df: pd.DataFrame, p: Pa
 
     if len(keep) < min(200, len(universe)):
         return list(universe), coverage
+    if getattr(p, "manual_tickers", None):
+        manual_set = {str(t).upper().strip() for t in p.manual_tickers if str(t).strip()}
+        for t in universe:
+            if t in manual_set and t not in keep:
+                keep.append(t)
     return keep, coverage
 
 
@@ -1196,6 +1221,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--asof-date", type=str, default=None)
     ap.add_argument("--latest-week", type=str, default=None, help="Alias for --asof-date (for run_all compatibility)")
     ap.add_argument("--universe-file", type=str, default=None)
+    ap.add_argument("--manual-tickers-file", type=str, default=None, help="Optional ticker list file (one per line or comma-separated). Always included in Step1 universe.")
     ap.add_argument("--max-universe", type=int, default=3000)
     ap.add_argument("--lookback-bdays", type=int, default=130)
     ap.add_argument("--min-history", type=int, default=80)
@@ -1295,6 +1321,8 @@ def main() -> int:
         provider=str(args.provider).strip().lower(),
         source_order=_parse_source_order(args.source_order),
         universe_file=(Path(args.universe_file).expanduser().resolve() if str(args.universe_file or "").strip() else None),
+        manual_tickers_file=(Path(args.manual_tickers_file).expanduser().resolve() if str(args.manual_tickers_file or "").strip() else None),
+        manual_tickers=[],
         workers=max(1, int(args.workers)),
         max_stale_bdays=max(0, int(args.max_stale_bdays)),
         ats_mode=str(args.ats_mode).strip().lower(),
@@ -1315,6 +1343,10 @@ def main() -> int:
     )
 
     p.out_dir.mkdir(parents=True, exist_ok=True)
+    if p.manual_tickers_file is not None and p.manual_tickers_file.exists():
+        p.manual_tickers = _read_universe_file(p.manual_tickers_file)
+    else:
+        p.manual_tickers = []
 
     universe = _load_universe(p)
     universe, pre_stats = _prefilter_universe_by_price_mcap(universe, p)
@@ -1323,6 +1355,11 @@ def main() -> int:
             f"[step1-rv] asof={p.asof_date.date()} tier={p.tier_mode} universe={len(universe)} "
             f"source_order={','.join(p.source_order)} feature_source={p.feature_source}"
         )
+        if p.manual_tickers_file is not None:
+            print(
+                f"[step1-rv] manual_tickers_file={p.manual_tickers_file} "
+                f"manual_count={len(p.manual_tickers)}"
+            )
         if pre_stats["input"] > 0 and (
             pre_stats["input"] != pre_stats["kept"]
             or float(p.min_price) > 0
@@ -1376,6 +1413,14 @@ def main() -> int:
                 )
         if float(p.intraday_hard_min_coverage) > 0.0 and float(live_cov) < float(p.intraday_hard_min_coverage):
             mode = str(getattr(p, "intraday_low_coverage_mode", "fallback_daily")).strip().lower()
+            today_norm = pd.Timestamp.today(tz=None).normalize()
+            if mode == "empty" and p.asof_date.normalize() < today_norm:
+                mode = "fallback_daily"
+                if args.verbose:
+                    print(
+                        f"[step1-rv] historical asof override: asof={p.asof_date.date()} < today={today_norm.date()} "
+                        "-> forcing fallback_daily despite low live coverage."
+                    )
             if mode == "empty":
                 if args.verbose:
                     print(

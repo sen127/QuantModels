@@ -652,6 +652,55 @@ def main() -> int:
         print(f"Cache dir: {cache_dir}")
 
     inp = pd.read_csv(in_csv)
+    upstream_tcol = "issueSymbolIdentifier" if "issueSymbolIdentifier" in inp.columns else ("ticker" if "ticker" in inp.columns else "")
+    upstream_meta = pd.DataFrame()
+    if upstream_tcol:
+        upstream = inp.copy()
+        upstream["ticker"] = upstream[upstream_tcol].astype(str).map(_clean_ticker)
+        carry_cols = [
+            "week",
+            "issueSymbolIdentifier",
+            "ats_weekly_shares",
+            "ats_weekly_trades",
+            "avg_trade_size",
+            "venue_count",
+            "hist_mean",
+            "hist_std_raw",
+            "hist_std",
+            "ats_conf",
+            "ats_tier_used",
+            "z_score",
+            "percentile",
+            "is_z_anomaly",
+            "is_pct_anomaly",
+            "insti_score",
+            "signal_strength",
+            "rv_score",
+            "rv_long",
+            "rv_short",
+            "flow_state",
+            "direction_bias",
+            "part_score",
+            "part_slope",
+            "adv_usd20_prev",
+            "market_cap",
+            "atr20_pct",
+            "relvol20",
+            "relvol63",
+            "week_rel_vol12",
+            "week_z12",
+            "wp4",
+            "rank",
+            "adv_usd",
+            "capability",
+            "step2_pass",
+            "pass_adv",
+            "pass_atr",
+            "pass_eff",
+            "pass_capability",
+        ]
+        keep_cols = ["ticker"] + [c for c in carry_cols if c in upstream.columns]
+        upstream_meta = upstream[keep_cols].drop_duplicates(subset=["ticker"], keep="first")
 
     if "issueSymbolIdentifier" in inp.columns:
         tickers = inp["issueSymbolIdentifier"].astype(str).tolist()
@@ -837,6 +886,10 @@ def main() -> int:
                 failures.append(fail)
 
     out = pd.DataFrame(rows)
+    if not out.empty and not upstream_meta.empty:
+        out["ticker"] = out["ticker"].astype(str).map(_clean_ticker)
+        merge_cols = [c for c in upstream_meta.columns if (c == "ticker") or (c not in out.columns)]
+        out = out.merge(upstream_meta[merge_cols], on="ticker", how="left")
     out_path_all = out_dir / f"step3_metrics_{in_csv.stem}.csv"
     out_path_ranked = out_dir / f"step3_ranked_{in_csv.stem}.csv"
 

@@ -545,6 +545,47 @@ def main() -> int:
         raise ValueError("Input CSV missing issueSymbolIdentifier")
 
     tickers = sorted(set(candidates["issueSymbolIdentifier"].astype(str).str.upper().str.strip()))
+    carry_cols = [
+        "week",
+        "issueSymbolIdentifier",
+        "ats_weekly_shares",
+        "ats_weekly_trades",
+        "avg_trade_size",
+        "venue_count",
+        "hist_mean",
+        "hist_std_raw",
+        "hist_std",
+        "ats_conf",
+        "ats_tier_used",
+        "z_score",
+        "percentile",
+        "is_z_anomaly",
+        "is_pct_anomaly",
+        "insti_score",
+        "signal_strength",
+        "rv_score",
+        "rv_long",
+        "rv_short",
+        "flow_state",
+        "direction_bias",
+        "part_score",
+        "part_slope",
+        "adv_usd20_prev",
+        "market_cap",
+        "atr20_pct",
+        "relvol20",
+        "relvol63",
+        "week_rel_vol12",
+        "week_z12",
+        "wp4",
+        "close",
+        "volume",
+        "rank",
+    ]
+    cand_meta = candidates.copy()
+    cand_meta["ticker"] = cand_meta["issueSymbolIdentifier"].astype(str).str.upper().str.strip()
+    keep_cols = ["ticker"] + [c for c in carry_cols if c in cand_meta.columns]
+    cand_meta = cand_meta[keep_cols].drop_duplicates(subset=["ticker"], keep="first")
     rows = []
 
     def _process_one(inp: tuple[int, str]) -> dict | None:
@@ -622,6 +663,9 @@ def main() -> int:
                     rows.append(m)
 
     out = pd.DataFrame(rows)
+    if not out.empty and not cand_meta.empty:
+        out["ticker"] = out["ticker"].astype(str).str.upper().str.strip()
+        out = out.merge(cand_meta, on="ticker", how="left")
 
     # Ensure stable output schema even when no rows pass/download.
     base_cols = [
