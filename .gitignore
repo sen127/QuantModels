@@ -90,6 +90,8 @@ LeapFrog/data/logs/json/*_latest.meta.json
 HoneyDew/data/archive/runs/
 HoneyDew-Legacy/data/live/
 HoneyDew-Legacy/data/archive/runs/
+HoneyDew-RV/config/manual_tickers.txt
+logs/tradelog/
 
 # Research run artifacts (date-stamped output folders)
 research/models/HoneyDew/20*/
