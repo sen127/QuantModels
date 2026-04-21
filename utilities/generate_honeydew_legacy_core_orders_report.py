@@ -447,9 +447,15 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str, *, source_mode: str
     return df
 
 
-def _render_text(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], portfolio_size_usd: float) -> str:
+def _render_text(
+    asof_date: str,
+    allowed: pd.DataFrame,
+    regime: dict[str, str],
+    portfolio_size_usd: float,
+    report_label: str,
+) -> str:
     lines = []
-    lines.append(f"HoneyDew Core Orders Report ({asof_date})")
+    lines.append(f"{report_label} Orders Report ({asof_date})")
     lines.append("")
     if regime:
         lines.append(
@@ -516,7 +522,13 @@ def _portfolio_pct(entry_price: object, qty: object, portfolio_size_usd: float) 
     return float("nan")
 
 
-def _render_html(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], portfolio_size_usd: float) -> str:
+def _render_html(
+    asof_date: str,
+    allowed: pd.DataFrame,
+    regime: dict[str, str],
+    portfolio_size_usd: float,
+    report_label: str,
+) -> str:
     out: list[str] = []
     out.append("<html><head><meta charset='utf-8'>")
     out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
@@ -525,7 +537,11 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, regime: dict[str, str], 
     out.append("<div style='max-width:900px;margin:0 auto;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.35;color:#111;'>")
 
     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
-    out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>HoneyDew Core Orders Report</h2>")
+    out.append(
+        "<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>"
+        f"{html.escape(report_label)} Orders Report"
+        "</h2>"
+    )
     out.append(f"<div style='color:#334155;'>Date: <b>{html.escape(asof_date)}</b></div>")
     out.append(
         f"<div style='margin-top:6px;color:#334155;'>Allowed Orders: <b>{len(allowed)}</b> | "
@@ -678,8 +694,20 @@ def main() -> int:
     allowed = df[(df["readiness_pass"].fillna(0).astype(int) == 1) & (df["shares"].fillna(0).astype(int) > 0)].copy()
     portfolio_size_usd = float(os.getenv("HONEYDEW_LEGACY_PORTFOLIO_USD", "20000").strip() or "20000")
 
-    txt = _render_text(asof_date=asof_date, allowed=allowed, regime=regime, portfolio_size_usd=portfolio_size_usd)
-    html_body = _render_html(asof_date=asof_date, allowed=allowed, regime=regime, portfolio_size_usd=portfolio_size_usd)
+    txt = _render_text(
+        asof_date=asof_date,
+        allowed=allowed,
+        regime=regime,
+        portfolio_size_usd=portfolio_size_usd,
+        report_label=report_label,
+    )
+    html_body = _render_html(
+        asof_date=asof_date,
+        allowed=allowed,
+        regime=regime,
+        portfolio_size_usd=portfolio_size_usd,
+        report_label=report_label,
+    )
 
     subject = f"{asof_date} | {report_label} Orders | Allowed {len(allowed)} | Portfolio USD {_fmt_usd(portfolio_size_usd, 0)}"
     if args.dry_run:

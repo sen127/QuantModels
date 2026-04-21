@@ -402,7 +402,7 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str) -> pd.DataFrame:
 
 def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str], earnings_map: dict[str, dict[str, str | int]]) -> str:
     lines = []
-    lines.append(f"HoneyDew Core Orders Report ({asof_date})")
+    lines.append(f"HoneyDew Main Core Orders Report ({asof_date})")
     lines.append("")
     if regime:
         lines.append(
@@ -494,7 +494,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
     out.append("<div style='max-width:900px;margin:0 auto;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.35;color:#111;'>")
 
     out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
-    out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>HoneyDew Core Orders Report</h2>")
+    out.append("<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>HoneyDew Main Core Orders Report</h2>")
     out.append(f"<div style='color:#334155;'>Date: <b>{html.escape(asof_date)}</b></div>")
     out.append(
         f"<div style='margin-top:6px;color:#334155;'>Allowed Orders: <b>{len(allowed)}</b> | "
@@ -693,7 +693,7 @@ def main() -> int:
     txt = _render_text(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime, earnings_map=earnings_map)
     html_body = _render_html(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime, earnings_map=earnings_map)
 
-    subject = f"{asof_date} | HoneyDew Core Orders | Allowed {len(allowed)} | Slippage Blocked {len(slippage_blocked)}"
+    subject = f"{asof_date} | HoneyDew Main Core Orders | Allowed {len(allowed)} | Slippage Blocked {len(slippage_blocked)}"
     if args.dry_run:
         if args.verbose:
             print(f"[core-report] dry-run subject: {subject}")
