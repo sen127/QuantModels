@@ -82,6 +82,31 @@ V6_SYSTEM_STATS_5D: dict[str, dict[str, float]] = {
     "SS2_M6": {"wr": 0.8750, "avg": 0.083000, "max_win": 0.160000, "max_loss": 0.000000, "stop": 0.08},
 }
 
+THEME_MAP: dict[str, dict[str, str]] = {
+    "legacy": {
+        "name": "HoneyDew Legacy Core",
+        "body_bg": "#fdf9f0",
+        "body_grad_1": "#f5f6ff",
+        "body_grad_2": "#e3eeff",
+        "card_border": "#e1e7f2",
+        "card_shadow": "rgba(16,24,40,0.04)",
+        "table_head_bg": "#eef4ff",
+        "table_head_fg": "#1e293b",
+        "accent_fg": "#0f172a",
+    },
+    "rv": {
+        "name": "HoneyDew RV Core",
+        "body_bg": "#f2fbf7",
+        "body_grad_1": "#e4f7ee",
+        "body_grad_2": "#d8efe5",
+        "card_border": "#cfe5d9",
+        "card_shadow": "rgba(15,23,42,0.06)",
+        "table_head_bg": "#e0f2e9",
+        "table_head_fg": "#14532d",
+        "accent_fg": "#14532d",
+    },
+}
+
 
 def _fmt_num(v, digits: int = 2) -> str:
     try:
@@ -453,9 +478,10 @@ def _render_text(
     regime: dict[str, str],
     portfolio_size_usd: float,
     report_label: str,
+    theme_name: str,
 ) -> str:
     lines = []
-    lines.append(f"{report_label} Orders Report ({asof_date})")
+    lines.append(f"{report_label} Orders Report ({asof_date}) [{theme_name}]")
     lines.append("")
     if regime:
         lines.append(
@@ -528,17 +554,27 @@ def _render_html(
     regime: dict[str, str],
     portfolio_size_usd: float,
     report_label: str,
+    theme: dict[str, str],
 ) -> str:
     out: list[str] = []
     out.append("<html><head><meta charset='utf-8'>")
     out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
-    out.append("</head><body style='margin:0;padding:0;background-color:#fdf9f0;background-image:linear-gradient(135deg, #fdf9f0 0%, #fdf9f0 55%, #f5f6ff 75%, #e3eeff 100%), repeating-linear-gradient(0deg, rgba(140,170,220,0.20) 0px, rgba(140,170,220,0.20) 1px, rgba(253,249,240,0) 1px, rgba(253,249,240,0) 20px), repeating-linear-gradient(90deg, rgba(140,170,220,0.18) 0px, rgba(140,170,220,0.18) 1px, rgba(253,249,240,0) 1px, rgba(253,249,240,0) 20px);'>")
+    out.append(
+        "</head><body style='margin:0;padding:0;"
+        f"background-color:{theme['body_bg']};"
+        f"background-image:linear-gradient(135deg, {theme['body_bg']} 0%, {theme['body_bg']} 55%, {theme['body_grad_1']} 75%, {theme['body_grad_2']} 100%);'>"
+    )
     out.append("<div style='padding:18px;'>")
     out.append("<div style='max-width:900px;margin:0 auto;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.35;color:#111;'>")
 
-    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
     out.append(
-        "<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;'>"
+        "<section style='background:#ffffff;"
+        f"border:1px solid {theme['card_border']};"
+        "border-radius:14px;padding:14px 16px;margin-bottom:14px;"
+        f"box-shadow:0 1px 6px {theme['card_shadow']};'>"
+    )
+    out.append(
+        f"<h2 style='margin:0 0 8px 0;font-size:13px;letter-spacing:0.2px;font-weight:800;color:{theme['accent_fg']};'>"
         f"{html.escape(report_label)} Orders Report"
         "</h2>"
     )
@@ -550,8 +586,13 @@ def _render_html(
     out.append("</section>")
 
     if regime:
-        out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
-        out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Market Regime</h2>")
+        out.append(
+            "<section style='background:#ffffff;"
+            f"border:1px solid {theme['card_border']};"
+            "border-radius:14px;padding:14px 16px;margin-bottom:14px;"
+            f"box-shadow:0 1px 6px {theme['card_shadow']};'>"
+        )
+        out.append(f"<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;color:{theme['accent_fg']};'>Market Regime</h2>")
         out.append(
             "<div style='color:#334155;'>"
             f"Regime: <b>{html.escape(str(regime.get('regime', 'N/A')))}</b> | "
@@ -567,8 +608,13 @@ def _render_html(
         out.append("</section>")
 
     # Allowed orders (minimal fields only)
-    out.append("<section style='background:#ffffff;border:1px solid #e1e7f2;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 6px rgba(16,24,40,0.04);'>")
-    out.append("<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;'>Allowed Orders</h2>")
+    out.append(
+        "<section style='background:#ffffff;"
+        f"border:1px solid {theme['card_border']};"
+        "border-radius:14px;padding:14px 16px;margin-bottom:14px;"
+        f"box-shadow:0 1px 6px {theme['card_shadow']};'>"
+    )
+    out.append(f"<h2 style='margin:0 0 10px 0;font-size:13px;font-weight:800;color:{theme['accent_fg']};'>Allowed Orders</h2>")
     if allowed.empty:
         out.append("<div>None.</div>")
     else:
@@ -583,17 +629,20 @@ def _render_html(
                 ascending=[True, True],
                 kind="mergesort",
             )
-            out.append("<div style='background:#f8fafc;border:1px solid #dbe3f0;border-radius:12px;padding:12px;'>")
-            out.append(f"<h3 style='margin:0 0 8px 0;font-size:12px;font-weight:800;color:#0f172a;'>{tier} Orders ({len(tdf)})</h3>")
+            out.append(f"<div style='background:#f8fafc;border:1px solid {theme['card_border']};border-radius:12px;padding:12px;'>")
+            out.append(f"<h3 style='margin:0 0 8px 0;font-size:12px;font-weight:800;color:{theme['accent_fg']};'>{tier} Orders ({len(tdf)})</h3>")
             if tdf.empty:
                 out.append("<div style='color:#64748b;'>None.</div>")
                 out.append("</div>")
                 continue
             out.append("<div style='overflow-x:auto;'>")
-            out.append("<table style='border-collapse:separate;border-spacing:0;width:100%;font-size:12px;background:#ffffff;border:1px solid #dbe3f0;border-radius:10px;overflow:hidden;'>")
+            out.append(f"<table style='border-collapse:separate;border-spacing:0;width:100%;font-size:12px;background:#ffffff;border:1px solid {theme['card_border']};border-radius:10px;overflow:hidden;'>")
             out.append("<thead><tr>")
             for h in ["Ticker", "Side", "Qty", "Entry Price", "Stop Price", "Order Rank"]:
-                out.append(f"<th style='text-align:left;padding:8px 8px;color:#1e293b;background:#eef4ff;border-bottom:1px solid #dbe3f0;font-weight:800;'>{h}</th>")
+                out.append(
+                    f"<th style='text-align:left;padding:8px 8px;color:{theme['table_head_fg']};"
+                    f"background:{theme['table_head_bg']};border-bottom:1px solid {theme['card_border']};font-weight:800;'>{h}</th>"
+                )
             out.append("</tr></thead><tbody>")
             for _, r in tdf.iterrows():
                 qty = _fmt_int(r.get("qty", r.get("shares")))
@@ -622,7 +671,17 @@ def _render_html(
     return "".join(out)
 
 
-def send_email(subject: str, text_body: str, html_body: str) -> None:
+def _normalize_email_theme(raw_theme: str, report_label: str) -> str:
+    theme = str(raw_theme or "").strip().lower()
+    if theme in THEME_MAP:
+        return theme
+    lbl = str(report_label or "").strip().lower()
+    if "rv" in lbl:
+        return "rv"
+    return "legacy"
+
+
+def send_email(subject: str, text_body: str, html_body: str, *, theme_key: str) -> None:
     smtp_host = os.getenv("REPORT_SMTP_HOST", "").strip()
     smtp_port = int(os.getenv("REPORT_SMTP_PORT", "587").strip() or "587")
     smtp_user = os.getenv("REPORT_SMTP_USER", "").strip()
@@ -643,7 +702,8 @@ def send_email(subject: str, text_body: str, html_body: str) -> None:
     msg["To"] = recipient
     msg["Date"] = formatdate(localtime=True)
     msg["Subject"] = subject
-    msg["Message-ID"] = make_msgid("honeydew-core-report")
+    suffix = f"honeydew-core-report-{theme_key}"
+    msg["Message-ID"] = make_msgid(suffix)
 
     msg.attach(MIMEText(text_body, "plain", "utf-8"))
     msg.attach(MIMEText(html_body, "html", "utf-8"))
@@ -671,6 +731,7 @@ def main() -> int:
     ap.add_argument("--out-dir", default="HoneyDew/data/outputs/core", help="Directory containing step7_trade_sheet/step7_orders CSVs.")
     ap.add_argument("--asof-date", default="", help="Report date (YYYY-MM-DD). Default: today.")
     ap.add_argument("--report-label", default="HoneyDew Core", help="Label used in email subject (e.g., 'HoneyDew Legacy Core').")
+    ap.add_argument("--email-theme", default="legacy", choices=["legacy", "rv", "auto"], help="Email visual theme.")
     ap.add_argument("--source-mode", default="orders_only", choices=["orders_only", "auto"], help="Data source for report rows: orders_only (default) or auto (trade_sheet preferred).")
     ap.add_argument("--dry-run", action="store_true", help="Render report but do not send email.")
     ap.add_argument("--verbose", action="store_true")
@@ -681,6 +742,8 @@ def main() -> int:
     out_dir = Path(args.out_dir).expanduser().resolve()
     asof_date = str(args.asof_date).strip() or dt.date.today().isoformat()
     report_label = str(args.report_label).strip() or "HoneyDew Core"
+    theme_key = _normalize_email_theme(args.email_theme, report_label)
+    theme = THEME_MAP[theme_key]
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", asof_date):
         asof_date = dt.date.today().isoformat()
 
@@ -700,6 +763,7 @@ def main() -> int:
         regime=regime,
         portfolio_size_usd=portfolio_size_usd,
         report_label=report_label,
+        theme_name=theme["name"],
     )
     html_body = _render_html(
         asof_date=asof_date,
@@ -707,6 +771,7 @@ def main() -> int:
         regime=regime,
         portfolio_size_usd=portfolio_size_usd,
         report_label=report_label,
+        theme=theme,
     )
 
     subject = f"{asof_date} | {report_label} Orders | Allowed {len(allowed)} | Portfolio USD {_fmt_usd(portfolio_size_usd, 0)}"
@@ -716,7 +781,7 @@ def main() -> int:
             print(txt[:2000])
         return 0
 
-    send_email(subject=subject, text_body=txt, html_body=html_body)
+    send_email(subject=subject, text_body=txt, html_body=html_body, theme_key=theme_key)
     if args.verbose:
         print(f"[core-report] sent: {subject}")
     return 0

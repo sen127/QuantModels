@@ -4,6 +4,51 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="${PYTHON_BIN:-/usr/local/bin/python3}"
 
+# Prevent overlapping legacy runs from trampling outputs / duplicate emails.
+LOCK_DIR="$ROOT_DIR/data/live/.legacy_run_lock"
+
+acquire_run_lock() {
+  mkdir -p "$(dirname "$LOCK_DIR")"
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "$$" > "$LOCK_DIR/pid"
+    date '+%Y-%m-%d %H:%M:%S' > "$LOCK_DIR/started_at"
+    return 0
+  fi
+
+  local prior_pid=""
+  if [ -f "$LOCK_DIR/pid" ]; then
+    prior_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  fi
+
+  if [ -n "$prior_pid" ] && kill -0 "$prior_pid" 2>/dev/null; then
+    echo "[legacy run_all] Another legacy run is active (pid=$prior_pid). Skipping this invocation."
+    exit 0
+  fi
+
+  echo "[legacy run_all] Stale lock detected at $LOCK_DIR; recovering."
+  rm -rf "$LOCK_DIR" 2>/dev/null || true
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "$$" > "$LOCK_DIR/pid"
+    date '+%Y-%m-%d %H:%M:%S' > "$LOCK_DIR/started_at"
+    return 0
+  fi
+  echo "[legacy run_all] ERROR: unable to acquire run lock at $LOCK_DIR"
+  exit 1
+}
+
+release_run_lock() {
+  if [ -d "$LOCK_DIR" ]; then
+    local lock_pid=""
+    lock_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ -z "$lock_pid" ] || [ "$lock_pid" = "$$" ]; then
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+  fi
+}
+
+acquire_run_lock
+trap 'release_run_lock' EXIT INT TERM
+
 # Keep legacy cache namespace isolated while using shared cache->db->vendor accessors.
 export QM_OHLCV_DAILY_CACHE_DIR="${QM_OHLCV_DAILY_CACHE_DIR:-$ROOT_DIR/data/cache/ohlcv}"
 RUN_STEP0_DOWNLOAD="${RUN_STEP0_DOWNLOAD:-0}"
@@ -409,6 +454,7 @@ if [ "$RUN_STEP7" = "1" ]; then
     "$PY" "$ROOT_DIR/../utilities/generate_honeydew_legacy_core_orders_report.py" \
       --out-dir "$ROOT_DIR/data/outputs" \
       --asof-date "$REPORT_ASOF" \
+      --email-theme legacy \
       --report-label "$LEGACY_CORE_REPORT_LABEL" \
       --verbose || echo "[legacy run_all] WARN: legacy core orders email failed"
   fi
