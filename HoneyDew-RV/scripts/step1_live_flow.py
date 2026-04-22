@@ -204,8 +204,8 @@ def _prefilter_universe_by_price_mcap(universe: list[str], p: Params) -> tuple[l
         ) px ON TRUE
         LEFT JOIN LATERAL (
             SELECT
-                NULLIF(TRIM(o.MarketCapitalization), '') AS market_cap_raw,
-                NULLIF(TRIM(o.SharesOutstanding), '') AS shares_out_raw
+                o."MarketCapitalization" AS market_cap_raw,
+                o."SharesOutstanding" AS shares_out_raw
             FROM public.av_company_overview_daily o
             WHERE o.ticker = u.ticker
               AND o.asof_date <= %s
@@ -278,7 +278,8 @@ def _load_ohlcv(universe: list[str], p: Params) -> pd.DataFrame:
         end,
         provider_preference=p.provider,
         source_order_override=p.source_order,
-        allow_db_writes=False,
+        # Keep status/db cache warm so no-data/not-found names are not retried every run.
+        allow_db_writes=True,
     )
     if data is None or data.empty:
         return pd.DataFrame(columns=["ticker", "date", "open", "high", "low", "close", "volume"])
@@ -595,7 +596,7 @@ def _compute_ats_adj(
     if query_postgres_df is None or not tickers:
         return out
 
-    params: list[object] = [tickers, asof_date.date()]
+    params: list[object] = [tickers, asof_date.date(), asof_date.date(), asof_date.date()]
     q = """
         SELECT week::date AS week,
                tier::text AS tier,
@@ -604,6 +605,8 @@ def _compute_ats_adj(
         FROM public.ats_weekly
         WHERE issuesymbolidentifier = ANY(%s)
           AND week <= %s
+          AND week >= %s::date - INTERVAL '210 days'
+          AND pulled_at::date <= %s
           AND tier IN ('T1', 'T2')
         GROUP BY week, issuesymbolidentifier
                , tier
@@ -703,7 +706,7 @@ def _compute_ats_adj(
             # Default "best": pick whichever tier has strongest confidence-adjusted ATS impulse.
             chosen = max(tier_rows, key=lambda x: abs(float(x["ats_norm_conf"])))
 
-        ats_adj = float(_clip(float(ats_cap) * float(chosen["ats_norm_conf"]), -float(ats_cap), float(ats_cap)))
+        ats_adj = float(_clip(float(ats_cap) * float(chosen["ats_norm_conf"]), 0.0, float(ats_cap)))
         rows.append(
             {
                 "issueSymbolIdentifier": _safe_symbol(ticker),
@@ -760,8 +763,8 @@ def _compute_market_cap(
                 ticker,
                 asof_date,
                 pulled_at,
-                NULLIF(TRIM(MarketCapitalization), '') AS market_cap_raw,
-                NULLIF(TRIM(SharesOutstanding), '') AS shares_out_raw,
+                "MarketCapitalization" AS market_cap_raw,
+                "SharesOutstanding" AS shares_out_raw,
                 ROW_NUMBER() OVER (
                     PARTITION BY ticker
                     ORDER BY asof_date DESC NULLS LAST, pulled_at DESC NULLS LAST
