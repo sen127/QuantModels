@@ -22,6 +22,7 @@ from email.utils import formatdate, make_msgid
 from pathlib import Path
 from typing import Iterable
 
+import numpy as np
 import pandas as pd
 try:
     import psycopg2
@@ -181,6 +182,140 @@ def _resolve_system_stats(row: pd.Series) -> tuple[float, float, float, float, f
     if not pd.notna(stop):
         stop = pd.to_numeric(base.get("stop"), errors="coerce")
     return float(wr) if pd.notna(wr) else float("nan"), float(avg) if pd.notna(avg) else float("nan"), float(max_win) if pd.notna(max_win) else float("nan"), float(max_loss) if pd.notna(max_loss) else float("nan"), float(stop) if pd.notna(stop) else float("nan")
+
+
+def _resolve_perf_path(path_str: str) -> Path:
+    p = Path(path_str).expanduser()
+    if not p.is_absolute():
+        p = Path(PROJECT_ROOT) / p
+    return p.resolve()
+
+
+def _safe_read_csv(path: Path) -> pd.DataFrame:
+    try:
+        if not path.exists() or path.stat().st_size <= 0:
+            return pd.DataFrame()
+        return pd.read_csv(path)
+    except Exception:
+        return pd.DataFrame()
+
+
+def _health_label(*, n: int, wr: float, avg: float, max_loss: float, min_trades: int) -> str:
+    if n < max(1, int(min_trades)):
+        return "AMBER"
+    if (avg <= -0.01) or (wr < 0.45) or (max_loss <= -0.20):
+        return "RED"
+    if (avg >= 0.02) and (wr >= 0.55):
+        return "GREEN"
+    return "AMBER"
+
+
+def _load_system_perf_map(*, asof_date: str, exits_csv: Path, lookback_days: int, min_trades: int) -> dict[str, dict[str, float | int | str]]:
+    out: dict[str, dict[str, float | int | str]] = {}
+    df = _safe_read_csv(exits_csv)
+    if df.empty:
+        return out
+
+    sid_col = None
+    for c in ("v6_system_id", "system_id"):
+        if c in df.columns:
+            sid_col = c
+            break
+    ret_col = None
+    for c in ("gross_ret", "last_gross", "redd"):
+        if c in df.columns:
+            ret_col = c
+            break
+    dt_col = None
+    for c in ("exit_date", "exit_ts", "event_ts", "last_update_ts", "entry_date"):
+        if c in df.columns:
+            dt_col = c
+            break
+    if sid_col is None or ret_col is None or dt_col is None:
+        return out
+
+    try:
+        asof = pd.Timestamp(asof_date).normalize()
+    except Exception:
+        asof = pd.Timestamp(dt.date.today()).normalize()
+    start = asof - pd.Timedelta(days=max(1, int(lookback_days)))
+
+    d = pd.DataFrame(index=df.index)
+    d["system_id"] = df[sid_col].astype(str).str.upper().str.strip()
+    d["ret"] = pd.to_numeric(df[ret_col], errors="coerce")
+    d["ts"] = pd.to_datetime(df[dt_col], errors="coerce").dt.normalize()
+    d = d.dropna(subset=["ret", "ts"])
+    d = d[d["system_id"] != ""].copy()
+    d = d[(d["ts"] >= start) & (d["ts"] <= asof)].copy()
+    if d.empty:
+        return out
+
+    for sid, g in d.groupby("system_id", dropna=False):
+        ret = pd.to_numeric(g["ret"], errors="coerce")
+        ret = ret[np.isfinite(ret)]
+        if ret.empty:
+            continue
+        n = int(len(ret))
+        wr = float((ret > 0).mean())
+        avg = float(ret.mean())
+        max_win = float(ret.max())
+        max_loss = float(ret.min())
+        out[str(sid)] = {
+            "wr": wr,
+            "avg": avg,
+            "max_win": max_win,
+            "max_loss": max_loss,
+            "n": n,
+            "health": _health_label(n=n, wr=wr, avg=avg, max_loss=max_loss, min_trades=min_trades),
+            "source": f"live_{max(1, int(lookback_days))}d",
+        }
+    return out
+
+
+def _resolve_system_stats_dynamic(
+    row: pd.Series,
+    *,
+    perf_map: dict[str, dict[str, float | int | str]],
+    min_trades: int,
+) -> tuple[float, float, float, float, float, str, int, str]:
+    sid = str(row.get("v6_system_id", "")).strip().upper()
+    stop = pd.to_numeric(row.get("v6_stop_loss_pct"), errors="coerce")
+    stop_v = float(stop) if pd.notna(stop) else float("nan")
+
+    info = perf_map.get(sid, {})
+    wr = pd.to_numeric(info.get("wr"), errors="coerce")
+    avg = pd.to_numeric(info.get("avg"), errors="coerce")
+    max_win = pd.to_numeric(info.get("max_win"), errors="coerce")
+    max_loss = pd.to_numeric(info.get("max_loss"), errors="coerce")
+    n = _fmt_int(info.get("n"), 0)
+    health = str(info.get("health", "")).strip().upper()
+    source = str(info.get("source", "")).strip() or "live"
+
+    if pd.notna(wr) and pd.notna(avg) and pd.notna(max_win) and pd.notna(max_loss):
+        return float(wr), float(avg), float(max_win), float(max_loss), stop_v, (health or "AMBER"), n, source
+
+    # Fallback to row-level priors only when dynamic sample is unavailable.
+    wr0 = pd.to_numeric(row.get("v6_wr_prior"), errors="coerce")
+    avg0 = pd.to_numeric(row.get("v6_avg_5d"), errors="coerce")
+    max_win0 = pd.to_numeric(row.get("v6_max_win_5d"), errors="coerce")
+    max_loss0 = pd.to_numeric(row.get("v6_max_loss_5d"), errors="coerce")
+    wr_v = float(wr0) if pd.notna(wr0) else float("nan")
+    avg_v = float(avg0) if pd.notna(avg0) else float("nan")
+    max_win_v = float(max_win0) if pd.notna(max_win0) else float("nan")
+    max_loss_v = float(max_loss0) if pd.notna(max_loss0) else float("nan")
+    if np.isfinite(wr_v) and np.isfinite(avg_v) and np.isfinite(max_win_v) and np.isfinite(max_loss_v):
+        return (
+            wr_v,
+            avg_v,
+            max_win_v,
+            max_loss_v,
+            stop_v,
+            _health_label(n=max(1, int(min_trades)), wr=wr_v, avg=avg_v, max_loss=max_loss_v, min_trades=min_trades),
+            0,
+            "model_prior",
+        )
+
+    return float("nan"), float("nan"), float("nan"), float("nan"), stop_v, "AMBER", 0, "n/a"
 
 
 def _latest(paths: Iterable[Path]) -> Path | None:
@@ -400,7 +535,16 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str) -> pd.DataFrame:
     return df
 
 
-def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str], earnings_map: dict[str, dict[str, str | int]]) -> str:
+def _render_text(
+    asof_date: str,
+    allowed: pd.DataFrame,
+    slippage_blocked: pd.DataFrame,
+    regime: dict[str, str],
+    earnings_map: dict[str, dict[str, str | int]],
+    *,
+    perf_map: dict[str, dict[str, float | int | str]],
+    min_trades: int,
+) -> str:
     lines = []
     lines.append(f"HoneyDew Main Core Orders Report ({asof_date})")
     lines.append("")
@@ -427,7 +571,9 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             kind="mergesort",
         )
         for i, (_, r) in enumerate(show.iterrows(), 1):
-            wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
+            wr, avg, max_win, max_loss, stop, health, n, source = _resolve_system_stats_dynamic(
+                r, perf_map=perf_map, min_trades=min_trades
+            )
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
             earn = _earnings_note(r.get("ticker", ""), earnings_map)
@@ -435,6 +581,7 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
                 f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
+                f"Health={health} n={int(n)} Src={source} | "
                 f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
                 f"Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} | "
                 f"Entry={_fmt_num(r.get('entry_price'))} Stop={_fmt_num(r.get('stop_price'))} TP2={_fmt_num(r.get('tp2'))} | "
@@ -454,7 +601,9 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             kind="mergesort",
         ).head(5)
         for i, (_, r) in enumerate(show.iterrows(), 1):
-            wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
+            wr, avg, max_win, max_loss, stop, health, n, source = _resolve_system_stats_dynamic(
+                r, perf_map=perf_map, min_trades=min_trades
+            )
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
             earn = _earnings_note(r.get("ticker", ""), earnings_map)
@@ -462,6 +611,7 @@ def _render_text(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
                 f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
+                f"Health={health} n={int(n)} Src={source} | "
                 f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
                 f"reason={r.get('blocked_reason_code','')} | Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} "
                 f"Shares={_fmt_int(r.get('shares'))}{earn_seg}"
@@ -485,7 +635,25 @@ def _badge(side: str) -> str:
     return f"<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#f2f2f2;color:#333;font-weight:700;font-size:11px;'>{html.escape(s)}</span>"
 
 
-def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.DataFrame, regime: dict[str, str], earnings_map: dict[str, dict[str, str | int]]) -> str:
+def _health_badge_html(health: str) -> str:
+    h = str(health).upper().strip()
+    if h == "GREEN":
+        return "<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#e7f7ed;color:#0b6b2a;font-weight:700;font-size:11px;'>GREEN</span>"
+    if h == "RED":
+        return "<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#fdecec;color:#8a1020;font-weight:700;font-size:11px;'>RED</span>"
+    return "<span style='display:inline-block;padding:2px 8px;border-radius:999px;background:#fff8e1;color:#8a6d1d;font-weight:700;font-size:11px;'>AMBER</span>"
+
+
+def _render_html(
+    asof_date: str,
+    allowed: pd.DataFrame,
+    slippage_blocked: pd.DataFrame,
+    regime: dict[str, str],
+    earnings_map: dict[str, dict[str, str | int]],
+    *,
+    perf_map: dict[str, dict[str, float | int | str]],
+    min_trades: int,
+) -> str:
     out: list[str] = []
     out.append("<html><head><meta charset='utf-8'>")
     out.append("<meta name='viewport' content='width=device-width, initial-scale=1.0'>")
@@ -531,7 +699,9 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             kind="mergesort",
         )
         for _, r in show.iterrows():
-            wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
+            wr, avg, max_win, max_loss, stop, health, n, source = _resolve_system_stats_dynamic(
+                r, perf_map=perf_map, min_trades=min_trades
+            )
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
             earn = _earnings_note(r.get("ticker", ""), earnings_map)
@@ -545,6 +715,7 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
                 "<div style='margin-top:4px;color:#334155;'>"
                 f"System: <b>{html.escape(str(r.get('v6_system_id','')))}</b> "
                 f"| Ver: <b>{html.escape(ver)}</b> | Conv: <b>{html.escape(conv)}</b> | "
+                f"Health: {_health_badge_html(health)} | n: <b>{int(n)}</b> | Src: <b>{html.escape(source)}</b> | "
                 f"WR: <b>{_fmt_pct(wr, 1)}</b> | Avg: <b>{_fmt_pct_signed(avg, 1)}</b> | "
                 f"MaxW: <b>{_fmt_pct_signed(max_win, 1)}</b> | MaxL: <b>{_fmt_pct_signed(max_loss, 1)}</b> | "
                 f"Stop: <b>{_fmt_pct(stop, 1)}</b>"
@@ -575,11 +746,13 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
         out.append("<div style='overflow-x:auto;'>")
         out.append("<table style='border-collapse:collapse;width:100%;font-size:12px;'>")
         out.append("<thead><tr>")
-        for h in ["Ticker", "Side", "Class", "Book", "System", "Ver", "Conv", "WR", "Avg", "MaxW", "MaxL", "Stop", "Reason", "Q", "RR", "Shares", "Earnings<=5d"]:
+        for h in ["Ticker", "Side", "Class", "Book", "System", "Ver", "Conv", "Health", "n", "Src", "WR", "Avg", "MaxW", "MaxL", "Stop", "Reason", "Q", "RR", "Shares", "Earnings<=5d"]:
             out.append(f"<th style='text-align:left;border-bottom:1px solid #e5e7eb;padding:6px 4px;color:#334155;'>{h}</th>")
         out.append("</tr></thead><tbody>")
         for _, r in show.iterrows():
-            wr, avg, max_win, max_loss, stop = _resolve_system_stats(r)
+            wr, avg, max_win, max_loss, stop, health, n, source = _resolve_system_stats_dynamic(
+                r, perf_map=perf_map, min_trades=min_trades
+            )
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
             earn = _earnings_note(r.get("ticker", ""), earnings_map)
@@ -591,6 +764,9 @@ def _render_html(asof_date: str, allowed: pd.DataFrame, slippage_blocked: pd.Dat
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(str(r.get('v6_system_id','')))}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(ver)}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(conv)}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_health_badge_html(health)}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{int(n)}</td>")
+            out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{html.escape(source)}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct(wr, 1)}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct_signed(avg, 1)}</td>")
             out.append(f"<td style='padding:6px 4px;border-bottom:1px solid #f1f5f9;'>{_fmt_pct_signed(max_win, 1)}</td>")
@@ -666,6 +842,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Send HoneyDew core nightly orders+blocked email report.")
     ap.add_argument("--out-dir", default="HoneyDew/data/outputs/core", help="Directory containing step7_trade_sheet/step7_orders CSVs.")
     ap.add_argument("--asof-date", default="", help="Report date (YYYY-MM-DD). Default: today.")
+    ap.add_argument("--system-perf-exits-csv", default="HoneyDew/data/live/step7_core/ledger/exits.csv", help="CSV with realized exits for dynamic per-system stats.")
+    ap.add_argument("--system-perf-lookback-days", type=int, default=35, help="Lookback window for dynamic per-system stats.")
+    ap.add_argument("--system-perf-min-trades", type=int, default=8, help="Minimum trades before health can be green/red.")
     ap.add_argument("--dry-run", action="store_true", help="Render report but do not send email.")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
@@ -689,9 +868,31 @@ def main() -> int:
     slippage_mask = blocked_all["blocked_reason_code"].fillna("").astype(str).str.strip().str.contains("slippage_cap", case=False, na=False)
     slippage_blocked = blocked_all[slippage_mask].copy()
     earnings_map = _load_next_earnings_map(df.get("ticker", pd.Series(dtype="object")).astype(str).tolist(), asof_date=asof_date)
+    perf_map = _load_system_perf_map(
+        asof_date=asof_date,
+        exits_csv=_resolve_perf_path(str(args.system_perf_exits_csv)),
+        lookback_days=max(1, int(args.system_perf_lookback_days)),
+        min_trades=max(1, int(args.system_perf_min_trades)),
+    )
 
-    txt = _render_text(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime, earnings_map=earnings_map)
-    html_body = _render_html(asof_date=asof_date, allowed=allowed, slippage_blocked=slippage_blocked, regime=regime, earnings_map=earnings_map)
+    txt = _render_text(
+        asof_date=asof_date,
+        allowed=allowed,
+        slippage_blocked=slippage_blocked,
+        regime=regime,
+        earnings_map=earnings_map,
+        perf_map=perf_map,
+        min_trades=max(1, int(args.system_perf_min_trades)),
+    )
+    html_body = _render_html(
+        asof_date=asof_date,
+        allowed=allowed,
+        slippage_blocked=slippage_blocked,
+        regime=regime,
+        earnings_map=earnings_map,
+        perf_map=perf_map,
+        min_trades=max(1, int(args.system_perf_min_trades)),
+    )
 
     subject = f"{asof_date} | HoneyDew Main Core Orders | Allowed {len(allowed)} | Slippage Blocked {len(slippage_blocked)}"
     if args.dry_run:

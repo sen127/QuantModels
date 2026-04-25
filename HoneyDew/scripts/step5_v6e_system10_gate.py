@@ -30,6 +30,12 @@ SYSTEM_COLS = [
     "v6_priority",
     "v6_priority_source",
     "v6_wr_prior",
+    "v6_wr_live",
+    "v6_avg_live_5d",
+    "v6_max_win_live_5d",
+    "v6_max_loss_live_5d",
+    "v6_perf_health",
+    "v6_live_n",
     "v6_stop_loss_pct",
     "v6_target_hold_bdays",
     "v6_gate_pass",
@@ -53,6 +59,12 @@ READABLE_LEAD_COLS = [
     "v6_priority",
     "v6_priority_source",
     "v6_wr_prior",
+    "v6_wr_live",
+    "v6_avg_live_5d",
+    "v6_max_win_live_5d",
+    "v6_max_loss_live_5d",
+    "v6_perf_health",
+    "v6_live_n",
     "v6_avg_5d",
     "v6_max_win_5d",
     "v6_max_loss_5d",
@@ -109,9 +121,15 @@ def _apply_readable_layout(df: pd.DataFrame) -> pd.DataFrame:
     if "v6_signal_label" not in out.columns:
         sid = out.get("v6_system_id", pd.Series("", index=out.index)).astype(str).str.strip()
         side = out.get("v6_direction", pd.Series("", index=out.index)).astype(str).str.strip()
-        wr = out.get("v6_wr_prior", pd.Series(np.nan, index=out.index)).map(_format_pct_for_label)
-        mxw = out.get("v6_max_win_5d", pd.Series(np.nan, index=out.index)).map(_format_pct_for_label)
-        mxl = out.get("v6_max_loss_5d", pd.Series(np.nan, index=out.index)).map(_format_pct_for_label)
+        wr_live = pd.to_numeric(out.get("v6_wr_live", pd.Series(np.nan, index=out.index)), errors="coerce")
+        wr_prior = pd.to_numeric(out.get("v6_wr_prior", pd.Series(np.nan, index=out.index)), errors="coerce")
+        wr = wr_live.where(wr_live.notna(), wr_prior).map(_format_pct_for_label)
+        mxw_live = pd.to_numeric(out.get("v6_max_win_live_5d", pd.Series(np.nan, index=out.index)), errors="coerce")
+        mxw_prior = pd.to_numeric(out.get("v6_max_win_5d", pd.Series(np.nan, index=out.index)), errors="coerce")
+        mxw = mxw_live.where(mxw_live.notna(), mxw_prior).map(_format_pct_for_label)
+        mxl_live = pd.to_numeric(out.get("v6_max_loss_live_5d", pd.Series(np.nan, index=out.index)), errors="coerce")
+        mxl_prior = pd.to_numeric(out.get("v6_max_loss_5d", pd.Series(np.nan, index=out.index)), errors="coerce")
+        mxl = mxl_live.where(mxl_live.notna(), mxl_prior).map(_format_pct_for_label)
         out["v6_signal_label"] = sid + " | " + side + " | WR " + wr + " | MaxW " + mxw + " | MaxL " + mxl
     lead = [c for c in READABLE_LEAD_COLS if c in out.columns]
     # Keep all original columns, only move key decision fields to the front.
@@ -1360,11 +1378,62 @@ def _load_priority_overrides(path: Path) -> Dict[str, int]:
     return out
 
 
+def _load_live_system_stats(path: Path) -> Dict[str, Dict[str, Any]]:
+    if not path.exists() or path.stat().st_size <= 0:
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(payload, dict):
+        return out
+    systems = payload.get("systems")
+    if not isinstance(systems, list):
+        return out
+    for row in systems:
+        if not isinstance(row, dict):
+            continue
+        sid = str(row.get("system_id", "")).strip().upper()
+        if not sid:
+            continue
+        wr = pd.to_numeric(row.get("wr_live"), errors="coerce")
+        avg = pd.to_numeric(row.get("avg_live"), errors="coerce")
+        mxw = pd.to_numeric(row.get("max_win_live"), errors="coerce")
+        mxl = pd.to_numeric(row.get("max_loss_live"), errors="coerce")
+        n_live = pd.to_numeric(row.get("n"), errors="coerce")
+        health = str(row.get("health_live", "AMBER")).strip().upper() or "AMBER"
+        out[sid] = {
+            "v6_wr_live": float(wr) if np.isfinite(wr) else np.nan,
+            "v6_avg_live_5d": float(avg) if np.isfinite(avg) else np.nan,
+            "v6_max_win_live_5d": float(mxw) if np.isfinite(mxw) else np.nan,
+            "v6_max_loss_live_5d": float(mxl) if np.isfinite(mxl) else np.nan,
+            "v6_live_n": int(n_live) if np.isfinite(n_live) else 0,
+            "v6_perf_health": health,
+        }
+    return out
+
+
 def _priority_for(system_id: str, static_priority: int, overrides: Dict[str, int]) -> Tuple[int, str]:
     sid = str(system_id or "").strip().upper()
     if sid and sid in overrides:
         return int(overrides[sid]), "dynamic_override"
     return int(static_priority), "static"
+
+
+def _apply_live_system_stats(
+    row_out: Dict[str, Any],
+    system_id: str,
+    live_stats: Dict[str, Dict[str, Any]],
+) -> None:
+    sid = str(system_id or "").strip().upper()
+    info = live_stats.get(sid, {})
+    row_out["v6_wr_live"] = pd.to_numeric(info.get("v6_wr_live"), errors="coerce")
+    row_out["v6_avg_live_5d"] = pd.to_numeric(info.get("v6_avg_live_5d"), errors="coerce")
+    row_out["v6_max_win_live_5d"] = pd.to_numeric(info.get("v6_max_win_live_5d"), errors="coerce")
+    row_out["v6_max_loss_live_5d"] = pd.to_numeric(info.get("v6_max_loss_live_5d"), errors="coerce")
+    row_out["v6_live_n"] = int(pd.to_numeric(info.get("v6_live_n"), errors="coerce")) if np.isfinite(pd.to_numeric(info.get("v6_live_n"), errors="coerce")) else 0
+    row_out["v6_perf_health"] = str(info.get("v6_perf_health", "AMBER")).strip().upper() or "AMBER"
 
 
 def _pick_primary_system(matched_ids: Sequence[str]) -> str:
@@ -1450,10 +1519,12 @@ def _apply_systems(
     df: pd.DataFrame,
     include_short_converted: bool = True,
     priority_overrides: Optional[Dict[str, int]] = None,
+    live_system_stats: Optional[Dict[str, Dict[str, Any]]] = None,
     short_rules: Sequence[ShortSystemRule] = SHORT_SYSTEM_RULES,
     collect_aux: bool = True,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     p_overrides = priority_overrides or {}
+    ls_stats = live_system_stats or {}
     short_order = [r.system_id for r in short_rules]
     short_by_id = {r.system_id: r for r in short_rules}
     allowed_long_rows: List[Dict[str, Any]] = []
@@ -1516,6 +1587,7 @@ def _apply_systems(
             row_out["v6_max_loss_5d"] = float(rule.max_loss_5d)
             row_out["v6_version"] = _norm_version(rule.version)
             row_out["is_short_to_long_converted"] = 0
+            _apply_live_system_stats(row_out, rule.system_id, ls_stats)
             allowed_long_rows.append(row_out)
         elif converted:
             use_prio, prio_src = _priority_for(SYSTEM2_CONVERTED_ID, int(SYSTEM2_CONVERTED_PRIORITY), p_overrides)
@@ -1541,6 +1613,7 @@ def _apply_systems(
             row_out["v6_max_loss_5d"] = np.nan
             row_out["v6_version"] = _norm_version("6.1")
             row_out["is_short_to_long_converted"] = 1
+            _apply_live_system_stats(row_out, SYSTEM2_CONVERTED_ID, ls_stats)
             allowed_long_rows.append(row_out)
         else:
             if has_long and collect_aux:
@@ -1577,6 +1650,7 @@ def _apply_systems(
                 row_short["v6_max_loss_5d"] = float(srule.max_loss_5d)
                 row_short["v6_version"] = _norm_version(srule.version)
                 row_short["is_short_to_long_converted"] = 0
+                _apply_live_system_stats(row_short, srule.system_id, ls_stats)
                 allowed_short_rows.append(row_short)
             else:
                 if collect_aux:
@@ -1719,12 +1793,14 @@ def main() -> int:
     gate_input = _prefilter_gate_rows(work) if bool(args.prod_minimal) else work.copy()
     priority_override_path = Path(args.priority_override_json).expanduser().resolve() if str(args.priority_override_json).strip() else None
     priority_overrides = _load_priority_overrides(priority_override_path) if priority_override_path is not None else {}
+    live_system_stats = _load_live_system_stats(priority_override_path) if priority_override_path is not None else {}
     short_rules = _short_suite_rules(args.short_suite)
 
     combined, allowed_long, allowed_short, blocked, decisions = _apply_systems(
         gate_input,
         include_short_converted=(not bool(args.no_short_convert)),
         priority_overrides=priority_overrides,
+        live_system_stats=live_system_stats,
         short_rules=short_rules,
         collect_aux=(not bool(args.no_aux_outputs)),
     )
@@ -1763,6 +1839,7 @@ def main() -> int:
         "short_converted_rows": int((allowed_long.get("v6_system_id", pd.Series(dtype=str)) == SYSTEM2_CONVERTED_ID).sum()) if not allowed_long.empty else 0,
         "short_suite": str(args.short_suite),
         "priority_overrides_loaded": int(len(priority_overrides)),
+        "live_system_stats_loaded": int(len(live_system_stats)),
         "priority_override_json": str(priority_override_path) if priority_override_path is not None else "",
         "systems_breakdown": (
             combined.get("v6_system_id", pd.Series(dtype=str)).astype(str).value_counts().to_dict() if not combined.empty else {}

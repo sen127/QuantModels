@@ -141,6 +141,16 @@ def _weighted_stats(ret: pd.Series, w: pd.Series) -> Dict[str, float]:
     return {"mu": mu, "sigma": sigma, "n_eff": n_eff}
 
 
+def _health_label(*, n: int, wr: float, avg: float, max_loss: float, min_trades: int) -> str:
+    if n < max(1, int(min_trades)):
+        return "AMBER"
+    if (avg <= -0.01) or (wr < 0.45) or (max_loss <= -0.20):
+        return "RED"
+    if (avg >= 0.02) and (wr >= 0.55):
+        return "GREEN"
+    return "AMBER"
+
+
 def _compute_dynamic(
     static_systems: List[StaticSystem],
     exits: pd.DataFrame,
@@ -156,6 +166,11 @@ def _compute_dynamic(
             "static_priority": int(s.static_priority),
             "static_rank": int(s.static_rank),
             "n": 0,
+            "wr_live": np.nan,
+            "avg_live": np.nan,
+            "max_win_live": np.nan,
+            "max_loss_live": np.nan,
+            "health_live": "AMBER",
             "mu_ew": np.nan,
             "sigma_ew": np.nan,
             "n_eff": 0.0,
@@ -173,6 +188,12 @@ def _compute_dynamic(
         for sid, g in grouped:
             st = _weighted_stats(g["ret"], g["w"])
             score = np.nan
+            ret = pd.to_numeric(g["ret"], errors="coerce")
+            ret = ret[np.isfinite(ret)]
+            wr_live = float((ret > 0).mean()) if len(ret) > 0 else np.nan
+            avg_live = float(ret.mean()) if len(ret) > 0 else np.nan
+            max_win_live = float(ret.max()) if len(ret) > 0 else np.nan
+            max_loss_live = float(ret.min()) if len(ret) > 0 else np.nan
             if np.isfinite(st["n_eff"]) and st["n_eff"] >= float(min_n_eff):
                 denom = float(st["sigma"] + 1e-6) if np.isfinite(st["sigma"]) else np.nan
                 if np.isfinite(denom) and denom > 0:
@@ -182,6 +203,17 @@ def _compute_dynamic(
                 {
                     "system_id": str(sid).strip().upper(),
                     "n": int(len(g)),
+                    "wr_live": float(wr_live) if np.isfinite(wr_live) else np.nan,
+                    "avg_live": float(avg_live) if np.isfinite(avg_live) else np.nan,
+                    "max_win_live": float(max_win_live) if np.isfinite(max_win_live) else np.nan,
+                    "max_loss_live": float(max_loss_live) if np.isfinite(max_loss_live) else np.nan,
+                    "health_live": _health_label(
+                        n=int(len(g)),
+                        wr=float(wr_live) if np.isfinite(wr_live) else 0.0,
+                        avg=float(avg_live) if np.isfinite(avg_live) else 0.0,
+                        max_loss=float(max_loss_live) if np.isfinite(max_loss_live) else 0.0,
+                        min_trades=max(1, int(min_n_eff)),
+                    ),
                     "mu_ew": float(st["mu"]) if np.isfinite(st["mu"]) else np.nan,
                     "sigma_ew": float(st["sigma"]) if np.isfinite(st["sigma"]) else np.nan,
                     "n_eff": float(st["n_eff"]) if np.isfinite(st["n_eff"]) else 0.0,
@@ -191,7 +223,18 @@ def _compute_dynamic(
         stats = pd.DataFrame(stat_rows)
         if not stats.empty:
             tbl = tbl.merge(stats, on="system_id", how="left", suffixes=("", "_new"))
-            for c in ["n", "mu_ew", "sigma_ew", "n_eff", "score_dyn_raw"]:
+            for c in [
+                "n",
+                "wr_live",
+                "avg_live",
+                "max_win_live",
+                "max_loss_live",
+                "health_live",
+                "mu_ew",
+                "sigma_ew",
+                "n_eff",
+                "score_dyn_raw",
+            ]:
                 c_new = f"{c}_new"
                 if c_new in tbl.columns:
                     tbl[c] = tbl[c_new].combine_first(tbl[c])
@@ -327,6 +370,11 @@ def main() -> int:
                 "static_rank": int(r["static_rank"]),
                 "new_rank": int(r["new_rank"]),
                 "n": int(r["n"]),
+                "wr_live": float(r["wr_live"]) if np.isfinite(r["wr_live"]) else None,
+                "avg_live": float(r["avg_live"]) if np.isfinite(r["avg_live"]) else None,
+                "max_win_live": float(r["max_win_live"]) if np.isfinite(r["max_win_live"]) else None,
+                "max_loss_live": float(r["max_loss_live"]) if np.isfinite(r["max_loss_live"]) else None,
+                "health_live": str(r.get("health_live", "AMBER")),
                 "n_eff": float(r["n_eff"]),
                 "mu_ew": float(r["mu_ew"]) if np.isfinite(r["mu_ew"]) else None,
                 "sigma_ew": float(r["sigma_ew"]) if np.isfinite(r["sigma_ew"]) else None,
