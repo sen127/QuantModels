@@ -33,11 +33,6 @@ from step5_signal_config import (
 )
 
 try:
-    import yaml  # type: ignore
-except Exception:
-    yaml = None
-
-try:
     import yfinance as yf
 except ImportError as e:
     raise SystemExit("Missing dependency yfinance. Install: /usr/local/bin/python3 -m pip install yfinance") from e
@@ -58,10 +53,6 @@ try:
 except Exception:
     av_fetch_daily = None
 try:
-    from utilities.tiingo import fetch_daily as tiingo_fetch_daily
-except Exception:
-    tiingo_fetch_daily = None
-try:
     from utilities.data_access.ohlcv_daily import get_ohlcv_daily
 except Exception:
     get_ohlcv_daily = None
@@ -77,10 +68,6 @@ except Exception:
 
 if load_env is not None:
     load_env()
-
-
-def _tiingo_rate_limit() -> None:
-    pass # utility handles it
 
 
 def fetch_ohlcv_alphavantage(symbol: str, lookback_days: int) -> pd.DataFrame:
@@ -300,7 +287,7 @@ def parse_args() -> Params:
         choices=["alphavantage", "yahoo"],
         help="OHLCV source (alphavantage primary, yahoo fallback).",
     )
-    ap.add_argument("--config-yaml", type=str, default="", help="Optional path to config.yaml used to load Tiingo API key. Defaults to HoneyDew/config/config.yaml")
+    ap.add_argument("--config-yaml", type=str, default="", help="Deprecated compatibility flag; ignored by the live Alpha Vantage flow.")
     ap.add_argument("--workers", type=int, default=default_workers, help="Parallel ticker workers.")
     ap.add_argument("--ohlcv-snapshot-parquet", type=str, default="", help="Optional immutable OHLCV snapshot parquet/csv to reuse for this run.")
     ap.add_argument(
@@ -380,7 +367,7 @@ def parse_args() -> Params:
         factor_v2_short_ret20_max=float(a.factor_v2_short_ret20_max),
         factor_v2_range_hard_max_pct=float(a.factor_v2_range_hard_max_pct),
         factor_v2_atr_hard_max_pct=float(a.factor_v2_atr_hard_max_pct),
-        source=str(a.source).strip().lower() if hasattr(a, "source") else "yahoo",
+        source=str(a.source).strip().lower() if hasattr(a, "source") else "alphavantage",
         config_yaml=Path(a.config_yaml).expanduser().resolve() if str(getattr(a, "config_yaml", "")).strip() else Path(""),
         workers=max(1, int(getattr(a, "workers", default_workers))),
         ohlcv_snapshot_parquet=Path(a.ohlcv_snapshot_parquet).expanduser().resolve() if str(getattr(a, "ohlcv_snapshot_parquet", "")).strip() else None,
@@ -878,82 +865,6 @@ def business_days_between(d0: pd.Timestamp, d1: pd.Timestamp) -> int:
         return int((d1 - d0).days)
 
 
-def _default_config_yaml() -> Path:
-    # scripts/ -> HoneyDew/ ; config/config.yaml
-    return Path(__file__).resolve().parents[1] / "config" / "config.yaml"
-
-
-def _load_tiingo_api_key(config_path: Path) -> str | None:
-    """Load Tiingo API key from HoneyDew config YAML.
-
-    Supported shapes:
-      - tiingo: { api_key: "..." }
-      - tiingo_api_key: "..."
-      - tiingo: { token: "..." }
-
-    Returns None if file missing or key not found.
-    """
-    try:
-        from utilities.tiingo import get_token
-        env_key = get_token()
-        if env_key:
-            return env_key
-    except Exception:
-        pass
-
-    try:
-        if not config_path.exists():
-            return None
-        text = config_path.read_text(encoding="utf-8")
-    except Exception:
-        return None
-
-    if yaml is not None:
-        try:
-            obj = yaml.safe_load(text) or {}
-            if isinstance(obj, dict):
-                t = obj.get("tiingo")
-                if isinstance(t, dict):
-                    v = t.get("api_key") or t.get("token")
-                    if isinstance(v, str) and v.strip():
-                        return v.strip()
-                v2 = obj.get("tiingo_api_key")
-                if isinstance(v2, str) and v2.strip():
-                    return v2.strip()
-        except Exception:
-            pass
-
-    # Minimal fallback parse (handles top-level or nested tiingo: api_key)
-    lines = text.splitlines()
-    in_tiingo = False
-    tiingo_indent = None
-    for line in lines:
-        raw = line.rstrip("\n")
-        s = raw.strip()
-        if not s or s.startswith("#"):
-            continue
-        if s.lower().startswith("tiingo_api_key") and ":" in s:
-            return s.split(":", 1)[1].strip().strip('"').strip("'")
-        if s.lower().startswith("tiingo:") and s.endswith(":"):
-            in_tiingo = True
-            tiingo_indent = len(raw) - len(raw.lstrip(" "))
-            continue
-        if in_tiingo:
-            indent = len(raw) - len(raw.lstrip(" "))
-            if tiingo_indent is not None and indent <= tiingo_indent:
-                in_tiingo = False
-                tiingo_indent = None
-                continue
-            if ":" in s:
-                key, val = s.split(":", 1)
-                key = key.strip().lower()
-                if key in {"api_key", "token"}:
-                    v = val.strip().strip('"').strip("'")
-                    if v:
-                        return v
-    return None
-
-
 def _write_cache_meta(cache_dir: Path, ticker: str, source: str) -> None:
     safe = ticker.replace("/", "_").replace("^", "_")
     meta_path = cache_dir / f"ohlcv_{safe}.meta.json"
@@ -993,70 +904,11 @@ def _write_cache_file(df: pd.DataFrame, cache_dir: Path, ticker: str) -> None:
             pass
 
 
-def fetch_ohlcv_tiingo(symbol: str, lookback_days: int, api_key: str, session: requests.Session | None = None) -> pd.DataFrame:
-    """Fetch daily OHLCV from Tiingo.
-
-    Returns columns: date, open, high, low, close, volume
-    """
-    if tiingo_fetch_daily is None:
-        raise RuntimeError("utilities.tiingo helper missing")
-
-    # Use a generous window so lookback_days slicing is stable.
-    pad_days = int(max(200, (lookback_days or 365) + 60))
-    end_dt = (pd.Timestamp.now(tz="UTC").normalize() + pd.Timedelta(days=1)).date().isoformat()
-    start_dt = (pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=pad_days)).date().isoformat()
-
-    df = tiingo_fetch_daily(
-        symbol,
-        start_date=start_dt,
-        end_date=end_dt,
-        token=api_key
-    )
-    
-    if df.empty:
-        raise ValueError("No Tiingo rows returned")
-
-    # utilities.tiingo returns: date, open, high, low, close, volume...
-    col_map = {
-        "date": "date",
-        "open": "open",
-        "high": "high",
-        "low": "low",
-        "close": "close",
-        "volume": "volume",
-    }
-    df = df.rename(columns={k: v for k, v in col_map.items() if k in df.columns})
-
-    req = ["date", "open", "high", "low", "close", "volume"]
-    missing = [c for c in req if c not in df.columns]
-    if missing:
-        raise ValueError(f"Tiingo missing required fields {missing}. Columns: {list(df.columns)}")
-
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")
-    if hasattr(df["date"].dt, "tz"):
-        try:
-            df["date"] = df["date"].dt.tz_convert(None)
-        except Exception:
-            try:
-                df["date"] = df["date"].dt.tz_localize(None)
-            except Exception:
-                pass
-    df = df.dropna(subset=["date"]).sort_values("date")
-    df = df.dropna(subset=["open", "high", "low", "close", "volume"])
-
-    if lookback_days and lookback_days > 0:
-        cutoff = df["date"].max() - pd.Timedelta(days=lookback_days)
-        df = df[df["date"] >= cutoff].copy()
-
-    return df[["date", "open", "high", "low", "close", "volume"]]
-
-
 def fetch_ohlcv_cached(
     symbol: str,
     lookback_days: int,
     cache_dir: Path,
-    source: str = "yahoo",
-    tiingo_api_key: str | None = None,
+    source: str = "alphavantage",
     session: requests.Session | None = None,
     retries: int = 3,
     retry_sleep: float = 0.75,
@@ -1097,7 +949,7 @@ def fetch_ohlcv_cached(
                                     cutoff = c["date"].max() - pd.Timedelta(days=lookback_days)
                                     c = c[c["date"] >= cutoff].copy()
                                 # Guard against tiny provider caches
-                                if source in {"tiingo", "alphavantage"} and len(c) < 30:
+                                if source == "alphavantage" and len(c) < 30:
                                     raise ValueError("Provider cache too short; forcing refresh")
                                 return c
                 except Exception:
@@ -1113,22 +965,6 @@ def fetch_ohlcv_cached(
                 try:
                     df = fetch_ohlcv_alphavantage(symbol, lookback_days)
                 except Exception:
-                    # Fallback to Tiingo -> Yahoo
-                    if tiingo_api_key:
-                        try:
-                            used_source = "tiingo"
-                            df = fetch_ohlcv_tiingo(symbol, lookback_days, api_key=tiingo_api_key, session=session)
-                        except Exception:
-                            used_source = "yahoo"
-                            df = fetch_ohlcv_yahoo(symbol, lookback_days)
-                    else:
-                        used_source = "yahoo"
-                        df = fetch_ohlcv_yahoo(symbol, lookback_days)
-            elif source == "tiingo":
-                try:
-                    df = fetch_ohlcv_tiingo(symbol, lookback_days, api_key=tiingo_api_key, session=session)
-                except Exception:
-                    # Fallback to Yahoo
                     used_source = "yahoo"
                     df = fetch_ohlcv_yahoo(symbol, lookback_days)
             else:
@@ -1189,15 +1025,14 @@ def fetch_ohlcv_cached(
 
 
 def fetch_ohlcv_yahoo(symbol: str, lookback_days: int) -> pd.DataFrame:
-    """Fallback wrapper that uses get_ohlcv_daily to respect global provider priorities."""
+    """Fallback wrapper that uses the shared accessor with Yahoo-preferred vendor refresh."""
     if get_ohlcv_daily is None:
         raise ValueError("get_ohlcv_daily accessor unavailable")
     
     end_dt = date.today()
     start_dt = end_dt - timedelta(days=max(int(lookback_days), 200) + 60)
     
-    # We use 'yahoo' as provider_preference but let get_ohlcv_daily handle the 
-    # actual attempt order (which now prioritizes alphavantage).
+    # Keep this path explicit: the caller already attempted Alpha Vantage first.
     df = get_ohlcv_daily(
         [str(symbol).upper().strip()],
         start_date=start_dt,

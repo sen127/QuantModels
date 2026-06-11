@@ -44,11 +44,6 @@ import numpy as np
 import pandas as pd
 import requests
 
-try:
-    import yaml  # type: ignore
-except Exception:
-    yaml = None
-
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -66,20 +61,12 @@ except Exception:
     av_fetch_daily = None
     av_fetch_news = None
 try:
-    from utilities.tiingo import fetch_daily as tiingo_fetch_daily
-except Exception:
-    tiingo_fetch_daily = None
-try:
     from utilities.data_access.market_index_daily import get_market_index_series
 except Exception:
     get_market_index_series = None
 
 if load_env is not None:
     load_env()
-
-
-def _tiingo_rate_limit() -> None:
-    pass # utility handles it
 
 
 def _alphavantage_download(symbol: str, lookback_days: int, pause_sec: float, verbose: bool) -> pd.DataFrame:
@@ -184,7 +171,7 @@ def parse_args() -> Params:
         "--config-yaml",
         type=str,
         default="",
-        help="Optional path to config.yaml (defaults to HoneyDew/config/config.yaml) used to load Tiingo API key.",
+        help="Deprecated compatibility flag; ignored by the live Alpha Vantage flow.",
     )
     ap.add_argument(
         "--source-order",
@@ -326,151 +313,6 @@ def _write_market_meta(cache_dir: Path, symbol: str, source: str) -> None:
         pass
 
 
-def _default_config_yaml() -> Path:
-    # scripts/ -> HoneyDew/ ; config/config.yaml
-    return Path(__file__).resolve().parents[1] / "config" / "config.yaml"
-
-
-def _load_tiingo_api_key(config_path: Path) -> str | None:
-    """Load Tiingo API key from HoneyDew config YAML.
-
-    Supported shapes:
-      - tiingo: { api_key: "..." }
-      - tiingo_api_key: "..."
-      - tiingo: { token: "..." }
-
-    Returns None if file missing or key not found.
-    """
-    try:
-        from utilities.tiingo import get_token
-        env_key = get_token()
-        if env_key:
-            return env_key
-    except Exception:
-        pass
-
-    try:
-        if not config_path.exists():
-            return None
-        text = config_path.read_text(encoding="utf-8")
-    except Exception:
-        return None
-
-    if yaml is not None:
-        try:
-            obj = yaml.safe_load(text) or {}
-            if isinstance(obj, dict):
-                t = obj.get("tiingo")
-                if isinstance(t, dict):
-                    v = t.get("api_key") or t.get("token")
-                    if isinstance(v, str) and v.strip():
-                        return v.strip()
-                v2 = obj.get("tiingo_api_key")
-                if isinstance(v2, str) and v2.strip():
-                    return v2.strip()
-        except Exception:
-            pass
-
-    # Minimal fallback parse (handles top-level or nested tiingo: api_key)
-    lines = text.splitlines()
-    in_tiingo = False
-    tiingo_indent = None
-    for line in lines:
-        raw = line.rstrip("\n")
-        s = raw.strip()
-        if not s or s.startswith("#"):
-            continue
-        if s.lower().startswith("tiingo_api_key") and ":" in s:
-            return s.split(":", 1)[1].strip().strip('"').strip("'")
-        if s.lower().startswith("tiingo:") and s.endswith(":"):
-            in_tiingo = True
-            tiingo_indent = len(raw) - len(raw.lstrip(" "))
-            continue
-        if in_tiingo:
-            indent = len(raw) - len(raw.lstrip(" "))
-            if tiingo_indent is not None and indent <= tiingo_indent:
-                in_tiingo = False
-                tiingo_indent = None
-                continue
-            if ":" in s:
-                key, val = s.split(":", 1)
-                key = key.strip().lower()
-                if key in {"api_key", "token"}:
-                    v = val.strip().strip('"').strip("'")
-                    if v:
-                        return v
-    return None
-
-
-def _tiingo_download(symbol: str, lookback_days: int, pause_sec: float, verbose: bool, api_key: str) -> pd.DataFrame:
-    """Download daily OHLCV via Tiingo.
-
-    Returns dataframe with columns: Open, High, Low, Close, Adj Close, Volume
-    Index is tz-naive DatetimeIndex.
-    """
-    if tiingo_fetch_daily is None:
-        raise RuntimeError("utilities.tiingo helper missing")
-
-    # Match Step 3 style period buckets and translate to a start date.
-    if lookback_days <= 120:
-        days = 200
-    elif lookback_days <= 400:
-        days = 450
-    elif lookback_days <= 800:
-        days = 900
-    else:
-        days = 2000
-
-    end_dt = (pd.Timestamp.now(tz="UTC").normalize() + pd.Timedelta(days=1)).date().isoformat()
-    start_dt = (pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=days)).date().isoformat()
-
-    if verbose:
-        print(f"Downloading {symbol} from Tiingo (start={start_dt})")
-
-    df = tiingo_fetch_daily(
-        symbol,
-        start_date=start_dt,
-        end_date=end_dt,
-        token=api_key
-    )
-    
-    if df.empty:
-        raise ValueError(f"No data returned for symbol {symbol}")
-
-    # utilities.tiingo returns: date, open, high, low, close, volume, adj_close...
-    col_map = {
-        "open": "Open",
-        "high": "High",
-        "low": "Low",
-        "close": "Close",
-        "adj_close": "Adj Close",
-        "volume": "Volume",
-    }
-    df = df.rename(columns={k: v for k, v in col_map.items() if k in df.columns})
-
-    # Some tickers may not include Adj Close; backfill with Close
-    if "Adj Close" not in df.columns and "Close" in df.columns:
-        df["Adj Close"] = df["Close"]
-
-    need = ["Open", "High", "Low", "Close", "Adj Close", "Volume"]
-    missing = [c for c in need if c not in df.columns]
-    if missing:
-        raise ValueError(f"Tiingo missing required fields {missing}. Columns: {list(df.columns)}")
-
-    df["Date"] = pd.to_datetime(df["date"], errors="coerce")
-    df = df.dropna(subset=["Date"]).sort_values("Date")
-    df = df.set_index("Date")
-    df = _normalize_yf_index(df)
-
-    # Keep only last N trading days, with padding
-    df = df.tail(int(lookback_days) + 50)
-
-    if pause_sec and pause_sec > 0:
-        time.sleep(pause_sec)
-
-    return df[["Open", "High", "Low", "Close", "Adj Close", "Volume"]]
-
-
 def _yahoo_download(symbol: str, lookback_days: int, pause_sec: float, verbose: bool) -> pd.DataFrame:
     """Download daily OHLCV via yfinance.
 
@@ -538,12 +380,11 @@ def load_market_proxy(
     cache_dir: Path,
     cache_fresh_bdays: int,
     ref_dt: pd.Timestamp,
-    source: str = "yahoo",
-    tiingo_api_key: str | None = None,
+    source: str = "alphavantage",
 ) -> pd.DataFrame:
     """Load market proxy data with optional caching.
 
-    Supports source in {alphavantage, yahoo, tiingo}. If Alpha Vantage/Tiingo fails, falls back to Yahoo.
+    Supports source in {alphavantage, yahoo}. Alpha Vantage remains primary and falls back to Yahoo.
 
     If cache_dir is provided, reuse cached data when it is fresh within cache_fresh_bdays business days
     relative to ref_dt. Otherwise download and overwrite cache.
@@ -567,13 +408,6 @@ def load_market_proxy(
             except Exception as e:
                 if verbose:
                     print(f"Alpha Vantage download failed for {symbol}, falling back to Yahoo: {type(e).__name__}: {e}")
-                return _yahoo_download(symbol, lookback_days, pause_sec, verbose), "yahoo"
-        if source == "tiingo":
-            try:
-                return _tiingo_download(symbol, lookback_days, pause_sec, verbose, api_key=tiingo_api_key), "tiingo"
-            except Exception as e:
-                if verbose:
-                    print(f"Tiingo download failed for {symbol}, falling back to Yahoo: {type(e).__name__}: {e}")
                 return _yahoo_download(symbol, lookback_days, pause_sec, verbose), "yahoo"
         return _yahoo_download(symbol, lookback_days, pause_sec, verbose), "yahoo"
 
