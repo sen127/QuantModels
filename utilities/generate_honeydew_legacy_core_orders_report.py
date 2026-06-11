@@ -748,14 +748,14 @@ def main() -> int:
         asof_date = dt.date.today().isoformat()
 
     regime = _load_regime_summary(out_dir, asof_date)
-    df = _load_latest_step7_tables(out_dir, asof_date, source_mode=str(args.source_mode))
-    if df.empty:
-        if args.verbose:
-            print(f"[core-report] no Step7 trade/order rows found in {out_dir}")
-        return 0
-
-    allowed = df[(df["readiness_pass"].fillna(0).astype(int) == 1) & (df["shares"].fillna(0).astype(int) > 0)].copy()
     portfolio_size_usd = float(os.getenv("HONEYDEW_LEGACY_PORTFOLIO_USD", "20000").strip() or "20000")
+    df = _load_latest_step7_tables(out_dir, asof_date, source_mode=str(args.source_mode))
+    no_rows_note = ""
+    if df.empty:
+        no_rows_note = f"No Step7 trade/order rows were produced in {out_dir} for {asof_date}."
+        allowed = pd.DataFrame()
+    else:
+        allowed = df[(df["readiness_pass"].fillna(0).astype(int) == 1) & (df["shares"].fillna(0).astype(int) > 0)].copy()
 
     txt = _render_text(
         asof_date=asof_date,
@@ -773,6 +773,9 @@ def main() -> int:
         report_label=report_label,
         theme=theme,
     )
+    if no_rows_note:
+        txt = txt + "\n\n" + no_rows_note
+        html_body = html_body.replace("</body></html>", f"<div style='max-width:900px;margin:12px auto 0 auto;padding:12px 14px;background:#fff7ed;border:1px solid #fdba74;border-radius:12px;font-family:Helvetica,Arial,sans-serif;font-size:12px;color:#9a3412;'>{html.escape(no_rows_note)}</div></body></html>")
 
     subject = f"{asof_date} | {report_label} Orders | Allowed {len(allowed)} | Portfolio USD {_fmt_usd(portfolio_size_usd, 0)}"
     if args.dry_run:

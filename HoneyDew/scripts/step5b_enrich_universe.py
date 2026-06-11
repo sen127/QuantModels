@@ -1323,6 +1323,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         except Exception:
             out_all[c] = out_all[c].astype("string")
 
+    # Align mixed object/string columns back to numeric when the existing parquet
+    # already established a numeric schema for that field.
+    if existing is not None and len(existing) > 0:
+        for c in existing.columns:
+            if c not in out_all.columns:
+                continue
+            try:
+                if pd.api.types.is_numeric_dtype(existing[c].dtype):
+                    out_all[c] = pd.to_numeric(out_all[c], errors="coerce")
+            except Exception:
+                continue
+
     # Sort by signal_date then ticker if present
     if "signal_date" in out_all.columns and tcol in out_all.columns:
         out_all = out_all.sort_values(["signal_date", tcol])

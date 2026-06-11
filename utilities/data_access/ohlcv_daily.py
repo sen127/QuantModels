@@ -27,9 +27,13 @@ from utilities.data_policy import (
 from utilities.postgres import connect_postgres, postgres_available, query_postgres_df
 
 try:
-    from utilities.alpha_vantage import fetch_daily as av_fetch_daily
+    from utilities.alpha_vantage import (
+        fetch_raw as av_fetch_raw,
+        _parse_time_series as av_parse_time_series,
+    )
 except Exception:
-    av_fetch_daily = None
+    av_fetch_raw = None
+    av_parse_time_series = None
 try:
     from utilities.env_loader import load_env as _load_env
 except Exception:
@@ -39,7 +43,6 @@ except Exception:
 _ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_CACHE_DIR = _ROOT / "HoneyDew" / "data" / "cache" / "ohlcv"
 _CENTRAL_AV_DIR = _ROOT / "market_data" / "raw" / "ohlcv_daily" / "alphavantage" / "by_ticker"
-_CENTRAL_TIINGO_DIR = _ROOT / "market_data" / "raw" / "ohlcv_daily" / "tiingo" / "by_ticker"
 _CANONICAL_COLUMNS = ["ticker", "date", "open", "high", "low", "close", "volume"]
 _DEFAULT_SOURCE_ORDER = ["cache", "db", "vendor"]
 _ENV_LOADED = False
@@ -96,6 +99,15 @@ def _effective_workers() -> int:
         return 4
 
 
+def _vendor_refresh_max_gap_bdays() -> int:
+    _ensure_env_loaded()
+    raw = os.getenv("QM_OHLCV_VENDOR_REFRESH_MAX_GAP_BDAYS", "5")
+    try:
+        return max(0, int(str(raw).strip()))
+    except Exception:
+        return 5
+
+
 def _cache_candidates(ticker: str) -> list[Path]:
     t = _normalize_ticker(ticker)
     safe = _safe_ticker_for_filename(t)
@@ -117,8 +129,6 @@ def _cache_candidates(ticker: str) -> list[Path]:
         [
             _CENTRAL_AV_DIR / f"{t}.parquet",
             _CENTRAL_AV_DIR / f"{dash}.parquet",
-            _CENTRAL_TIINGO_DIR / f"{t}.parquet",
-            _CENTRAL_TIINGO_DIR / f"{dash}.parquet",
         ]
     )
     return out
@@ -412,25 +422,27 @@ def _provider_attempt_order(provider_preference: Optional[str]) -> list[str]:
     p = str(provider_preference or "").strip().lower()
     if p in {"alpha_vantage", "alpha-vantage"}:
         p = "alphavantage"
-    disable_yahoo = str(os.environ.get("QM_OHLCV_DISABLE_YAHOO", "0")).strip().lower() in {"1", "true", "yes", "y"}
     if p == "yahoo":
-        if disable_yahoo:
-            return ["alphavantage"]
         return ["yahoo", "alphavantage"]
-    if disable_yahoo:
-        return ["alphavantage"]
-    return ["alphavantage", "yahoo"]
+    return ["alphavantage"]
 
 
 def _fetch_vendor_alphavantage(ticker: str, start_date: date, end_date: date) -> pd.DataFrame:
-    if av_fetch_daily is None:
+    if av_fetch_raw is None or av_parse_time_series is None:
         raise RuntimeError("alphavantage helper unavailable")
-    raw = av_fetch_daily(ticker, outputsize="full")
-    if raw is None or raw.empty:
+    raw = av_fetch_raw(
+        "TIME_SERIES_DAILY",
+        {
+            "symbol": ticker,
+            "outputsize": "compact",
+        },
+    )
+    if raw is None:
         return pd.DataFrame(columns=_CANONICAL_COLUMNS)
-    d = raw.reset_index().rename(columns={"index": "date"})
-    if "adjusted_close" in d.columns and "close" not in d.columns:
-        d = d.rename(columns={"adjusted_close": "close"})
+    series = av_parse_time_series(raw)
+    if series is None or series.empty:
+        return pd.DataFrame(columns=_CANONICAL_COLUMNS)
+    d = series.reset_index().rename(columns={"index": "date"})
     out = _normalize_ohlcv_frame(d, ticker)
     if out.empty:
         return out
@@ -551,6 +563,7 @@ def get_ohlcv_daily(
 
     vendor_tasks: list[tuple[str, date, date]] = []
     if vendor_enabled:
+        max_gap_bdays = _vendor_refresh_max_gap_bdays()
         for ticker in ticker_list:
             if _should_skip_vendor_for_ticker(ticker, status_map, end_d):
                 continue
@@ -573,6 +586,10 @@ def get_ohlcv_daily(
                 continue
             # Refresh only when we are actually missing the end_date bar.
             if last_have.date() < end_d:
+                gap_start = (pd.Timestamp(last_have.date()) + pd.tseries.offsets.BDay(1)).date()
+                gap_bdays = len(pd.bdate_range(start=gap_start, end=end_d)) if gap_start <= end_d else 0
+                if gap_bdays > max_gap_bdays:
+                    continue
                 refresh_start = max(start_d, (pd.Timestamp(last_have.date()) - pd.tseries.offsets.BDay(2)).date())
                 vendor_tasks.append((ticker, refresh_start, end_d))
 

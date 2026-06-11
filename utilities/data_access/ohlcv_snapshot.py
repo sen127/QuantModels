@@ -36,6 +36,29 @@ def _normalize_snapshot_df(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
+def _latest_expected_business_day(v: date | datetime | str | pd.Timestamp) -> date:
+    ts = pd.to_datetime(v, errors="coerce")
+    if pd.isna(ts):
+        raise ValueError(f"invalid snapshot end_date: {v!r}")
+    return pd.bdate_range(end=ts, periods=1)[0].date()
+
+
+def _drop_incomplete_tail_coverage(df: pd.DataFrame, end_date: date | datetime | str | pd.Timestamp) -> pd.DataFrame:
+    out = _normalize_snapshot_df(df)
+    if out.empty:
+        return out
+    expected_end = _latest_expected_business_day(end_date)
+    max_dates = (
+        out.groupby("ticker", as_index=False)["date"]
+        .max()
+        .rename(columns={"date": "_max_date"})
+    )
+    keep = max_dates[max_dates["_max_date"].dt.date >= expected_end]["ticker"].tolist()
+    if not keep:
+        return pd.DataFrame(columns=_CANONICAL_COLUMNS)
+    return out[out["ticker"].isin(set(keep))].reset_index(drop=True)
+
+
 def read_ohlcv_snapshot(path: str | Path, tickers: Iterable[str] | None = None) -> pd.DataFrame:
     snapshot_path = _ensure_path(path)
     if not snapshot_path.exists():
@@ -93,8 +116,10 @@ def build_ohlcv_snapshot(
         source_order_override=source_order_override,
         allow_db_writes=allow_db_writes,
     )
+    df = _drop_incomplete_tail_coverage(df, end_date=end_date)
     metadata = {
         "tickers": len(ticker_list),
+        "tickers_with_complete_tail": int(df["ticker"].nunique()) if not df.empty else 0,
         "start_date": str(pd.to_datetime(start_date).date()),
         "end_date": str(pd.to_datetime(end_date).date()),
         "provider_preference": str(provider_preference),
@@ -103,4 +128,3 @@ def build_ohlcv_snapshot(
         else str(source_order_override or ""),
     }
     return write_ohlcv_snapshot(df, out_path=out_path, metadata=metadata)
-

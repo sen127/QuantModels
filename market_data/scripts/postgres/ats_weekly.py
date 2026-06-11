@@ -21,6 +21,7 @@ import os
 import re
 import time
 import datetime as dt
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -100,6 +101,29 @@ def last_n_mondays(n: int, end_date: dt.date | None = None) -> list[dt.date]:
     return [end_monday - dt.timedelta(days=7 * i) for i in range(n)]
 
 
+def latest_released_week(tier: str, as_of: dt.date | None = None) -> dt.date:
+    """
+    Return the latest FINRA-published ATS week for a tier.
+
+    FINRA publishes weekly ATS transparency with a lag measured from the
+    trading week start date to the initial publication Monday:
+    - T1: 3 weeks after weekStartDate
+    - T2: 5 weeks after weekStartDate
+
+    Examples observed from live FINRA responses:
+    - T1 weekStartDate 2026-05-11 -> initialPublishedDate 2026-06-01
+    - T2 weekStartDate 2026-04-27 -> initialPublishedDate 2026-06-01
+    """
+    as_of = as_of or dt.date.today()
+    publish_lag_days = {"T1": 21, "T2": 35}[str(tier).upper().strip()]
+    return monday_of_week(as_of - dt.timedelta(days=publish_lag_days))
+
+
+def released_weeks_for_tier(tier: str, n: int, as_of: dt.date | None = None) -> list[dt.date]:
+    latest = latest_released_week(tier=tier, as_of=as_of)
+    return [latest - dt.timedelta(days=7 * i) for i in reversed(range(max(1, int(n))))]
+
+
 def connect():
     return psycopg2.connect(
         host=os.environ["PGHOST"],
@@ -136,6 +160,8 @@ def fetch_week(tier: str, week_start: str, pause: float = 0.25, limit: int = 500
         }
 
         r = requests.post(API_URL, headers=headers, json=payload, timeout=60)
+        if r.status_code == 204:
+            break
         if r.status_code == 400:
             try:
                 msg = str((r.json() or {}).get("message", ""))
@@ -148,7 +174,17 @@ def fetch_week(tier: str, week_start: str, pause: float = 0.25, limit: int = 500
             )
 
         r.raise_for_status()
-        batch = r.json() or []
+        text = r.text or ""
+        if not text.strip():
+            break
+        try:
+            batch = r.json() or []
+        except json.JSONDecodeError as e:
+            raise RuntimeError(
+                f"Non-JSON FINRA response for tier={tier} week={week_start}: "
+                f"status={r.status_code} content_type={r.headers.get('content-type')} "
+                f"body={text[:500]!r}"
+            ) from e
         if not batch:
             break
 
@@ -443,10 +479,14 @@ def main() -> int:
     try:
         ensure_table(conn)
         total_rows = 0
-        mondays = list(reversed(last_n_mondays(max(1, int(args.weeks)))))
-        for week_date in mondays:
-            week = week_date.isoformat()
-            for tier in ("T1", "T2"):
+        as_of = dt.date.today()
+        tier_weeks = {tier: released_weeks_for_tier(tier, args.weeks, as_of=as_of) for tier in ("T1", "T2")}
+        for tier in ("T1", "T2"):
+            latest_week = tier_weeks[tier][-1].isoformat()
+            print(f"{tier}: latest expected FINRA-published week as of {as_of.isoformat()} is {latest_week}")
+        for tier in ("T1", "T2"):
+            for week_date in tier_weeks[tier]:
+                week = week_date.isoformat()
                 if not bool(args.overwrite_existing) and week_tier_exists(conn, week, tier):
                     print(f"ATS_{tier}_{week}: skip existing week+tier ({week}, {tier})")
                     continue

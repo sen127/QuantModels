@@ -134,6 +134,28 @@ def _fmt_int(v, default: int = 0) -> int:
     return int(default)
 
 
+def _signal_age_bdays(signal_date: object, asof_date: str) -> str:
+    try:
+        sd = pd.to_datetime(signal_date, errors="coerce")
+        ad = pd.to_datetime(asof_date, errors="coerce")
+        if pd.isna(sd) or pd.isna(ad):
+            return "n/a"
+        return str(max(0, int(np.busday_count(sd.date(), ad.date()))))
+    except Exception:
+        return "n/a"
+
+
+def _signal_date_from_row(row: pd.Series) -> str:
+    direct = str(row.get("signal_date", "")).strip()
+    if direct:
+        return direct
+    signal_key = str(row.get("signal_key", "")).strip()
+    parts = signal_key.split("|")
+    if len(parts) >= 2 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+        return parts[1]
+    return ""
+
+
 def _v6_version_label(raw_version: object, system_id: object) -> str:
     rv = str(raw_version or "").strip().lower()
     sid = str(system_id or "").strip().upper()
@@ -535,6 +557,15 @@ def _load_latest_step7_tables(out_dir: Path, asof_date: str) -> pd.DataFrame:
     return df
 
 
+def _has_step7_artifacts(out_dir: Path, asof_date: str) -> bool:
+    for tier in ("T1", "T2"):
+        if _latest_for_asof(out_dir, f"step7_trade_sheet*{{asof_date}}_{tier}.csv", asof_date) is not None:
+            return True
+        if _latest_for_asof(out_dir, f"step7_orders*{{asof_date}}_{tier}.csv", asof_date) is not None:
+            return True
+    return False
+
+
 def _render_text(
     asof_date: str,
     allowed: pd.DataFrame,
@@ -578,9 +609,12 @@ def _render_text(
             conv = _conversion_label(r)
             earn = _earnings_note(r.get("ticker", ""), earnings_map)
             earn_seg = f" | Earnings={earn}" if earn else ""
+            signal_date = _signal_date_from_row(r)
+            sig_age = _signal_age_bdays(signal_date, asof_date) if signal_date else "n/a"
             lines.append(
                 f"{i}. {r.get('ticker','')} {r.get('side','')} | {r.get('signal_class','')} ({r.get('book','')}) | "
                 f"SYS={r.get('v6_system_id','')} Ver={ver} Conv={conv} | "
+                f"Signal={signal_date or 'n/a'} Age={sig_age}bd | "
                 f"Health={health} n={int(n)} Src={source} | "
                 f"WR={_fmt_pct(wr, 1)} Avg={_fmt_pct_signed(avg, 1)} MaxW={_fmt_pct_signed(max_win, 1)} MaxL={_fmt_pct_signed(max_loss, 1)} Stop={_fmt_pct(stop, 1)} | "
                 f"Q={_fmt_num(r.get('quality_score'))} RR={_fmt_num(r.get('rr_final'))} | "
@@ -705,6 +739,8 @@ def _render_html(
             ver = _v6_version_label(r.get("v6_version", ""), r.get("v6_system_id", ""))
             conv = _conversion_label(r)
             earn = _earnings_note(r.get("ticker", ""), earnings_map)
+            signal_date = _signal_date_from_row(r)
+            sig_age = _signal_age_bdays(signal_date, asof_date) if signal_date else "n/a"
             out.append("<div style='background:#ffffff;border:1px solid #e6e6e6;border-radius:10px;padding:10px;margin:8px 0;'>")
             out.append("<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap;'>")
             out.append(f"<div style='font-weight:900;'><b>{html.escape(str(r.get('ticker','')))}</b></div>")
@@ -715,6 +751,7 @@ def _render_html(
                 "<div style='margin-top:4px;color:#334155;'>"
                 f"System: <b>{html.escape(str(r.get('v6_system_id','')))}</b> "
                 f"| Ver: <b>{html.escape(ver)}</b> | Conv: <b>{html.escape(conv)}</b> | "
+                f"Signal: <b>{html.escape(signal_date or 'n/a')}</b> | Age: <b>{html.escape(sig_age)}bd</b> | "
                 f"Health: {_health_badge_html(health)} | n: <b>{int(n)}</b> | Src: <b>{html.escape(source)}</b> | "
                 f"WR: <b>{_fmt_pct(wr, 1)}</b> | Avg: <b>{_fmt_pct_signed(avg, 1)}</b> | "
                 f"MaxW: <b>{_fmt_pct_signed(max_win, 1)}</b> | MaxL: <b>{_fmt_pct_signed(max_loss, 1)}</b> | "
@@ -857,11 +894,16 @@ def main() -> int:
         asof_date = dt.date.today().isoformat()
 
     regime = _load_regime_summary(out_dir, asof_date)
+    has_step7_artifacts = _has_step7_artifacts(out_dir, asof_date)
     df = _load_latest_step7_tables(out_dir, asof_date)
     if df.empty:
+        if not has_step7_artifacts:
+            if args.verbose:
+                print(f"[core-report] no Step7 trade/order rows found in {out_dir}")
+            return 0
         if args.verbose:
-            print(f"[core-report] no Step7 trade/order rows found in {out_dir}")
-        return 0
+            print(f"[core-report] Step7 artifacts found for {asof_date} but contain zero rows; sending zero-signal report.")
+        df = pd.DataFrame(columns=["ticker", "readiness_pass", "shares", "blocked_reason_code"])
 
     allowed = df[(df["readiness_pass"].fillna(0).astype(int) == 1) & (df["shares"].fillna(0).astype(int) > 0)].copy()
     blocked_all = df[~df.index.isin(allowed.index)].copy()

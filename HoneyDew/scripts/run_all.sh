@@ -129,7 +129,7 @@ STEP5B_PAUSE_SEC="${STEP5B_PAUSE_SEC:-0.0}"
 STEP_TIMINGS_LOG="${STEP_TIMINGS_LOG:-$ROOT_DIR/logs/step_timings.log}"
 RUN_ARCHIVE_STRICT="${RUN_ARCHIVE_STRICT:-0}"   # 1=archive conversion failure aborts run, 0=warn and continue core
 SHARED_OHLCV_DIR="${SHARED_OHLCV_DIR:-$ROOT_DIR/data/cache/ohlcv/shared}"
-SHARED_OHLCV_SOURCE_ORDER="${SHARED_OHLCV_SOURCE_ORDER:-cache,db}"
+SHARED_OHLCV_SOURCE_ORDER="${SHARED_OHLCV_SOURCE_ORDER:-cache,db,vendor}"
 SHARED_OHLCV_WINDOW_DAYS="${SHARED_OHLCV_WINDOW_DAYS:-425}"  # max(260+10, 260+10, max(365,200)+60)
 
 if [ "$STEP5_V6_PRIORITY_FREQUENCY" != "weekly" ] && [ "$STEP5_V6_PRIORITY_FREQUENCY" != "always" ]; then
@@ -682,6 +682,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
     run_and_log_step core_step04 "$PY" "$ROOT_DIR/scripts/step4_market_regime.py" \
       --out-dir "$CORE_OUT_DIR" \
       --source alphavantage \
+      --source-order "$SHARED_OHLCV_SOURCE_ORDER" \
       --cache-dir "$ROOT_DIR/data/raw/market_raw" \
       --cache-fresh-bdays 0 \
       --verbose
@@ -864,7 +865,7 @@ if [ "$RUN_CORE_BLOCK" = "1" ]; then
             --max-cache-age-days "$STEP5B_MAX_CACHE_AGE_DAYS" \
             --pause-sec "$STEP5B_PAUSE_SEC" \
             --workers "${QM_WORKERS_API}" \
-            --verbose
+            --verbose || echo "[run_all] WARN: Step5b enrichment failed; continuing to Step7/email."
         else
           echo "[run_all] WARN: Step5b skipped; missing Step5 universe log: $STEP5_UNIVERSE_LOG_PATH"
         fi
@@ -1187,7 +1188,7 @@ if [ "$RUN_SNIPER_BLOCK" = "1" ]; then
   if [ "$SHOULD_RUN_STEP4" = "1" ]; then
       echo "[run_all] Running Scheduled/Signal-Triggered Intraday Market Regime & News for: ${TICKERS:-None}"
       "$PY" "$ROOT_DIR/scripts/step4_market_regime.py" \
-        --out-dir "$SNIPER_OUT_DIR" --source "$NON_DAILY_SOURCE" --tickers "$TICKERS" \
+        --out-dir "$SNIPER_OUT_DIR" --source "$NON_DAILY_SOURCE" --source-order "$SHARED_OHLCV_SOURCE_ORDER" --tickers "$TICKERS" \
         --verbose
       # Also copy to core for the report generator to find the absolute latest easily
       cp -f "$SNIPER_OUT_DIR"/step4_market_regime_*.csv "$CORE_OUT_DIR/" 2>/dev/null || true
@@ -1217,6 +1218,7 @@ if [ "$RUN_STEP7_INTRADAY" = "1" ]; then
     "$PY" "$ROOT_DIR/scripts/step4_market_regime.py" \
       --out-dir "$CORE_OUT_DIR" \
       --source "$NON_DAILY_SOURCE" \
+      --source-order "$SHARED_OHLCV_SOURCE_ORDER" \
       --tickers "$TICKERS_CORE" \
       --verbose || echo "[run_all] WARN: intraday Step4 refresh failed; continuing with latest cached regime."
   fi

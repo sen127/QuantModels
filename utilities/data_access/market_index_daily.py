@@ -7,6 +7,7 @@ from typing import Optional, Sequence
 
 import pandas as pd
 
+from utilities.data_policy import normalize_source_order
 from utilities.data_access.ohlcv_daily import get_ohlcv_daily
 
 
@@ -54,6 +55,77 @@ def _to_step4_frame(df: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
+def _to_date(v: date | datetime | str | pd.Timestamp) -> date:
+    ts = pd.to_datetime(v, errors="coerce")
+    if pd.isna(ts):
+        raise ValueError(f"invalid date value: {v!r}")
+    return ts.date()
+
+
+def _latest_expected_business_day(end_date: date | datetime | str | pd.Timestamp) -> pd.Timestamp:
+    end_d = pd.Timestamp(_to_date(end_date))
+    return pd.bdate_range(end=end_d, periods=1)[0].normalize()
+
+
+def _raw_max_date(df: pd.DataFrame) -> pd.Timestamp | None:
+    if df is None or df.empty or "date" not in df.columns:
+        return None
+    d = pd.to_datetime(df["date"], errors="coerce").dropna()
+    if d.empty:
+        return None
+    return d.max().normalize()
+
+
+def _business_day_gap(last_dt: pd.Timestamp | None, ref_dt: pd.Timestamp) -> int:
+    if last_dt is None:
+        return 10**9
+    last_n = pd.to_datetime(last_dt, errors="coerce")
+    if pd.isna(last_n):
+        return 10**9
+    last_n = last_n.normalize()
+    ref_n = pd.to_datetime(ref_dt, errors="coerce").normalize()
+    if last_n >= ref_n:
+        return 0
+    return max(0, len(pd.bdate_range(start=last_n, end=ref_n)) - 1)
+
+
+def _merge_raw_frames(frames: Sequence[pd.DataFrame], ticker: str) -> pd.DataFrame:
+    parts = [f for f in frames if f is not None and not f.empty]
+    if not parts:
+        return pd.DataFrame(columns=["ticker", "date", "open", "high", "low", "close", "volume"])
+    d = pd.concat(parts, ignore_index=True)
+    d["date"] = pd.to_datetime(d["date"], errors="coerce").dt.normalize()
+    d = d.dropna(subset=["date"])
+    d["ticker"] = _normalize_symbol(ticker)
+    for col in ["open", "high", "low", "close", "volume"]:
+        d[col] = pd.to_numeric(d[col], errors="coerce")
+    d = d.dropna(subset=["open", "high", "low", "close", "volume"])
+    d = d.sort_values("date").drop_duplicates(subset=["date"], keep="last")
+    return d[["ticker", "date", "open", "high", "low", "close", "volume"]].reset_index(drop=True)
+
+
+def _vendor_refresh_frame(
+    ticker: str,
+    start_date: date | datetime | str | pd.Timestamp,
+    end_date: date | datetime | str | pd.Timestamp,
+    provider_preference: Optional[str],
+) -> pd.DataFrame:
+    fresh = get_ohlcv_daily(
+        [_normalize_symbol(ticker)],
+        start_date=start_date,
+        end_date=end_date,
+        provider_preference=provider_preference,
+        source_order_override=["vendor"],
+        allow_db_writes=False,
+    )
+    if fresh is None or fresh.empty:
+        return pd.DataFrame(columns=["ticker", "date", "open", "high", "low", "close", "volume"])
+    out = fresh.copy()
+    out["ticker"] = out["ticker"].astype(str).str.upper().str.strip()
+    out = out[out["ticker"] == _normalize_symbol(ticker)].copy()
+    return out.reset_index(drop=True)
+
+
 def get_market_index_series(
     symbols: Sequence[str],
     start_date: date | datetime | str | pd.Timestamp,
@@ -65,6 +137,13 @@ def get_market_index_series(
     req_symbols = [_normalize_symbol(s) for s in symbols if str(s).strip()]
     if not req_symbols:
         return {}
+    source_order = normalize_source_order(source_order_override)
+    vendor_enabled = "vendor" in source_order
+    expected_last = _latest_expected_business_day(end_date)
+    refresh_window_start = max(
+        _to_date(start_date),
+        (expected_last - pd.Timedelta(days=220)).date(),
+    )
 
     union_symbols: list[str] = []
     seen: set[str] = set()
@@ -80,22 +159,45 @@ def get_market_index_series(
         start_date=start_date,
         end_date=end_date,
         provider_preference=provider_preference,
-        source_order_override=source_order_override,
+        source_order_override=source_order,
+        allow_db_writes=False,
     )
     by_ticker: dict[str, pd.DataFrame] = {}
     if all_rows is not None and not all_rows.empty:
         for t, grp in all_rows.groupby("ticker", sort=False):
             by_ticker[str(t).upper()] = grp.reset_index(drop=True)
+    vendor_cache: dict[str, pd.DataFrame] = {}
 
     out: dict[str, pd.DataFrame] = {}
     for s in req_symbols:
-        picked: pd.DataFrame | None = None
+        picked = pd.DataFrame()
+        picked_gap = 10**9
         for cand in _symbol_candidates(s):
             cand_df = by_ticker.get(cand)
             if cand_df is None or cand_df.empty:
                 continue
-            picked = cand_df
-            break
-        out[s] = _to_step4_frame(picked if picked is not None else pd.DataFrame())
-    return out
+            cand_gap = _business_day_gap(_raw_max_date(cand_df), expected_last)
+            if picked.empty or cand_gap < picked_gap:
+                picked = cand_df
+                picked_gap = cand_gap
 
+        if vendor_enabled and picked_gap > 1:
+            for cand in _symbol_candidates(s):
+                if cand not in vendor_cache:
+                    try:
+                        vendor_cache[cand] = _vendor_refresh_frame(
+                            cand,
+                            start_date=refresh_window_start,
+                            end_date=end_date,
+                            provider_preference=provider_preference,
+                        )
+                    except Exception:
+                        vendor_cache[cand] = pd.DataFrame()
+                merged = _merge_raw_frames([by_ticker.get(cand, pd.DataFrame()), vendor_cache[cand]], cand)
+                merged_gap = _business_day_gap(_raw_max_date(merged), expected_last)
+                if picked.empty or merged_gap < picked_gap:
+                    picked = merged
+                    picked_gap = merged_gap
+
+        out[s] = _to_step4_frame(picked)
+    return out

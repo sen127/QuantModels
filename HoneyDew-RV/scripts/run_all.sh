@@ -584,6 +584,15 @@ if [ "$RV_ABORT_ON_EMPTY_STEP1" = "1" ] && [ "$STEP1_T1_ROWS" -eq 0 ] && [ "$STE
     echo "t2_rows=$STEP1_T2_ROWS"
   } > "$ALERT_FILE"
   cp "$ALERT_FILE" "$ALERT_DIR/rv_step1_empty_latest.txt" 2>/dev/null || true
+  if [ "$RUN_STEP7_CORE_EMAIL" = "1" ]; then
+    REPORT_ASOF="${RUN_ASOF_DATE:-$(date +%Y-%m-%d)}"
+    "$PY" "$ROOT_DIR/../utilities/generate_honeydew_legacy_core_orders_report.py" \
+      --out-dir "$ROOT_DIR/data/outputs" \
+      --asof-date "$REPORT_ASOF" \
+      --email-theme rv \
+      --report-label "$LEGACY_CORE_REPORT_LABEL" \
+      --verbose || echo "[legacy run_all] WARN: zero-row RV report email failed"
+  fi
   echo "[rv run_all] ERROR: Step1 produced zero candidates in both tiers (see $ALERT_FILE). Aborting."
   exit 12
 fi

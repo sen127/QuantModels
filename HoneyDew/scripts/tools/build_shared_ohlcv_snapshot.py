@@ -43,7 +43,7 @@ def main() -> int:
     ap.add_argument("--start-date", required=True, help="Inclusive start date (YYYY-MM-DD).")
     ap.add_argument("--end-date", required=True, help="Inclusive end date (YYYY-MM-DD).")
     ap.add_argument("--provider-preference", default="alphavantage")
-    ap.add_argument("--source-order", default="cache,db", help="Comma-separated source order override.")
+    ap.add_argument("--source-order", default="cache,db,vendor", help="Comma-separated source order override.")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 

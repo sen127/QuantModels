@@ -29,7 +29,7 @@ DEFAULT_STATUS_TABLE = 'av_ohlcv_ticker_status'
 DEFAULT_BATCH_SIZE = 100
 DEFAULT_FRESHNESS_DAYS = int(os.getenv('AV_FRESHNESS_DAYS', '3'))
 DEFAULT_TIMEOUT = int(os.getenv('AV_TIMEOUT_SECONDS', '30'))
-DEFAULT_RPM = 550
+DEFAULT_RPM = int(os.getenv('AV_RPM', os.getenv('RATE_LIMIT_ALPHAVANTAGE_RPM', '55')))
 
 AV_URL = 'https://www.alphavantage.co/query'
 
@@ -260,6 +260,14 @@ def _classify_av_error(payload: dict, status_code: int) -> Tuple[str, str]:
         if 'frequency' in note.lower() or 'call' in note.lower():
             return 'rate_limited', note
         return 'server_error', note
+    if 'Information' in payload:
+        info = str(payload.get('Information'))
+        info_l = info.lower()
+        if 'premium' in info_l:
+            return 'premium_endpoint', info
+        if 'rate limit' in info_l or 'spreading out' in info_l or '1 request per second' in info_l:
+            return 'rate_limited', info
+        return 'server_error', info
     if 'Time Series (Daily)' not in payload:
         return 'no_data', 'Missing Time Series (Daily)'
     ts = payload.get('Time Series (Daily)') or {}
@@ -269,21 +277,33 @@ def _classify_av_error(payload: dict, status_code: int) -> Tuple[str, str]:
 
 
 def _fetch_av_daily_json(symbol: str, apikey: str, outputsize: str, timeout_s: int, limiter: RateLimiter | None = None):
-    params = {
-        'function': 'TIME_SERIES_DAILY_ADJUSTED',
-        'symbol': symbol,
-        'outputsize': outputsize,
-        'apikey': apikey,
-        'datatype': 'json',
-    }
-    if limiter is not None:
-        limiter.wait()
-    r = requests.get(AV_URL, params=params, timeout=timeout_s)
-    try:
-        payload = r.json()
-    except Exception:
-        payload = None
-    return r.status_code, payload
+    def _request_once(cur_outputsize: str):
+        params = {
+            'function': 'TIME_SERIES_DAILY',
+            'symbol': symbol,
+            'outputsize': cur_outputsize,
+            'apikey': apikey,
+            'datatype': 'json',
+        }
+        if limiter is not None:
+            limiter.wait()
+        r = requests.get(AV_URL, params=params, timeout=timeout_s)
+        try:
+            payload = r.json()
+        except Exception:
+            payload = None
+        return r.status_code, payload
+
+    status_code, payload = _request_once(outputsize)
+    info = str((payload or {}).get('Information', '')) if isinstance(payload, dict) else ''
+    info_l = info.lower()
+    if (
+        str(outputsize).lower() == 'full'
+        and 'outputsize=full' in info_l
+        and 'premium' in info_l
+    ):
+        return _request_once('compact')
+    return status_code, payload
 
 
 def _parse_rows_from_payload(ticker: str, payload: dict):
@@ -313,13 +333,15 @@ def _parse_rows_from_payload(ticker: str, payload: dict):
             high_ = _num(vals.get('2. high'))
             low_ = _num(vals.get('3. low'))
             close_ = _num(vals.get('4. close'))
-            adj_close_ = _num(vals.get('5. adjusted close'))
+            has_adjusted = '5. adjusted close' in vals
+            adj_close_ = _num(vals.get('5. adjusted close')) if has_adjusted else close_
 
-            vol_raw = pd.to_numeric(vals.get('6. volume'), errors='coerce')
+            volume_key = '6. volume' if has_adjusted else '5. volume'
+            vol_raw = pd.to_numeric(vals.get(volume_key), errors='coerce')
             volume = None if pd.isna(vol_raw) else int(vol_raw)
 
-            dividend_amount = _num(vals.get('7. dividend amount'))
-            split_coefficient = _num(vals.get('8. split coefficient'))
+            dividend_amount = _num(vals.get('7. dividend amount')) if has_adjusted else 0.0
+            split_coefficient = _num(vals.get('8. split coefficient')) if has_adjusted else 1.0
 
             if open_ is None or close_ is None:
                 continue
@@ -378,7 +400,7 @@ def _process_ticker(conn, ticker: str, apikey: str, timeout_s: int, freshness_da
     current_status = _status_of(conn, status_table, ticker)
     if mode == 'backfill' and current_status == 'ok' and _max_date(conn, ticker):
         return ticker, 'skipped', 0, 'already_loaded'
-    if mode == 'daily' and current_status in {'no_data', 'invalid_symbol'}:
+    if mode == 'daily' and current_status in {'invalid_symbol'}:
         return ticker, 'skipped', 0, f'skipped ({current_status})'
 
     target_end = _last_completed_market_day(target_end_date)
@@ -511,6 +533,7 @@ def main() -> int:
             'skipped': 0,
             'no_data': 0,
             'invalid_symbol': 0,
+            'premium_endpoint': 0,
             'rate_limited': 0,
             'timeout': 0,
             'network_error': 0,

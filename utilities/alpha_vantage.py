@@ -22,6 +22,7 @@ ALPHA_VANTAGE_URL = "https://www.alphavantage.co/query"
 # Lazy init ensures RPM env vars loaded at runtime are honored.
 _AV_LIMITER = None
 _AV_LIMITER_INIT = False
+_DEFAULT_AV_RPM = 55
 
 
 def _get_av_limiter():
@@ -30,7 +31,7 @@ def _get_av_limiter():
         _AV_LIMITER_INIT = True
         if limiter_from_env is not None:
             try:
-                _AV_LIMITER = limiter_from_env("alphavantage")
+                _AV_LIMITER = limiter_from_env("alphavantage", rpm=_DEFAULT_AV_RPM)
             except Exception:
                 _AV_LIMITER = None
     return _AV_LIMITER

@@ -31,6 +31,7 @@ Notes
 from __future__ import annotations
 
 import argparse
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -39,10 +40,18 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+ROOT_DIR = Path(__file__).resolve().parents[2]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
 try:
     from utilities.data_access.ohlcv_daily import get_ohlcv_daily
 except Exception:
     get_ohlcv_daily = None
+try:
+    from utilities.data_access.market_index_daily import get_market_index_series
+except Exception:
+    get_market_index_series = None
 
 
 @dataclass
@@ -299,6 +308,29 @@ def load_market_proxy(
     If cache_dir is provided, reuse cached data when it is fresh within cache_fresh_bdays business days
     relative to ref_dt. Otherwise download and overwrite cache.
     """
+    if get_market_index_series is not None:
+        try:
+            end_d = _to_naive_utc(ref_dt).date()
+            start_d = (pd.Timestamp(end_d) - pd.Timedelta(days=max(int(lookback_days), 365))).date()
+            pref = "yahoo" if str(source).lower() == "yahoo" else "alphavantage"
+            src_order = source_order if source_order else ["cache", "db", "vendor"]
+            series_map = get_market_index_series(
+                [str(symbol).strip().upper()],
+                start_date=start_d,
+                end_date=end_d,
+                provider_preference=pref,
+                source_order_override=src_order,
+            )
+            picked = series_map.get(str(symbol).strip().upper(), pd.DataFrame())
+            picked = _normalize_yf_index(picked)
+            if picked is not None and not picked.empty:
+                if "Adj Close" not in picked.columns and "Close" in picked.columns:
+                    picked["Adj Close"] = picked["Close"]
+                keep = [c for c in ["Open", "High", "Low", "Close", "Adj Close", "Volume"] if c in picked.columns]
+                return picked[keep].tail(int(lookback_days) + 50)
+        except Exception:
+            pass
+
     # Preferred path: shared cache -> Postgres -> vendor.
     if get_ohlcv_daily is not None:
         try:

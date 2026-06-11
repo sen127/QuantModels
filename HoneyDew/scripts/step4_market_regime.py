@@ -114,6 +114,7 @@ class Params:
     out_dir: Path
     lookback_days: int
     source: str
+    source_order: list[str]
     config_yaml: str
     pause_sec: float
     verbose: bool
@@ -185,6 +186,12 @@ def parse_args() -> Params:
         default="",
         help="Optional path to config.yaml (defaults to HoneyDew/config/config.yaml) used to load Tiingo API key.",
     )
+    ap.add_argument(
+        "--source-order",
+        type=str,
+        default="cache,db,vendor",
+        help="Comma-separated source order for shared accessor: cache,db,vendor",
+    )
     ap.add_argument("--pause-sec", type=float, default=0.0)
     ap.add_argument("--verbose", action="store_true")
 
@@ -210,11 +217,16 @@ def parse_args() -> Params:
     ap.add_argument("--score-caution", type=float, default=35.0, help="Score threshold for reduced sizing.")
 
     args = ap.parse_args()
+    src_order_raw = [x.strip().lower() for x in str(args.source_order).split(",") if x.strip()]
+    src_order = [x for x in src_order_raw if x in {"cache", "db", "vendor"}]
+    if not src_order:
+        src_order = ["cache", "db", "vendor"]
 
     return Params(
         out_dir=Path(args.out_dir),
         lookback_days=int(args.lookback_days),
         source=str(args.source),
+        source_order=src_order,
         config_yaml=str(args.config_yaml),
         pause_sec=float(args.pause_sec),
         verbose=bool(args.verbose),
@@ -904,7 +916,7 @@ def main() -> int:
         start_date=start_date,
         end_date=end_date,
         provider_preference=p.source,
-        source_order_override=["cache", "db", "vendor"],
+        source_order_override=p.source_order,
     )
     spy = series_map.get(str(p.spy_symbol).upper(), pd.DataFrame())
     vix_df = series_map.get(str(p.vix_symbol).upper(), pd.DataFrame())

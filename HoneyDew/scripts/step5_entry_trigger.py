@@ -18,6 +18,7 @@ import requests
 
 import numpy as np
 import pandas as pd
+from hd_pipeline import atomic_write_csv, atomic_write_parquet
 from step5_signal_config import (
     BOOK_BY_CLASS,
     CATALYST_WATCH,
@@ -3619,7 +3620,7 @@ def append_signals_log(df: pd.DataFrame, log_path: Path) -> Path:
         if "signal_key" in combo.columns:
             combo = combo.drop_duplicates(subset=["signal_key"], keep="last")
 
-        combo.to_parquet(log_path, index=False)
+        atomic_write_parquet(combo, log_path, index=False)
         return log_path
     except Exception:
         pass
@@ -3677,7 +3678,7 @@ def append_signals_log(df: pd.DataFrame, log_path: Path) -> Path:
     # Write back with run_ts as ISO
     if "run_ts" in combo.columns:
         combo["run_ts"] = combo["run_ts"].dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    combo.to_csv(csv_path, index=False)
+    atomic_write_csv(combo, csv_path, index=False)
     return csv_path
 
 
