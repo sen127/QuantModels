@@ -3,6 +3,18 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta
 import os
 
+
+_FAILURE_REGISTRY_COLUMNS = [
+    "ticker",
+    "error_type",
+    "message",
+    "first_failure_at",
+    "last_failure_at",
+    "failure_count",
+    "next_retry_at",
+    "is_permanent",
+]
+
 class FailureRegistry:
     """
     Centralized registry to track and manage ticker failures across different domains.
@@ -17,11 +29,22 @@ class FailureRegistry:
 
     def _load(self):
         if self.registry_path.exists():
-            return pd.read_parquet(self.registry_path)
-        return pd.DataFrame(columns=[
-            "ticker", "error_type", "message", "first_failure_at", 
-            "last_failure_at", "failure_count", "next_retry_at", "is_permanent"
-        ])
+            try:
+                df = pd.read_parquet(self.registry_path)
+                if df is None or df.empty:
+                    return pd.DataFrame(columns=_FAILURE_REGISTRY_COLUMNS)
+                for col in _FAILURE_REGISTRY_COLUMNS:
+                    if col not in df.columns:
+                        df[col] = pd.NA
+                return df[_FAILURE_REGISTRY_COLUMNS].copy()
+            except Exception:
+                ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                quarantine = self.registry_path.with_suffix(f".corrupt_{ts}.parquet")
+                try:
+                    self.registry_path.rename(quarantine)
+                except Exception:
+                    pass
+        return pd.DataFrame(columns=_FAILURE_REGISTRY_COLUMNS)
 
     def save(self):
         self.df.to_parquet(self.registry_path)

@@ -126,44 +126,83 @@ def _query_overview_db(tickers: list[str], asof: Optional[dt.date]) -> pd.DataFr
     if asof is not None:
         where_asof = "AND asof_date <= %s"
         params.append(asof)
-    q = f"""
-        WITH ranked AS (
-            SELECT
-                UPPER(ticker) AS ticker,
-                asof_date,
-                pulled_at,
-                "MarketCapitalization"::double precision AS market_cap,
-                "SharesFloat"::double precision AS float_shares,
-                "Beta"::double precision AS beta,
-                "PercentInstitutions"::double precision AS inst_own_pct,
-                NULLIF(TRIM("CIK"), '') AS cik,
-                ROW_NUMBER() OVER (
-                    PARTITION BY UPPER(ticker)
-                    ORDER BY asof_date DESC NULLS LAST, pulled_at DESC NULLS LAST
-                ) AS rn
-            FROM av_company_overview_daily
-            WHERE UPPER(ticker) = ANY(%s)
-              {where_asof}
-        )
+
+    parts: list[pd.DataFrame] = []
+
+    q_qt = f"""
         SELECT
-            ticker,
+            UPPER(ticker) AS ticker,
             asof_date,
             pulled_at,
-            market_cap,
-            float_shares,
-            beta,
-            inst_own_pct,
-            cik
-        FROM ranked
-        WHERE rn = 1
+            market_cap::double precision AS market_cap,
+            shares_outstanding::double precision AS float_shares,
+            NULL::double precision AS beta,
+            NULL::double precision AS inst_own_pct,
+            NULL::text AS cik
+        FROM qt_symbol_master
+        WHERE UPPER(ticker) = ANY(%s)
+          {where_asof}
     """
     try:
-        out = query_postgres_df_readonly(q, params=params)
+        qt = query_postgres_df_readonly(q_qt, params=params)
     except Exception:
+        qt = _empty_overview_df()
+    if qt is not None and not qt.empty:
+        parts.append(qt.copy())
+
+    missing = tickers
+    if parts:
+        hit = set(parts[0]["ticker"].astype(str).str.upper().str.strip().tolist())
+        missing = [t for t in tickers if t not in hit]
+
+    if missing:
+        av_params: list[object] = [missing]
+        av_where_asof = ""
+        if asof is not None:
+            av_where_asof = "AND asof_date <= %s"
+            av_params.append(asof)
+        q_av = f"""
+            WITH ranked AS (
+                SELECT
+                    UPPER(ticker) AS ticker,
+                    asof_date,
+                    pulled_at,
+                    "MarketCapitalization"::double precision AS market_cap,
+                    COALESCE("SharesFloat"::double precision, "SharesOutstanding"::double precision) AS float_shares,
+                    "Beta"::double precision AS beta,
+                    "PercentInstitutions"::double precision AS inst_own_pct,
+                    NULLIF(TRIM("CIK"), '') AS cik,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY UPPER(ticker)
+                        ORDER BY asof_date DESC NULLS LAST, pulled_at DESC NULLS LAST
+                    ) AS rn
+                FROM av_company_overview_daily
+                WHERE UPPER(ticker) = ANY(%s)
+                  {av_where_asof}
+            )
+            SELECT
+                ticker,
+                asof_date,
+                pulled_at,
+                market_cap,
+                float_shares,
+                beta,
+                inst_own_pct,
+                cik
+            FROM ranked
+            WHERE rn = 1
+        """
+        try:
+            av = query_postgres_df_readonly(q_av, params=av_params)
+        except Exception:
+            av = _empty_overview_df()
+        if av is not None and not av.empty:
+            parts.append(av.copy())
+
+    if not parts:
         return _empty_overview_df()
-    if out is None or out.empty:
-        return _empty_overview_df()
-    d = out.copy()
+
+    d = pd.concat(parts, ignore_index=True)
     for col in _OVERVIEW_COLUMNS:
         if col not in d.columns:
             d[col] = None
@@ -172,6 +211,8 @@ def _query_overview_db(tickers: list[str], asof: Optional[dt.date]) -> pd.DataFr
     d["pulled_at"] = pd.to_datetime(d["pulled_at"], errors="coerce")
     for col in ["market_cap", "float_shares", "beta", "inst_own_pct"]:
         d[col] = pd.to_numeric(d[col], errors="coerce")
+    d = d.sort_values(["ticker", "asof_date", "pulled_at"], ascending=[True, False, False], na_position="last")
+    d = d.drop_duplicates(subset=["ticker"], keep="first")
     return d[_OVERVIEW_COLUMNS].copy()
 
 

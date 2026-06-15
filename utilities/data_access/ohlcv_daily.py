@@ -424,7 +424,7 @@ def _provider_attempt_order(provider_preference: Optional[str]) -> list[str]:
         p = "alphavantage"
     if p == "yahoo":
         return ["yahoo", "alphavantage"]
-    return ["alphavantage"]
+    return ["alphavantage", "yahoo"]
 
 
 def _fetch_vendor_alphavantage(ticker: str, start_date: date, end_date: date) -> pd.DataFrame:

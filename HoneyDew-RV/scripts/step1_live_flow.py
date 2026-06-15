@@ -172,6 +172,79 @@ def _load_universe(p: Params) -> list[str]:
     return out[: p.max_universe]
 
 
+def _load_market_cap_snapshot(universe: list[str], asof_date: pd.Timestamp) -> pd.DataFrame:
+    cols = ["ticker", "market_cap_raw", "shares_out_raw"]
+    if query_postgres_df is None or not universe:
+        return pd.DataFrame(columns=cols)
+
+    parts: list[pd.DataFrame] = []
+
+    q_qt = """
+        SELECT
+            ticker,
+            market_cap AS market_cap_raw,
+            shares_outstanding AS shares_out_raw
+        FROM public.qt_symbol_master
+        WHERE ticker = ANY(%s)
+          AND asof_date <= %s
+    """
+    try:
+        qt = query_postgres_df(q_qt, params=[universe, asof_date.date()])
+    except Exception:
+        qt = pd.DataFrame(columns=cols)
+    if qt is not None and not qt.empty:
+        qt = qt.copy()
+        qt["ticker"] = qt["ticker"].astype(str).str.upper().str.strip()
+        qt = qt.drop_duplicates(subset=["ticker"], keep="last")
+        parts.append(qt[cols])
+
+    missing = universe
+    if parts:
+        hit = set(parts[0]["ticker"].astype(str).tolist())
+        missing = [t for t in universe if t not in hit]
+
+    if missing:
+        q_av = """
+            WITH latest AS (
+                SELECT
+                    ticker,
+                    asof_date,
+                    pulled_at,
+                    "MarketCapitalization" AS market_cap_raw,
+                    "SharesOutstanding" AS shares_out_raw,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY ticker
+                        ORDER BY asof_date DESC NULLS LAST, pulled_at DESC NULLS LAST
+                    ) AS rn
+                FROM public.av_company_overview_daily
+                WHERE ticker = ANY(%s)
+                  AND asof_date <= %s
+            )
+            SELECT
+                ticker,
+                market_cap_raw,
+                shares_out_raw
+            FROM latest
+            WHERE rn = 1
+        """
+        try:
+            av = query_postgres_df(q_av, params=[missing, asof_date.date()])
+        except Exception:
+            av = pd.DataFrame(columns=cols)
+        if av is not None and not av.empty:
+            av = av.copy()
+            av["ticker"] = av["ticker"].astype(str).str.upper().str.strip()
+            av = av.drop_duplicates(subset=["ticker"], keep="last")
+            parts.append(av[cols])
+
+    if not parts:
+        return pd.DataFrame(columns=cols)
+    out = pd.concat(parts, ignore_index=True)
+    out["ticker"] = out["ticker"].astype(str).str.upper().str.strip()
+    out = out.drop_duplicates(subset=["ticker"], keep="first")
+    return out[cols].reset_index(drop=True)
+
+
 def _prefilter_universe_by_price_mcap(universe: list[str], p: Params) -> tuple[list[str], dict[str, int]]:
     stats = {
         "input": int(len(universe)),
@@ -187,12 +260,15 @@ def _prefilter_universe_by_price_mcap(universe: list[str], p: Params) -> tuple[l
     if float(p.min_price) <= 0 and float(p.min_market_cap) <= 0:
         return universe, stats
 
+    snap = _load_market_cap_snapshot(universe, p.asof_date)
+    snap_map = snap.copy()
+    if not snap_map.empty:
+        snap_map["ticker"] = snap_map["ticker"].astype(str).str.upper().str.strip()
+
     q = """
         SELECT
             u.ticker,
-            px.close AS close,
-            ov.market_cap_raw,
-            ov.shares_out_raw
+            px.close AS close
         FROM unnest(%s::text[]) AS u(ticker)
         LEFT JOIN LATERAL (
             SELECT d.close
@@ -202,20 +278,10 @@ def _prefilter_universe_by_price_mcap(universe: list[str], p: Params) -> tuple[l
             ORDER BY d.session_date DESC
             LIMIT 1
         ) px ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT
-                o."MarketCapitalization" AS market_cap_raw,
-                o."SharesOutstanding" AS shares_out_raw
-            FROM public.av_company_overview_daily o
-            WHERE o.ticker = u.ticker
-              AND o.asof_date <= %s
-            ORDER BY o.asof_date DESC NULLS LAST, o.pulled_at DESC NULLS LAST
-            LIMIT 1
-        ) ov ON TRUE
     """
 
     try:
-        raw = query_postgres_df(q, params=[universe, p.asof_date.date(), p.asof_date.date()])
+        raw = query_postgres_df(q, params=[universe, p.asof_date.date()])
     except Exception:
         return universe, stats
     if raw is None or raw.empty:
@@ -223,6 +289,11 @@ def _prefilter_universe_by_price_mcap(universe: list[str], p: Params) -> tuple[l
 
     d = raw.copy()
     d["ticker"] = d["ticker"].astype(str).str.upper().str.strip()
+    if not snap_map.empty:
+        d = d.merge(snap_map, on="ticker", how="left")
+    else:
+        d["market_cap_raw"] = np.nan
+        d["shares_out_raw"] = np.nan
     d["close"] = pd.to_numeric(d.get("close"), errors="coerce")
     d["market_cap"] = pd.to_numeric(d.get("market_cap_raw"), errors="coerce")
     d["shares_outstanding"] = pd.to_numeric(d.get("shares_out_raw"), errors="coerce")
@@ -757,33 +828,7 @@ def _compute_market_cap(
     if query_postgres_df is None or not tickers:
         return out
 
-    q = """
-        WITH latest AS (
-            SELECT
-                ticker,
-                asof_date,
-                pulled_at,
-                "MarketCapitalization" AS market_cap_raw,
-                "SharesOutstanding" AS shares_out_raw,
-                ROW_NUMBER() OVER (
-                    PARTITION BY ticker
-                    ORDER BY asof_date DESC NULLS LAST, pulled_at DESC NULLS LAST
-                ) AS rn
-            FROM public.av_company_overview_daily
-            WHERE ticker = ANY(%s)
-              AND asof_date <= %s
-        )
-        SELECT
-            ticker,
-            market_cap_raw,
-            shares_out_raw
-        FROM latest
-        WHERE rn = 1
-    """
-    try:
-        raw = query_postgres_df(q, params=[tickers, asof_date.date()])
-    except Exception:
-        return out
+    raw = _load_market_cap_snapshot(tickers, asof_date)
     if raw is None or raw.empty:
         return out
 

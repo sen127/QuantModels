@@ -34,6 +34,10 @@ try:
 except Exception:
     postgres_available = None
     query_postgres_df_readonly = None
+try:
+    from utilities.earnings_calendar import get_earnings_calendar_rows
+except Exception:
+    get_earnings_calendar_rows = None
 
 
 @dataclass
@@ -282,12 +286,20 @@ def _attach_next_earnings_date_from_db(df: pd.DataFrame, *, asof_date: str, verb
 
     min_signal_date = pd.Timestamp(left["signal_date"].min()).date()
     table_name = os.getenv("HD_EARNINGS_TABLE", "av_earnings_calendar_daily")
-    cal = _query_earnings_calendar_rows(
-        tickers=left["ticker"].dropna().astype(str).tolist(),
-        asof_date=asof_date,
-        min_signal_date=min_signal_date,
-        table_name=table_name,
-    )
+    if get_earnings_calendar_rows is not None:
+        cal = get_earnings_calendar_rows(
+            left["ticker"].dropna().astype(str).tolist(),
+            asof_date=asof_date,
+            min_signal_date=min_signal_date,
+            table_name=table_name,
+        )
+    else:
+        cal = _query_earnings_calendar_rows(
+            tickers=left["ticker"].dropna().astype(str).tolist(),
+            asof_date=asof_date,
+            min_signal_date=min_signal_date,
+            table_name=table_name,
+        )
     if cal.empty:
         if verbose:
             print(f"Step5 earnings lookup: no rows from public.{_safe_sql_ident(table_name, 'av_earnings_calendar_daily')} for asof={asof_date}")
@@ -418,6 +430,23 @@ def _attach_quick_ratio_from_av(
         except Exception:
             # Keep Step5 deterministic even if vendor call fails/throttles.
             continue
+
+    allow_yahoo_fallback = str(os.getenv("HD_QUICK_RATIO_ALLOW_YAHOO_FALLBACK", "1")).strip().lower() in {"1", "true", "yes", "y", "on"}
+    if allow_yahoo_fallback and yf is not None:
+        remain = [t for t in tickers if t not in qr_map]
+        for t in remain:
+            try:
+                info = yf.Ticker(t).info or {}
+            except Exception:
+                continue
+            qr = _safe_num(info.get("quickRatio"))
+            if qr is None:
+                qr = _safe_num(info.get("currentRatio"))
+            if qr is not None and np.isfinite(float(qr)):
+                qr_map[t] = float(qr)
+            fd = pd.to_datetime(info.get("mostRecentQuarter"), errors="coerce")
+            if not pd.isna(fd):
+                fd_map.setdefault(t, fd.strftime("%Y-%m-%d"))
 
     if not qr_map and not fd_map:
         if verbose:

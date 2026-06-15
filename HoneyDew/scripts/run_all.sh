@@ -58,7 +58,7 @@ RUN_STEP7="${RUN_STEP7:-1}"
 RUN_STEP7_INTRADAY="${RUN_STEP7_INTRADAY:-0}"
 RUN_STEP7_CORE_EMAIL="${RUN_STEP7_CORE_EMAIL:-1}"
 RUN_STEP4_INTRADAY="${RUN_STEP4_INTRADAY:-0}"
-RUN_STEP5B="${RUN_STEP5B:-1}"
+RUN_STEP5B="${RUN_STEP5B:-0}"
 RUN_STEP5_V6_GATE="${RUN_STEP5_V6_GATE:-1}"
 RUN_STEP5_V6_AUX_OUTPUTS="${RUN_STEP5_V6_AUX_OUTPUTS:-0}"   # deprecated in core run; v6 aux sidecars are disabled
 RUN_STEP5_SIGNALS_SIDECAR="${RUN_STEP5_SIGNALS_SIDECAR:-1}" # 0=skip step5_signals_* sidecars in prod core
@@ -94,7 +94,7 @@ if [ "$RUN_STEP5_V6_AUX_OUTPUTS" = "1" ]; then
   echo "[run_all] INFO: RUN_STEP5_V6_AUX_OUTPUTS=1 is deprecated in core run and ignored (aux outputs disabled)."
 fi
 RUN_STEP5_V6_AUX_OUTPUTS=0
-RUN_EARNINGS_CALENDAR_SYNC="${RUN_EARNINGS_CALENDAR_SYNC:-1}" # 1=pull AV earnings calendar once before Step5
+RUN_EARNINGS_CALENDAR_SYNC="${RUN_EARNINGS_CALENDAR_SYNC:-0}" # 1=pull AV earnings calendar once before Step5; default OFF (on-demand lookup)
 EARNINGS_CALENDAR_HORIZON="${EARNINGS_CALENDAR_HORIZON:-12month}"
 EARNINGS_STALE_DAYS="${EARNINGS_STALE_DAYS:-14}"
 ATS_POSTGRES_SYNC_SCRIPT="$MARKET_DATA_DIR/scripts/postgres/ats_weekly.py"

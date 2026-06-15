@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1215,14 +1216,15 @@ def _is_n2_earnings_veto(row: pd.Series, matched: Sequence[str]) -> bool:
 def _apply_bl_earnings_prune(row: pd.Series, matched: Sequence[str]) -> Tuple[List[str], bool]:
     dte = _safe_num(row.get("v6_days_to_earnings", np.nan))
     dte_finite = bool(np.isfinite(dte))
+    earnings_optional = str(os.getenv("HD_V6_OPTIONAL_EARNINGS", "1")).strip().lower() in {"1", "true", "yes", "y", "on"}
 
     keep: List[str] = []
     dropped_any = False
     for sid in matched:
         ok = True
         if sid in {"BL1", "BL3"}:
-            # Final spec: require finite earnings horizon (exclude EARN_NA).
-            ok = dte_finite
+            # Earnings are optional in nightly core; do not prune purely because vendor data is absent.
+            ok = True if (earnings_optional and not dte_finite) else dte_finite
         elif sid == "BL2":
             # Final spec: allow [0,5] or NA; block other finite values.
             ok = (not dte_finite) or (0 <= dte <= 5)

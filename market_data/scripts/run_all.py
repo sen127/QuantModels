@@ -207,49 +207,42 @@ def main():
         run_task("LeapFrog Pipeline", "LeapFrog/scripts/backtest/06_run_all.py", ["--mode", "LIVE"])
 
     # ==========================================
-    # 2. DAILY TASKS (run at 21:00 so data is ready before nightly model runs)
+    # 2. NIGHTLY DATA TASKS
     # ==========================================
-    if args.force == 'daily' or (is_sun_to_fri and hour == 21 and minute == 0):
-        print("\n--- Executing Daily Data Bucket ---")
-        if is_weekday:
-            run_task(
-                "AV Company Overview Daily",
-                "market_data/scripts/postgres/av_company_overview_daily.py",
-                [
-                    "--from-db-ohlcv-ok",
-                    "--status-table", "av_company_overview_ticker_status",
-                    "--overview-status-table", "av_company_overview_ticker_status",
-                    "--workers", "4",
-                    "--rpm", "550",
-                    "--batch-size", "100",
-                ],
-            )
-            run_task(
-                "AV Earnings Calendar Daily",
-                "market_data/scripts/postgres/av_earnings_calendar_daily.py",
-                [
-                    "--horizon", "12month",
-                ],
-            )
+    # Nightly market-data feed is intentionally minimal now:
+    # - Questrade daily OHLCV
+    # - Questrade symbol master snapshot (market cap / shares outstanding / symbol ids)
+    # - ATS weekly sync
+    #
+    # Earnings and quick-ratio lookups are pulled on-demand by model steps.
 
-    # Task: AV OHLCV daily incremental refresh (weekdays 20:00)
-    if is_sun_to_fri and hour == 20 and minute == 0:
+    # Task: Questrade symbol master snapshot (20:45)
+    if args.force == 'daily' or (is_sun_to_fri and hour == 20 and minute == 45):
         run_task(
-            "AV OHLCV Daily",
-            "market_data/scripts/postgres/av_ohlcv_daily.py",
+            "Questrade Symbol Master",
+            "market_data/scripts/questrade/qt_symbol_master.py",
             [
-                "--mode", "daily",
-                "--from-status-ok",
+                "--tickers-file", str(ROOT / "market_data" / "processed" / "tickers" / "ticker_universe.txt"),
+                "--batch-size", os.getenv("QT_SYMBOL_BATCH_SIZE", "100"),
+                "--prune-missing",
+            ],
+        )
+
+    # Task: Questrade OHLCV daily incremental refresh (20:00)
+    if args.force == 'daily' or (is_sun_to_fri and hour == 20 and minute == 0):
+        run_task(
+            "Questrade OHLCV Daily",
+            "market_data/scripts/questrade/qt_ohlcv_daily.py",
+            [
+                "--tickers-file", str(ROOT / "market_data" / "processed" / "tickers" / "ticker_universe.txt"),
                 "--status-table", "av_ohlcv_ticker_status",
                 "--repair-bdays", "2",
-                "--workers", "4",
-                "--rpm", "550",
-                "--batch-size", "100",
+                "--workers", str(args.workers),
             ],
         )
 
     # Task: ATS weekly missing-only sync to Postgres (weekdays 21:00)
-    if is_sun_to_fri and hour == 21 and minute == 0:
+    if args.force == 'daily' or (is_sun_to_fri and hour == 21 and minute == 0):
         run_task(
             "ATS Weekly Sync",
             "market_data/scripts/postgres/ats_weekly.py",
