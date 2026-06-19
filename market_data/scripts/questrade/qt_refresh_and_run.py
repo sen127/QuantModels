@@ -11,8 +11,9 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from utilities.env_loader import load_env, set_env
+from utilities.env_loader import load_env
 from utilities.questrade_auth import refresh_questrade_session
+from utilities.questrade_state import load_questrade_state, persist_questrade_state
 
 
 def parse_args() -> argparse.Namespace:
@@ -35,14 +36,18 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     load_env()
+    load_questrade_state()
     session = refresh_questrade_session(persist_rotated_token=True)
     expires_at = session.expires_at_utc.replace(microsecond=0).isoformat()
 
-    # Persist session metadata for convenience; downstream scripts can use either
-    # the rotated refresh token or the live access token/api server.
-    set_env("QT_API_SERVER", session.api_server.rstrip("/"))
-    set_env("QT_ACCESS_TOKEN", session.access_token)
-    set_env("QT_ACCESS_TOKEN_EXPIRES_AT_UTC", expires_at)
+    persist_questrade_state(
+        {
+            "QT_REFRESH_TOKEN": session.refresh_token,
+            "QT_API_SERVER": session.api_server.rstrip("/"),
+            "QT_ACCESS_TOKEN": session.access_token,
+            "QT_ACCESS_TOKEN_EXPIRES_AT_UTC": expires_at,
+        }
+    )
 
     if args.print_session:
         print(f"api_server={session.api_server.rstrip('/')}")

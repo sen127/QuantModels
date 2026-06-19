@@ -1130,12 +1130,14 @@ class QuestradeSession:
 
 
 def load_refresh_token() -> str:
+    from utilities.questrade_state import load_questrade_state
+    load_questrade_state()
     return require_env("QT_REFRESH_TOKEN")
 
 
 def save_refresh_token(token: str) -> None:
-    # Persist rotated token to repo-root .env for all models.
-    set_env("QT_REFRESH_TOKEN", token.strip())
+    from utilities.questrade_state import persist_questrade_state
+    persist_questrade_state({"QT_REFRESH_TOKEN": token.strip()})
 
 
 def redeem_refresh_token(refresh_token: str) -> QuestradeSession:

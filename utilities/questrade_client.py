@@ -7,8 +7,9 @@ from typing import Any, Iterable, Optional
 
 import requests
 
-from utilities.env_loader import load_env, set_env
+from utilities.env_loader import load_env
 from utilities.questrade_auth import QuestradeSession, refresh_questrade_session
+from utilities.questrade_state import load_questrade_state, persist_questrade_state
 
 try:
     from utilities.rate_limiter import limiter_from_env
@@ -52,10 +53,14 @@ def _parse_expiry(raw: str) -> Optional[datetime]:
 
 def _persist_session(session: QuestradeSession) -> None:
     expires_at = session.expires_at_utc.replace(microsecond=0).isoformat()
-    set_env("QT_REFRESH_TOKEN", session.refresh_token)
-    set_env("QT_API_SERVER", session.api_server.rstrip("/"))
-    set_env("QT_ACCESS_TOKEN", session.access_token)
-    set_env("QT_ACCESS_TOKEN_EXPIRES_AT_UTC", expires_at)
+    persist_questrade_state(
+        {
+            "QT_REFRESH_TOKEN": session.refresh_token,
+            "QT_API_SERVER": session.api_server.rstrip("/"),
+            "QT_ACCESS_TOKEN": session.access_token,
+            "QT_ACCESS_TOKEN_EXPIRES_AT_UTC": expires_at,
+        }
+    )
 
 
 def _env_session_valid(min_ttl_seconds: int = 120) -> bool:
@@ -71,6 +76,7 @@ def _env_session_valid(min_ttl_seconds: int = 120) -> bool:
 
 def ensure_questrade_session(force_refresh: bool = False) -> dict[str, str]:
     load_env()
+    load_questrade_state()
     if force_refresh or not _env_session_valid():
         session = refresh_questrade_session(persist_rotated_token=True)
         _persist_session(session)

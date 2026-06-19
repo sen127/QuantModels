@@ -6,7 +6,8 @@ from typing import Optional
 
 import requests
 
-from utilities.env_loader import load_env, require_env, set_env
+from utilities.env_loader import load_env, require_env
+from utilities.questrade_state import load_questrade_state, persist_questrade_state
 
 try:
     from utilities.rate_limiter import limiter_from_env
@@ -39,11 +40,12 @@ class QuestradeSession:
 
 def load_refresh_token() -> str:
     load_env()
+    load_questrade_state()
     return require_env("QT_REFRESH_TOKEN")
 
 
 def save_refresh_token(token: str) -> None:
-    set_env("QT_REFRESH_TOKEN", token.strip())
+    persist_questrade_state({"QT_REFRESH_TOKEN": token.strip()})
 
 
 def redeem_refresh_token(refresh_token: str, retries: int = 3, timeout: int = 30) -> QuestradeSession:

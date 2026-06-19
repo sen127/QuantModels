@@ -34,6 +34,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from utilities.env_loader import load_env
+from market_data.utilities.apple_mail_client import AppleMailClient
 
 # Locked 5D system-level stats from V6 reconciliation runs (used for report context).
 V6_SYSTEM_STATS_5D: dict[str, dict[str, float]] = {
@@ -695,7 +696,14 @@ def send_email(subject: str, text_body: str, html_body: str, *, theme_key: str) 
     )
 
     if not smtp_host or not smtp_user or not smtp_pass or not smtp_from:
-        raise RuntimeError("SMTP settings missing. Set REPORT_SMTP_HOST/PORT/USER/PASS/FROM.")
+        account_name = str(os.getenv("REPORT_APPLE_MAIL_ACCOUNT", "Bocconi")).strip() or "Bocconi"
+        result = AppleMailClient(account_name=account_name).send_email(recipient, subject, text_body, sender_account=account_name)
+        if not str(result).startswith("SUCCESS"):
+            raise RuntimeError(
+                "SMTP settings missing and Apple Mail fallback failed. "
+                f"Mail account={account_name!r} result={result}"
+            )
+        return
 
     msg = MIMEMultipart("alternative")
     msg["From"] = smtp_from

@@ -27,6 +27,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from utilities.env_loader import load_env
+from market_data.utilities.apple_mail_client import AppleMailClient
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -1355,7 +1356,14 @@ def main():
     smtp_ssl = str(os.getenv("REPORT_SMTP_SSL", "")).strip().lower() in {"1", "true", "yes"}
 
     if not smtp_host or not smtp_user or not smtp_pass or not smtp_from:
-        raise RuntimeError("SMTP settings missing. Set REPORT_SMTP_HOST, REPORT_SMTP_PORT, REPORT_SMTP_USER, REPORT_SMTP_PASS, REPORT_SMTP_FROM.")
+        account_name = str(os.getenv("REPORT_APPLE_MAIL_ACCOUNT", "Bocconi")).strip() or "Bocconi"
+        result = AppleMailClient(account_name=account_name).send_email(recipient, subject, final_text, sender_account=account_name)
+        if not str(result).startswith("SUCCESS"):
+            raise RuntimeError(
+                "SMTP settings missing and Apple Mail fallback failed. "
+                f"Mail account={account_name!r} result={result}"
+            )
+        return
 
     # HTML version (simple, iPhone-safe). Plain text is still attached as fallback.
     safe_lines = final_text.splitlines()
